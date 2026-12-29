@@ -1851,6 +1851,12 @@ constructors and nets from the same ordered connections. The GMIO burst choice
 and simulator transfers use the same checked frame length.
 For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
+`AiePortKind::Streams` uses `AieChannels::Array` for the tuple passed to
+an array parameter, including a one-lane array. `AieChannels::Single`
+holds one stream index and, for an output ring, the index of its
+count PLIO. The wrapper writes the count when the producer returns.
+The count uses a physical output without taking a host argument slot.
+
 The `value` of `AiePortKind::Scalar` keeps the argument resolved through
 the enclosing tasks. `ArgSource::Name` selects a top-level runtime
 parameter. ADF names each use `rtp_<argument>_<kernel>_<input>`.
@@ -1878,9 +1884,10 @@ Analysis, cycle detection and tile placement share a traversal that
 checks stream references in kernel, port and lane order.
 `AiePartition::stream_endpoints()` returns
 `Result<Vec<StreamEndpoints>, AieError>`. Each pair holds a stream's
-optional producer and consumer kernel indices. Memory channels count
-toward external traffic and must reference existing streams. Only stream
-and frame ports contribute kernel endpoints to the cycle graph.
+optional producer and consumer kernel indices. Memory channels and
+output ring counts contribute to external traffic and must reference
+existing streams. Only explicit stream and frame ports contribute
+kernel endpoints to the cycle graph.
 
 The source graph and host schedule keep the original invocation labels.
 The PL graph must expose the AXIS identifier used by ADF and the link

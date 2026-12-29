@@ -250,8 +250,10 @@ mod tests {
                     name: format!("p{i}"),
                     kind: AiePortKind::Streams {
                         input,
-                        plural: false,
-                        streams: vec![i],
+                        channels: tapa_ir::aie::AieChannels::Single {
+                            stream: i,
+                            count: None,
+                        },
                         words: 4,
                         frame: Some(16),
                     },

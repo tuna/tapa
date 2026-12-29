@@ -553,7 +553,9 @@ from the busiest kernels near the centre. The others use task order to
 break ties along rows or columns, so a replicated array can follow either
 loop order. TAPA chooses the layout with the most neighbouring frame pairs
 that can share memory, then the shortest total distance between kernels
-and to the interface below row 0. This deterministic heuristic leaves
+and to the interface below row 0. An output ring contributes two
+distances to the interface, one for the frame data and one for the
+count. An input ring contributes one. This deterministic heuristic leaves
 memory banks, DMA channels, interface ports and routing to `aiecompiler`.
 The VC1902 has columns 0–49 and compute rows 0–7. If you give both a
 platform and a part number, they must agree for automatic placement.

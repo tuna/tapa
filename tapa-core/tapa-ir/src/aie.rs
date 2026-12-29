@@ -100,16 +100,20 @@ pub struct AieKernelPort {
     pub kind: AiePortKind,
 }
 
+/// Partition stream indices of one kernel parameter. A one-lane array
+/// still passes a tuple, while a single output ring has a count PLIO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AieChannels {
+    Single { stream: usize, count: Option<usize> },
+    Array(Vec<usize>),
+}
+
 /// What a kernel parameter carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiePortKind {
-    /// A stream port: one stream, or one per channel of an `istreams` /
-    /// `ostreams` port (`plural`).
     Streams {
         input: bool,
-        plural: bool,
-        /// Indices into [`AiePartition::streams`].
-        streams: Vec<usize>,
+        channels: AieChannels,
         /// 32-bit words per element.
         words: u32,
         /// `[[tapa::frame(N)]]` elements per frame.
@@ -135,15 +139,24 @@ impl AiePortKind {
     }
 
     /// The indices into [`AiePartition::streams`] the parameter reads or
-    /// writes: its stream channels, or every channel of a memory port.
+    /// writes, including a wrapper's count PLIO and all memory channels.
     pub fn streams(&self) -> impl Iterator<Item = usize> + '_ {
-        let (channels, memory) = match self {
-            Self::Streams { streams, .. } => (streams.as_slice(), None),
-            Self::Scalar { .. } => (&[][..], None),
-            Self::Memory(memory) => (&[][..], Some(memory)),
+        let (channels, count, memory) = match self {
+            Self::Streams { channels, .. } => match channels {
+                AieChannels::Single { stream, count } => {
+                    (std::slice::from_ref(stream), *count, None)
+                }
+                AieChannels::Array(streams) => (streams.as_slice(), None, None),
+            },
+            Self::Scalar { .. } => (&[][..], None, None),
+            Self::Memory(memory) => (&[][..], None, Some(memory)),
         };
         let pins = memory.into_iter().flat_map(AieMemoryPort::pins).flatten();
-        channels.iter().copied().chain(pins.map(|(.., i)| i))
+        channels
+            .iter()
+            .copied()
+            .chain(count)
+            .chain(pins.map(|(.., i)| i))
     }
 }
 
@@ -1197,11 +1210,16 @@ impl AiePartition {
     /// here. PL tasks, memory movers and host transfers are external.
     /// Every reference, including a memory channel, must name an existing stream.
     pub fn stream_endpoints(&self) -> Result<Vec<StreamEndpoints>, AieError> {
-        self.stream_bindings(|ends, owner, port, _| port.bind_endpoint(owner, ends))
+        self.stream_bindings(|ends, owner, port, stream| {
+            if stream.ring != Some(RingPlio::Count) {
+                port.bind_endpoint(owner, ends);
+            }
+        })
     }
 
     /// Gather one value per stream in partition order. Visit references in
-    /// kernel, port and lane order, including the channels of memory ports.
+    /// kernel, port and lane order, including memory channels and the
+    /// count PLIO the wrapper writes for each output ring.
     /// Each call receives the stream's accumulator, the kernel index, the
     /// port kind and the stream. An unknown stream index returns an error.
     pub fn stream_bindings<T: Default>(
@@ -1664,7 +1682,7 @@ fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
 /// until a kernel consumes them. Streams already have a partition index.
 #[derive(Clone, Copy)]
 enum Binding<'g> {
-    Stream(usize),
+    Stream(usize, Option<usize>),
     Scalar(&'g ArgSource),
     Memory(&'g str),
 }
@@ -1742,7 +1760,7 @@ impl<'g> Builder<'g> {
             if let Some(&binding) = scope.bindings.get(name) {
                 return Ok(binding);
             }
-            let binding = Binding::Stream(self.top_stream(child, port, name)?);
+            let binding = self.top_stream(child, port, name)?;
             scope.bindings.insert(name, binding);
             return Ok(binding);
         }
@@ -1765,7 +1783,7 @@ impl<'g> Builder<'g> {
 
     /// A FIFO at the top can cross fabrics. An external stream of a
     /// PL-less top carries frames over GMIO or a ring.
-    fn top_stream(&mut self, child: &str, port: &str, name: &str) -> Result<usize, AieError> {
+    fn top_stream(&mut self, child: &str, port: &str, name: &str) -> Result<Binding<'g>, AieError> {
         let graph = self.graph;
         let top = self.top;
         let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
@@ -1798,7 +1816,8 @@ impl<'g> Builder<'g> {
                 TopFrames::Rings => return Ok(self.push_ring(name, words, frame, input)),
             }
         };
-        Ok(self.push_stream(sanitize_identifier_name(name), name, words, frame, kind))
+        let id = self.push_stream(sanitize_identifier_name(name), name, words, frame, kind);
+        Ok(Binding::Stream(id, None))
     }
 
     /// The PLIO channels of a leaf's `async_mmap` port, one set per
@@ -1890,9 +1909,14 @@ impl<'g> Builder<'g> {
         self.streams.len() - 1
     }
 
-    /// Add the PLIOs for a top-level frame ring and return the frame
-    /// stream index. An output ring also needs a count stream.
-    fn push_ring(&mut self, name: &str, words: u32, frame: Option<u32>, input: bool) -> usize {
+    /// An output ring also needs a count stream.
+    fn push_ring(
+        &mut self,
+        name: &str,
+        words: u32,
+        frame: Option<u32>,
+        input: bool,
+    ) -> Binding<'g> {
         let mut push = |plio, words, frame, role| {
             let kind = AieStreamKind::plio(input, words);
             let index = self.push_stream(plio, name, words, frame, kind);
@@ -1900,10 +1924,8 @@ impl<'g> Builder<'g> {
             index
         };
         let frames = push(ring_plio(name), words, frame, RingPlio::Frames);
-        if !input {
-            push(ring_count_plio(name), 1, None, RingPlio::Count);
-        }
-        frames
+        let count = (!input).then(|| push(ring_count_plio(name), 1, None, RingPlio::Count));
+        Binding::Stream(frames, count)
     }
 
     /// Select the AI Engine definitions before visiting their replicas.
@@ -1995,7 +2017,9 @@ impl<'g> Builder<'g> {
                 frame,
                 AieStreamKind::net(fifo_name, fifo.definition, words)?,
             );
-            scope.bindings.insert(fifo_name, Binding::Stream(stream));
+            scope
+                .bindings
+                .insert(fifo_name, Binding::Stream(stream, None));
         }
         Ok(())
     }
@@ -2007,9 +2031,8 @@ impl<'g> Builder<'g> {
         let mut ports = Vec::with_capacity(def.ports.len().min(bindings.len()));
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
-                let mut streams = Vec::new();
-                for channel in port.stream_names() {
-                    let Some(&Binding::Stream(index)) = bindings.get(channel.as_ref()) else {
+                let mut bind = |channel: &str| {
+                    let Some(&Binding::Stream(index, count)) = bindings.get(channel) else {
                         return Err(AieError(format!(
                             "stream port `{channel}` of the AI Engine task `{task_name}` \
                              is not bound to a stream"
@@ -2021,12 +2044,21 @@ impl<'g> Builder<'g> {
                     if port.frame.is_some() && !matches!(stream.kind, AieStreamKind::Net { .. }) {
                         stream.frame = port.frame;
                     }
-                    streams.push(index);
-                }
+                    Ok((index, count))
+                };
+                let channels = if port.stream_channels().is_some() {
+                    let mut streams = Vec::new();
+                    for channel in port.stream_names() {
+                        streams.push(bind(&channel)?.0);
+                    }
+                    AieChannels::Array(streams)
+                } else {
+                    let (stream, count) = bind(&port.name)?;
+                    AieChannels::Single { stream, count }
+                };
                 AiePortKind::Streams {
                     input: port.cat.is_input_stream(),
-                    plural: port.stream_channels().is_some(),
-                    streams,
+                    channels,
                     words: port.aie_transfer_words(task_name)?,
                     frame: port.frame,
                 }

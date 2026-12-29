@@ -286,8 +286,10 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
             port.kind,
             AiePortKind::Streams {
                 input,
-                plural: false,
-                streams: vec![i],
+                channels: AieChannels::Single {
+                    stream: i,
+                    count: None
+                },
                 words,
                 frame
             }
@@ -351,7 +353,7 @@ fn a_single_lane_stream_array_keeps_channel_zero() {
     let partition = partition_of(&g);
     assert!(
         matches!(&partition.kernels[0].ports[0].kind,
-            AiePortKind::Streams { plural: true, streams, .. } if streams == &[0]),
+            AiePortKind::Streams { channels: AieChannels::Array(streams), .. } if streams == &[0]),
         "the indexed parameter must carry the PLIO for a_q"
     );
 
@@ -539,11 +541,15 @@ fn an_upper_task_flattens_into_kernels_and_nets() {
             })
         }
     );
-    let AiePortKind::Streams { streams, .. } = &partition.kernels[1].ports[1].kind else {
+    let AiePortKind::Streams {
+        channels: AieChannels::Single { stream, .. },
+        ..
+    } = &partition.kernels[1].ports[1].kind
+    else {
         panic!("stream port")
     };
     assert_eq!(
-        partition.streams[streams[0]].name, "c_q",
+        partition.streams[*stream].name, "c_q",
         "the upper's port binding"
     );
     let pl = partition.pl_projection(&g).expect("project");
@@ -1436,7 +1442,11 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
         ]
     );
 
-    // The output count comes from the runtime, so it has no host slot.
+    // The wrapper owns all three PLIOs, but the count has no host slot.
+    let owners = partition
+        .stream_bindings(|owner, kernel, _, _| *owner = Some(kernel))
+        .expect("bindings");
+    assert_eq!(owners, [Some(0); 3]);
     assert_eq!(
         partition.host_tasks(&g).expect("ring slots"),
         [

@@ -13,7 +13,7 @@ use std::fmt::{Arguments, Display, Write as _};
 
 pub(super) use tapa_ir::aie::package::graph_instance;
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
-use tapa_ir::aie::PLIO_WIDTHS;
+use tapa_ir::aie::{AieChannels, PLIO_WIDTHS};
 use tapa_ir::port::{private_prefix_with, rtl_identifier};
 use tapa_ir::{
     AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, ArgSource, RingPlio,
@@ -93,20 +93,16 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
             .plio_mhz
             .map(|mhz| format!(", {mhz}"))
             .unwrap_or_default(),
-        counts: BTreeMap::new(),
         drain: false,
         kernels: Vec::with_capacity(partition.kernels.len()),
         runtime_parameters: Vec::new(),
     };
-    for (index, stream) in partition.streams.iter().enumerate() {
+    for stream in &partition.streams {
         if options.pl_control && matches!(stream.name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
             return Err(XilinxError::AieGraph(format!(
                 "`{}` is reserved for PL graph control",
                 stream.name
             )));
-        }
-        if stream.ring == Some(RingPlio::Count) {
-            graph.counts.entry(&stream.fifo).or_insert(index);
         }
         graph.drain |= matches!(stream.kind, AieStreamKind::Gmio { input: false });
         graph.connections.push(Connection {
@@ -284,7 +280,7 @@ impl<'a> KernelPorts<'a> {
         graph: &mut AdfGraph<'a>,
         (args, frames): (&str, &str),
         invoke: &mut String,
-        reports: &[&'a AieStream],
+        reports: &[(&'a AieStream, Option<usize>)],
         release: &str,
     ) -> Result<String> {
         let mut prelude = String::new();
@@ -297,16 +293,23 @@ impl<'a> KernelPorts<'a> {
                 "  if ({drain} != 0) {{\n{release}    return;\n  }}"
             );
         }
-        for (i, stream) in reports.iter().enumerate() {
+        for (i, (stream, count)) in reports.iter().enumerate() {
             let local = format_args!("{frames}{i}");
             let _ = writeln!(prelude, "  int32 {local} = 0;");
             let what = format_args!("frames of {}", stream.name);
             if stream.ring == Some(RingPlio::Frames) {
                 let fifo = &stream.fifo;
-                let index = graph.counts.get(fifo.as_str()).ok_or_else(|| {
-                    XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
-                })?;
-                let (report, _) = self.stream(kernel, graph, args, what, (*index, false), None)?;
+                let Some(index) = *count else {
+                    return Err(XilinxError::AieGraph(format!(
+                        "the ring of `{fifo}` has no count PLIO"
+                    )));
+                };
+                let (report, pin) = self.stream(kernel, graph, args, what, (index, false), None)?;
+                if pin.ring != Some(RingPlio::Count) || &pin.fifo != fifo {
+                    return Err(XilinxError::AieGraph(format!(
+                        "wrong count PLIO for the ring of `{fifo}`"
+                    )));
+                }
                 // TLAST releases the lone word without waiting for a second.
                 let _ = writeln!(invoke, "  writeincr({report}, {local}, true);");
             } else {
@@ -365,10 +368,7 @@ fn kernel_wrapper<'a>(
         invoke.push_str(", ");
         match &port.kind {
             AiePortKind::Streams {
-                input,
-                streams,
-                plural,
-                ..
+                input, channels, ..
             } => {
                 let words = port
                     .frame_words()
@@ -378,14 +378,15 @@ fn kernel_wrapper<'a>(
                         params.stream(kernel, graph, args, what, (id, *input), words)?;
                     if *input || !channel.is_top_frame() {
                         out.push_str(param);
-                    } else if *plural {
-                        return Err(XilinxError::AieGraph(format!(
-                            "the port `{}` of the AI Engine kernel `{}` writes the top's stream \
-                             argument `{}` from a channel of an `ostreams` port; bind it to a single \
-                             frame port",
-                            port.name, kernel.name, channel.fifo
-                        )));
                     } else {
+                        let AieChannels::Single { count, .. } = channels else {
+                            return Err(XilinxError::AieGraph(format!(
+                                "the port `{}` of the AI Engine kernel `{}` writes the top's stream \
+                                 argument `{}` from a channel of an `ostreams` port; bind it to a single \
+                                 frame port",
+                                port.name, kernel.name, channel.fifo
+                            )));
+                        };
                         if graph.drain {
                             let _ =
                                 writeln!(release, "    {param}.acquire();\n    {param}.release();");
@@ -395,26 +396,24 @@ fn kernel_wrapper<'a>(
                             out,
                             "std::tuple<decltype({param}), int32*>{{{param}, &{frames}{i}}}"
                         );
-                        reports.push(channel);
+                        reports.push((channel, *count));
                     }
                     Ok(())
                 };
-                if *plural {
-                    invoke.push_str("std::make_tuple(");
-                    for (i, &id) in streams.iter().enumerate() {
-                        if i > 0 {
-                            invoke.push_str(", ");
-                        }
-                        append(invoke, format_args!("{name}[{i}]"), id)?;
+                match channels {
+                    AieChannels::Single { stream, .. } => {
+                        append(invoke, format_args!("{name}"), *stream)?;
                     }
-                    invoke.push(')');
-                } else if let [id] = streams.as_slice() {
-                    append(invoke, format_args!("{name}"), *id)?;
-                } else {
-                    return Err(XilinxError::AieGraph(format!(
-                        "the port `{}` of the AI Engine kernel `{}` needs exactly one stream",
-                        port.name, kernel.name
-                    )));
+                    AieChannels::Array(streams) => {
+                        invoke.push_str("std::make_tuple(");
+                        for (i, &id) in streams.iter().enumerate() {
+                            if i > 0 {
+                                invoke.push_str(", ");
+                            }
+                            append(invoke, format_args!("{name}[{i}]"), id)?;
+                        }
+                        invoke.push(')');
+                    }
                 }
             }
             AiePortKind::Scalar {
@@ -516,7 +515,6 @@ struct AdfGraph<'s> {
     run_forever: bool,
     freq: String,
     connections: Vec<Connection<'s>>,
-    counts: BTreeMap<&'s str, usize>,
     drain: bool,
     kernels: Vec<(&'s AieKernel, KernelPorts<'s>)>,
     /// The simulation entry point writes each runtime parameter in graph order.
@@ -609,8 +607,13 @@ pub(crate) mod tests {
     fn streams(input: bool, streams: Vec<usize>, frame: Option<u32>) -> AiePortKind {
         AiePortKind::Streams {
             input,
-            plural: streams.len() > 1,
-            streams,
+            channels: match streams.as_slice() {
+                [stream] => AieChannels::Single {
+                    stream: *stream,
+                    count: None,
+                },
+                _ => AieChannels::Array(streams),
+            },
             words: 4,
             frame,
         }
@@ -787,7 +790,6 @@ pub(crate) mod tests {
     fn stream_bindings_must_name_one_existing_endpoint_per_direction() {
         let options = graph_options(None, false);
         for (input, channels, expected) in [
-            (false, vec![], "exactly one stream"),
             (false, vec![99], "unknown stream 99"),
             (true, vec![99], "unknown stream 99"),
             (false, vec![1, 1], "two producers"),
@@ -1247,6 +1249,14 @@ pub(crate) mod tests {
             ring("dst_count", "dst", false, None, RingPlio::Count),
         ];
         options.pl_control = true;
+        let AiePortKind::Streams {
+            channels: AieChannels::Single { count, .. },
+            ..
+        } = &mut partition.kernels[0].ports[1].kind
+        else {
+            unreachable!()
+        };
+        *count = Some(2);
         let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
         for line in [
