@@ -216,9 +216,19 @@ const fn default_schema_version() -> u32 {
     1
 }
 
-/// Largest frame in elements per task and forwarded port. A task's entry
-/// appears once all of its children have been resolved.
-type PortFrames<'g> = BTreeMap<&'g str, BTreeMap<&'g str, u32>>;
+/// Only frames and omitted intermediate declarations need a record
+/// beyond the immediate caller and child.
+#[derive(Default)]
+struct Forwarded<'g>(HashMap<&'g str, Vec<(&'g str, &'g Port)>>);
+
+impl<'g> Forwarded<'g> {
+    fn port(&self, task: &str, name: &str) -> Option<&'g Port> {
+        let rows = self.0.get(task)?;
+        rows.binary_search_by_key(&name, |&(key, _)| key)
+            .ok()
+            .map(|i| rows[i].1)
+    }
+}
 
 impl TaskGraph {
     /// Parse one JSON task-graph document with field-path error diagnostics.
@@ -268,10 +278,11 @@ impl TaskGraph {
             });
         };
         let mut ports = PortDeclarations::default();
+        let mut forwarded = Forwarded::default();
         self.walk_hierarchy(
             self.tasks.keys().map(String::as_str),
             |task| task.tasks.keys(),
-            |name, task, frames| self.validate_task(name, task, &mut ports, frames),
+            |name, task, _| self.validate_task(name, task, &mut ports, &mut forwarded),
         )?;
         crate::port::checked_kernel_arg_count(&top.ports, self.target).map_err(|message| {
             ParseError::Schema {
@@ -289,8 +300,8 @@ impl TaskGraph {
         name: &'g str,
         task: &'g Task,
         ports: &mut PortDeclarations<'g>,
-        children: &PortFrames<'g>,
-    ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
+        forwarded: &mut Forwarded<'g>,
+    ) -> Result<(), ParseError> {
         if SUPPORT_MODULES.contains(&name) {
             return Err(ParseError::Schema {
                 path: format!("tasks.{name}"),
@@ -328,9 +339,9 @@ impl TaskGraph {
                 ),
             });
         }
-        let mut frames = task.validate_bindings(name, ports, children)?;
+        ports.check_wiring(name, task, Some(self), forwarded)?;
         for (index, port) in task.ports.iter().enumerate() {
-            if let Some(message) = self.ring_problem(name, task, port, &frames) {
+            if let Some(message) = self.ring_problem(name, task, port, forwarded) {
                 return Err(issue(index, "ring", message));
             }
             if name == self.top && port.cat.is_frames() {
@@ -353,16 +364,12 @@ impl TaskGraph {
                     "has a frame size, but only a leaf's frame port or single stream \
                      can declare one"
                 }
-                Some(frame) => {
-                    frames.insert(port.name.as_str(), frame);
-                    continue;
-                }
-                None => continue,
+                _ => continue,
             };
             let message = format!("port `{}` of task `{name}` {problem}", port.name);
             return Err(issue(index, "frame", message));
         }
-        Ok(frames)
+        Ok(())
     }
 
     /// A ring belongs to a Vitis top stream reaching a frame port, including
@@ -375,7 +382,7 @@ impl TaskGraph {
         name: &str,
         task: &Task,
         port: &Port,
-        frames: &BTreeMap<&str, u32>,
+        forwarded: &Forwarded,
     ) -> Option<String> {
         let slots = port.ring?;
         if self.target != Target::XilinxVitis {
@@ -393,7 +400,7 @@ impl TaskGraph {
                     && port.stream_channels().is_some_and(|n| n > 0)))
             && port
                 .stream_names()
-                .all(|lane| frames.contains_key(lane.as_ref()));
+                .all(|lane| forwarded.port(name, &lane).is_some());
         if !is_top_frame_stream {
             return Some(format!(
                 "ring annotation on port `{}` of task `{name}`; only a stream \
@@ -591,7 +598,7 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        let mut forwarded = BTreeMap::new();
+        let mut forwarded = Forwarded::default();
         self.walk_hierarchy(roots, edges, |name, task, children| {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
@@ -621,7 +628,7 @@ impl TaskGraph {
                     ports.add(name, def);
                 }
             }
-            ports.check_wiring(name, task, Some(&mut forwarded))?;
+            ports.check_wiring(name, task, None, &mut forwarded)?;
             Ok(result)
         })
     }
@@ -751,41 +758,77 @@ impl<'g> PortDeclarations<'g> {
     /// # Errors
     /// Reports conflicts with a declared interface, FIFO or peer endpoint.
     pub fn check_connections(&self, owner: &str, task: &'g Task) -> Result<(), ParseError> {
-        self.check_wiring(owner, task, None)
+        self.check_wiring(owner, task, None, &mut Forwarded::default())
     }
 
     fn check_wiring(
         &self,
         owner: &'g str,
         task: &'g Task,
-        mut forwarded: Option<&mut BTreeMap<(&'g str, &'g str), &'g Port>>,
+        source: Option<&TaskGraph>,
+        forwarded: &mut Forwarded<'g>,
     ) -> Result<(), ParseError> {
+        let require = |child: &str| {
+            if source.is_some_and(|g| !g.tasks.contains_key(child)) {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{owner}.tasks.{child}"),
+                    message: format!("task `{owner}` invokes undeclared task `{child}`"),
+                });
+            }
+            Ok(())
+        };
+        let mut rows = Vec::new();
         task.check_streams(owner, |raw, fifo| {
             let binding = self.binding(owner, raw);
-            let array = self.is_array(binding.invocation.0, binding.port_name, binding.port)
-                || binding.argument.name().is_some_and(|source| {
-                    self.is_array(owner, source, binding.parent_port)
-                        && (binding.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
-                });
-            // An omitted intermediate declaration still carries the nearest
-            // known stream shape up to its caller.
-            let port = binding.port.or_else(|| {
-                binding.argument.stream_endpoint()?;
-                let key = (binding.invocation.0, binding.port_name);
-                forwarded.as_ref()?.get(&key).copied()
-            });
-            binding.validate(owner, fifo, self, array, port)?;
-            if binding.parent_port.is_none() && fifo.is_none_or(|f| f.depth.is_none()) {
-                if let (Some(index), Some(p), Some((name, _))) = (
-                    forwarded.as_deref_mut(),
-                    port,
-                    binding.argument.stream_endpoint(),
-                ) {
-                    index.insert((owner, name), p);
-                }
+            let child = binding.invocation.0;
+            let name = binding.port_name;
+            let key = binding.argument.name();
+            if binding.port.is_none() && key.is_some() {
+                require(child)?;
             }
-            Ok(port.map(|p| (p.width, p.frame)))
-        })
+            let depth = fifo.and_then(|f| f.depth);
+            let strict = source.is_some()
+                || self.is_array(child, name, binding.port)
+                || key.is_some_and(|key| {
+                    self.is_array(owner, key, binding.parent_port)
+                        && (binding.parent_port.is_some() || depth.is_none())
+                });
+            // A declared relay still carries its leaf's frame size.
+            let port = if binding.argument.cat.is_stream() {
+                forwarded.port(child, name).or(binding.port)
+            } else {
+                binding.port
+            };
+            binding.validate(owner, fifo, self, strict, port)?;
+            let (Some(stream), Some(port)) = (key, port) else {
+                return Ok(None);
+            };
+            if let Some(depth) = depth {
+                if let Some(frame) = port.frame.filter(|&n| depth < n) {
+                    return Err(ParseError::FrameDepth {
+                        task: owner.to_owned(),
+                        stream: stream.to_owned(),
+                        depth,
+                        port: format!("{child}.{name}"),
+                        frame,
+                    });
+                }
+            } else if binding.argument.cat.is_stream()
+                && (binding.parent_port.is_none() || port.frame.is_some())
+            {
+                rows.push((stream, port));
+            }
+            Ok(Some((port.width, port.frame)))
+        })?;
+        if !rows.is_empty() {
+            rows.sort_unstable_by_key(|&(key, _)| key);
+            forwarded.0.insert(owner, rows);
+        }
+        if source.is_some() {
+            // Also check calls without named arguments.
+            task.tasks.keys().try_for_each(|child| require(child))?;
+        }
+        Ok(())
     }
 
     /// A failed lookup can still designate an array lane outside its bounds.
@@ -981,62 +1024,6 @@ impl Task {
         })
     }
 
-    /// Validate every argument once, after its child's frame sizes are
-    /// known. Forward the largest frame through each port and check both
-    /// ends of each local stream against the actual invocation bindings.
-    fn validate_bindings<'g>(
-        &'g self,
-        task: &'g str,
-        ports: &PortDeclarations<'g>,
-        children: &PortFrames<'g>,
-    ) -> Result<BTreeMap<&'g str, u32>, ParseError> {
-        let mut frames: BTreeMap<_, u32> = BTreeMap::new();
-        let child_frames = |child: &str| {
-            children.get(child).ok_or_else(|| ParseError::Schema {
-                path: format!("tasks.{task}.tasks.{child}"),
-                message: format!("task `{task}` invokes undeclared task `{child}`"),
-            })
-        };
-        self.check_streams(task, |raw, fifo| {
-            let binding = ports.binding(task, raw);
-            let child = binding.invocation.0;
-            let name = binding.port_name;
-            let source = binding.argument.name();
-            let frame = match source {
-                Some(_) => child_frames(child)?.get(name).copied(),
-                None => None,
-            };
-            binding.validate(task, fifo, ports, true, binding.port)?;
-            let (Some(stream), Some(port)) = (source, binding.port) else {
-                return Ok(None);
-            };
-            let depth = fifo.and_then(|f| f.depth);
-            if let Some(frame) = frame {
-                if binding.parent_port.is_some() {
-                    let entry = frames.entry(stream).or_default();
-                    *entry = (*entry).max(frame);
-                }
-                if let Some(depth) = depth.filter(|&n| n < frame) {
-                    return Err(ParseError::FrameDepth {
-                        task: task.to_owned(),
-                        stream: stream.to_owned(),
-                        depth,
-                        port: format!("{child}.{name}"),
-                        frame,
-                    });
-                }
-            }
-            Ok(Some((port.width, frame)))
-        })?;
-        // Include zero-argument calls and empty instance groups.
-        for child in self.tasks.keys() {
-            child_frames(child)?;
-        }
-        Ok(frames)
-    }
-
-    /// Both graph loading and physical walks check the actual calls against the
-    /// declared ends. Loading also resolves widths and forwarded frame sizes.
     fn check_streams<'g>(
         &'g self,
         task: &str,
@@ -1428,6 +1415,19 @@ mod tests {
         );
         assert!(message.contains("`Mid.out` moves frames of 8"), "{message}");
         parse(&graph(8)).expect("depth 8 holds a frame of 8");
+
+        // Direct physical callers need the same checks, even without a relay port.
+        let lower = |g| {
+            crate::flatten(&serde_json::from_value(g).unwrap())
+                .unwrap_err()
+                .to_string()
+        };
+        let mut mismatch = graph(8);
+        mismatch["tasks"]["Sink"]["ports"][0]["frame"] = json!(4);
+        assert!(lower(mismatch).contains("frames of 8"));
+        let mut shallow = graph(4);
+        shallow["tasks"]["Mid"]["ports"] = json!([]);
+        assert!(lower(shallow).contains("`Mid.out` moves frames of 8"));
     }
 
     #[test]

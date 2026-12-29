@@ -310,7 +310,10 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     let p = partition_of(&g);
     assert_eq!(p.kernels[0].call, "math::Add");
 
-    g.tasks.get_mut("Add").unwrap().ports[0].frame = Some(1 << 30);
+    let huge = Some(1 << 30);
+    g.tasks.get_mut("Add").unwrap().ports[0].frame = huge;
+    let top = g.tasks.get_mut("Top").unwrap();
+    top.fifos.get_mut("a_q").unwrap().depth = huge;
     let p = partition_of(&g);
     p.streams[0].frame_words().expect_err("host frame overflow");
     p.kernels[0].ports[0]

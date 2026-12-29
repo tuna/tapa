@@ -806,9 +806,11 @@ indices, even when an argument claims to be a scalar or carries a constant.
 A stored FIFO has one logical element width. Both declared endpoints
 must agree before flattening or RTL generation, even if the module
 headers use the same padded pin width. A physical graph may omit
-intermediate port declarations. A known stream width still applies
-through those forwarding calls. A forwarded frame view needs a declared
-stream port at each level for the width and direction of its bank pins.
+intermediate port declarations. A known stream width and frame size still
+apply through those calls. The FIFO must hold a whole frame and its two
+ends must agree on the frame size whenever both move frames. A forwarded
+frame view needs a declared stream port at each level for the width and
+direction of its bank pins.
 RTL can supply missing pin information, and a destination register can
 resize a named scalar.
 
