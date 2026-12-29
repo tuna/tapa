@@ -117,7 +117,7 @@ void run_instance(instance& task) {
 
 // Keep the active argument in the runtime even when its conversion runs
 // in a different shared library from its caller.
-thread_local std::pair<const invoke_slot*, int> binding;
+thread_local invoke_context active;
 
 // An unnamed invoke uses its ordinal while binding its arguments, then
 // the callee's name and per-task ordinal once its body is running.
@@ -153,16 +153,16 @@ invoke_slot next_invoke_slot(const char* invoker, const void* task,
   return slot;
 }
 
-binding_scope::binding_scope() : previous_(std::exchange(binding, {})) {}
-binding_scope::~binding_scope() { binding = previous_; }
+invoke_context& current_invoke() { return active; }
 
-void set_binding(const invoke_slot* slot, int param) {
-  binding = {slot, param};
-}
+invoke_scope::invoke_scope(invoke_context next)
+    : previous_(std::exchange(active, next)) {}
+invoke_scope::~invoke_scope() { active = previous_; }
 
 std::string binding_log_prefix() {
-  const auto [slot, param] = binding;
-  return slot ? slot_path(*slot) + "." + std::to_string(param) : "";
+  return active.slot
+             ? slot_path(*active.slot) + "." + std::to_string(active.param)
+             : "";
 }
 
 namespace {
@@ -277,17 +277,6 @@ void note_blocked_poll(const std::string& channel_name, const char* state) {
 
 namespace {
 
-thread_local std::vector<recorded_invoke>* recording = nullptr;
-
-void record_body(const std::function<void()>& body,
-                 std::vector<recorded_invoke>& pending) {
-  struct restore {
-    std::vector<recorded_invoke>* outer;
-    ~restore() { recording = outer; }
-  } const guard{std::exchange(recording, &pending)};
-  body();
-}
-
 // An AI Engine call owns its memory crossings. Live simulation runs
 // only the movers, hybrid cosimulation only the bridges. Replay runs both.
 void cross_memories(recorded_invoke& invoke,
@@ -363,8 +352,6 @@ std::string scope_name(const frt::HostTask* top, const frt::HostTask* task) {
 
 }  // namespace
 
-std::vector<recorded_invoke>* current_recording() { return recording; }
-
 std::vector<recorded_invoke> record_invokes(
     const std::function<void()>& body, const std::vector<frt::HostTask>& tasks,
     frt::AieSimulation aie) {
@@ -395,7 +382,10 @@ std::vector<recorded_invoke> record_invokes(
     }
 
     const auto first = pending.size();
-    record_body(invoke.functor, pending);
+    {
+      const invoke_scope record({&pending, active.slot, active.param});
+      invoke.functor();
+    }
     CHECK_EQ(pending.size() - first, task.invokes)
         << "wrong call count in " << scope_name(tasks.data(), &task)
         << "; rebuild the kernel from this source";
@@ -702,7 +692,7 @@ void yield(const char* reason, const std::string* channel) {
     // this worker runs the other tasks.
     pull_type* const handle = current_handle;
     instance* const self = current_instance;
-    const binding_scope suspended;
+    const invoke_scope suspended;
     (*handle)();
     current_handle = handle;
     current_instance = self;

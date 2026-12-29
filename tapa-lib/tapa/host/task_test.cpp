@@ -34,22 +34,34 @@ using internal::frt::AieSimulation;
 using internal::frt::HostTask;
 
 TEST(HybridBindings, OnlyTheActiveBodyRecordsInvokes) {
+  // Two tasks on one worker must also have independent recordings.
+  tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
+  stream<int, 1> ready, done;
   const std::vector<HostTask> top{{FrtTaskKind::Inline, "", 0, {}}};
-  internal::record_invokes(
-      [&] {
-        auto* outer = internal::current_recording();
-        ASSERT_NE(outer, nullptr);
-        std::thread([] {
-          EXPECT_EQ(internal::current_recording(), nullptr);
-        }).join();
-        EXPECT_THROW(
-            internal::record_invokes([] { throw std::runtime_error("abort"); },
-                                     top, AieSimulation::kReplay),
-            std::runtime_error);
-        EXPECT_EQ(internal::current_recording(), outer);
-      },
-      top, AieSimulation::kReplay);
-  EXPECT_EQ(internal::current_recording(), nullptr);
+  const auto body = [&] {
+    auto* outer = internal::current_recording();
+    EXPECT_NE(outer, nullptr);
+    std::thread([] {
+      EXPECT_EQ(internal::current_recording(), nullptr);
+    }).join();
+    EXPECT_THROW(
+        internal::record_invokes([] { throw std::runtime_error("abort"); }, top,
+                                 AieSimulation::kReplay),
+        std::runtime_error);
+    EXPECT_EQ(internal::current_recording(), outer);
+    ready.write(1);
+    EXPECT_EQ(done.read(), 2);
+    EXPECT_EQ(internal::current_recording(), outer);
+  };
+  const auto record = [&] {
+    internal::record_invokes(body, top, AieSimulation::kReplay);
+    EXPECT_EQ(internal::current_recording(), nullptr);
+  };
+  task().invoke(record).invoke([&] {
+    EXPECT_EQ(ready.read(), 1);
+    EXPECT_EQ(internal::current_recording(), nullptr);
+    done.write(2);
+  });
 }
 
 TEST(HybridBindings, InlinedBodiesResumeAtTheOriginalInvokePosition) {

@@ -1852,10 +1852,12 @@ An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
 
 The host checks call and stream counts before scheduling. Stream labels
-remain available for logging. Hybrid launches use the same stream
-lanes, memory views and sequence values for device binding and host
-recording. For each PLIO backed by a host ring, the recorded body gets
-a private stream view.
+remain available for logging. When a task yields, the worker suspends
+both the current recording and the argument being bound. Another task
+on that worker can record or schedule its own calls independently.
+Hybrid launches use the same stream lanes, memory views and sequence
+values for device binding and host recording. For each PLIO backed by
+a host ring, the recorded body gets a private stream view.
 
 A synchronous hybrid `tapa::invoke` creates the outermost `tapa::task`,
 joins the scheduled work and restores the previous SIGINT handler

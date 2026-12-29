@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <utility>
+#include <vector>
 
 namespace tapa {
 namespace internal {
@@ -40,22 +40,26 @@ std::string join_path(const std::string& parent, const std::string& child);
 invoke_slot next_invoke_slot(const char* invoker, const void* task,
                              const std::string& name);
 
-// While an invoke binds its arguments, which invoke and parameter (null when
-// none), and the log path prefix an async_mmap built then takes:
-// `<parent path>.<invoke name, else index>.<parameter index>`.
-void set_binding(const invoke_slot* slot, int param);
+// A recording belongs to one body. A conversion binds one argument
+// within it. Both must survive nested calls, exceptions and suspension.
+struct recorded_invoke;
+struct invoke_context {
+  std::vector<recorded_invoke>* recording = nullptr;
+  const invoke_slot* slot = nullptr;
+  int param = 0;
+};
+invoke_context& current_invoke();
+inline auto* current_recording() { return current_invoke().recording; }
 std::string binding_log_prefix();
 
-// A conversion can invoke another task or yield to one on the same worker.
-// Both start with no binding and restore the conversion's on return.
-class binding_scope {
+class invoke_scope {
  public:
-  binding_scope();
-  binding_scope(const binding_scope&) = delete;
-  ~binding_scope();
+  explicit invoke_scope(invoke_context next = {});
+  invoke_scope(const invoke_scope&) = delete;
+  ~invoke_scope();
 
  private:
-  const std::pair<const invoke_slot*, int> previous_;
+  const invoke_context previous_;
 };
 
 // Borrow the channel name across a blocked poll. A general yield has no

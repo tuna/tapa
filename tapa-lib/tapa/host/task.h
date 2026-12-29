@@ -357,17 +357,18 @@ struct invoker {
   static void invoke(InvokeMode mode, const char* invoking,
                      const std::string& name, std::index_sequence<Is...>, F&& f,
                      Args&&... args) {
-    auto* recording = current_recording();
+    auto& current = current_invoke();
+    auto* recording = current.recording;
     const invoke_slot slot =
         recording ? invoke_slot{}
                   : next_invoke_slot(invoking, task_key(f), name);
     const bool detach = mode == InvokeMode::kDetach;
     auto bind = [&] {
       // Only accessors run in the binding scope (see binding_log_prefix).
-      const binding_scope scope;
+      const invoke_scope scope({recording, recording ? nullptr : &slot});
       // Braces sequence array slices and seq counters left to right.
       return typename call<Is...>::Values{
-          (set_binding(recording ? nullptr : &slot, static_cast<int>(Is)),
+          (static_cast<void>(current.param = Is),
            accessor<param<Is>, Args>::access(std::forward<Args>(args)))...};
     };
     call<Is...>{bind(), FuncType(f)}.dispatch(detach, slot, recording);
