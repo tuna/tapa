@@ -1,7 +1,7 @@
 //! Top-task `control_s_axi` instantiation.
 
 use tapa_protocol::{
-    HlsPins, PortDir, HANDSHAKE, HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
+    HlsPins, HANDSHAKE, HANDSHAKE_CLK, HANDSHAKE_RST, S_AXI_LITE_CTRL_PORTS, S_AXI_NAME,
 };
 use tapa_rtl::builder::{Expr, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
@@ -45,17 +45,16 @@ pub(super) fn instantiate_top_control_s_axi(
     // valid signals still carry the exact spelling of each data pin.
     let signals = source.module.signals.iter().filter_map(|s| {
         let name = identifier(&s.name);
-        let name = match s.kind {
-            tapa_rtl::signal::SignalKind::Wire => name,
-            tapa_rtl::signal::SignalKind::Reg => name.strip_suffix("_ap_vld")?,
-        };
-        Some((name, Some(PortDir::Input)))
+        match s.kind {
+            tapa_rtl::signal::SignalKind::Wire => Some(name),
+            tapa_rtl::signal::SignalKind::Reg => name.strip_suffix("_ap_vld"),
+        }
     });
     let names = inputs
         .iter()
         .map(|(name, _)| name.as_str())
         .chain(counters.iter().map(|r| r.name.as_str()));
-    let pins = HlsPins::new(names, signals, |_, _, _| None);
+    let pins = HlsPins::controls(names, signals);
     for (name, width) in &inputs {
         let wire = wires.register(name);
         declarations.require_wire(&wire, *width)?;

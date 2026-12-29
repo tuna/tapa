@@ -291,9 +291,9 @@ impl<'src> Dut<'src> {
                     }
                 }
             },
-            fifos
-                .values()
-                .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes)),
+            fifos.values().flat_map(|fifo| {
+                tapa_protocol::fifo_signals(&fifo.primary, &fifo.peek, fifo.writes)
+            }),
         );
         let primaries = streams
             .into_keys()

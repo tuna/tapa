@@ -295,11 +295,10 @@ pub fn instrument_task<'g>(
             wires.control_s_axi,
         ));
         let mut pins = if wires.top {
-            let find = |key: &str| interfaces.declarations.port(name, key);
             module
                 .inner
                 .ports
-                .retain(|pin| !tapa_rtl::module::is_input_peek_port(find, &pin.name, &source.pins));
+                .retain(|pin| !source.is_input_peek(&pin.name));
             module.declarations()
         } else {
             frames::thread_views(module, task, source, &wires.bindings)?

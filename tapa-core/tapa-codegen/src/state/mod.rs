@@ -1,5 +1,6 @@
 //! Enriched topology, attached RTL and memory connection plans.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -7,8 +8,9 @@ use std::sync::Arc;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::FlatProjection;
 use tapa_ir::Design;
+use tapa_protocol::{HlsPins, PortDir};
 use tapa_rtl::module::identifier;
-use tapa_rtl::port::Port;
+use tapa_rtl::port::{Direction, Port};
 use tapa_rtl::VerilogModule;
 
 mod mmap;
@@ -104,7 +106,7 @@ impl<'a> Interfaces<'a> {
 /// the spelling of an AXI offset, channel or async FIFO pin.
 pub struct ModulePorts<'a> {
     pub module: &'a VerilogModule,
-    pub pins: tapa_protocol::HlsPins<'a>,
+    pub pins: HlsPins<'a>,
     pub controls: tapa_ir::port::ControlNames<'a>,
     pub async_fifos: OnceCell<crate::passes::async_mmap::FifoMembers<'a>>,
     pub task: Option<&'a tapa_ir::Task>,
@@ -127,15 +129,9 @@ impl<'a> ModulePorts<'a> {
             .rev()
             .map(|p| (identifier(&p.name), (p, OnceCell::new())))
             .collect();
-        Self {
+        let mut ports = Self {
             module,
-            pins: match controls {
-                Some(signature) => module.hls_pins_for(
-                    task,
-                    signature.iter().map(|(name, _)| (name.as_str(), false)),
-                ),
-                None => module.hls_pins(task),
-            },
+            pins: HlsPins::default(),
             controls: task
                 .zip(source)
                 .map(|(t, (name, interfaces))| {
@@ -147,11 +143,90 @@ impl<'a> ModulePorts<'a> {
             declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),
             widths: tapa_rtl::port::Widths::new(&module.parameters),
             by_name,
+        };
+        ports.pins = ports.resolve(controls);
+        ports
+    }
+
+    fn resolve(&self, controls: Option<&'a [(String, u32)]>) -> HlsPins<'a> {
+        use tapa_ir::TaskLevel::Lower;
+        let module = self.module;
+        let reported = module
+            .fifos
+            .values()
+            .flat_map(|fifo| tapa_protocol::fifo_signals(&fifo.primary, &fifo.peek, fifo.writes));
+        if let Some(leaf) = module.leaf_ports.as_ref().filter(|_| controls.is_none()) {
+            return HlsPins::from_report(&leaf.scalars, &leaf.memories, reported);
+        }
+        // An upper shell can project its addresses onto physical inputs.
+        // A control slave owns all its scalar and address pins instead.
+        let leaf = self.task.is_some_and(|t| t.level == Lower);
+        let task = self
+            .task
+            .filter(|_| controls.is_none() && (leaf || !module.has_control_s_axi(self.task)));
+        let direct = task.into_iter().flat_map(|t| &t.ports).filter_map(|p| {
+            let memory = leaf && p.cat == tapa_ir::ArgCategory::Mmap;
+            (memory || p.cat.is_scalar()).then_some((p.name.as_str(), memory))
+        });
+        let projected = controls
+            .unwrap_or_default()
+            .iter()
+            .map(|(name, _)| (name.as_str(), false));
+        let physical = module.ports.iter().map(|pin| {
+            let dir = match pin.direction {
+                Direction::Input => Some(PortDir::Input),
+                Direction::Output => Some(PortDir::Output),
+                Direction::Inout => None,
+            };
+            (identifier(&pin.name), dir)
+        });
+        // Every channel of a stream array shares its declaration order.
+        let order = |name: &str, index: Option<&str>, writes| {
+            let (_, port) = self.stream_declaration(name, index, writes)?;
+            let source = &self.task?.ports;
+            Some(source.subslice_range(std::slice::from_ref(port))?.start)
+        };
+        HlsPins::with_fifos(direct.chain(projected), physical, order, reported)
+    }
+
+    fn stream_declaration<'b>(
+        &self,
+        base: &'b str,
+        index: Option<&str>,
+        writes: bool,
+    ) -> Option<(Cow<'b, str>, &'a tapa_ir::Port)> {
+        let lane = index.map_or(Cow::Borrowed(base), |i| Cow::Owned(format!("{base}[{i}]")));
+        let port = self.declaration(&lane)?;
+        (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some((lane, port))
+    }
+
+    pub(crate) fn is_input_peek(&self, pin: &str) -> bool {
+        let pin = identifier(pin);
+        if let Some(peek) = self.pins.reported_peek(pin) {
+            return peek;
+        }
+        let Some(stem) = tapa_protocol::ISTREAM_PORTS
+            .iter()
+            .find_map(|p| pin.strip_suffix(p.suffix))
+        else {
+            return false;
+        };
+        if self.pins.is_scalar(pin) || self.declaration(pin).is_some_and(|p| !p.cat.is_scalar()) {
+            return false;
+        }
+        match self.pins.peek(stem) {
+            None => false,
+            Some(peek) if peek != self.pins.fifo(stem) => peek == stem,
+            Some(_) => {
+                tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), false, |name, index| {
+                    self.stream_declaration(name, index, false).is_some()
+                }) == Some(true)
+            }
         }
     }
 
     /// Missing module headers use the original lane spelling.
-    pub fn memory<'b>(module: Option<&'b Self>, name: &'b str) -> std::borrow::Cow<'b, str> {
+    pub fn memory<'b>(module: Option<&'b Self>, name: &'b str) -> Cow<'b, str> {
         module.map_or_else(
             || tapa_ir::port::rtl_array_name(name),
             |m| m.controls.memory(name),
@@ -266,14 +341,13 @@ impl<'a> ModulePorts<'a> {
             return true;
         }
         tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), writes, |base, index| {
-            let indexed = index.map(|i| format!("{base}[{i}]"));
-            let name = indexed.as_deref().unwrap_or(base);
-            self.declaration(name)
-                .is_some_and(|p| p.cat.is_stream() && p.cat.is_output_stream() == writes)
-                && [false, true].into_iter().any(|peek| {
-                    self.stream(name, suffix, peek)
-                        .is_some_and(|p| identifier(&p.name) == pin)
-                })
+            let Some((name, _)) = self.stream_declaration(base, index, writes) else {
+                return false;
+            };
+            [false, true].into_iter().any(|peek| {
+                self.stream(&name, suffix, peek)
+                    .is_some_and(|p| identifier(&p.name) == pin)
+            })
         })
         .is_some()
     }

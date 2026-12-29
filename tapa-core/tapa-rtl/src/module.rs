@@ -4,8 +4,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use tapa_protocol::PortDir;
-
 use crate::error::ParseError;
 use crate::param::Parameter;
 use crate::parser;
@@ -166,62 +164,6 @@ impl VerilogModule {
                 || pin("s_axi_control_AWREADY").is_some_and(|p| p.direction == Direction::Output))
     }
 
-    /// Claim scalar and FIFO aliases in source declaration order.
-    pub fn hls_pins<'a>(&'a self, task: Option<&'a tapa_ir::Task>) -> tapa_protocol::HlsPins<'a> {
-        if let Some(inputs) = &self.leaf_ports {
-            return tapa_protocol::HlsPins::from_report(
-                &inputs.scalars,
-                &inputs.memories,
-                self.reported_pins(),
-            );
-        }
-        let leaf = task.is_some_and(|t| t.level == tapa_ir::TaskLevel::Lower);
-        // In a controlled shell, the slave owns the scalar and address
-        // pins. The module's physical inputs serve other interfaces.
-        let parameters = task
-            .filter(|t| t.level != tapa_ir::TaskLevel::Upper || !self.has_control_s_axi(task))
-            .into_iter()
-            .flat_map(|task| &task.ports)
-            .filter_map(|port| {
-                let memory = leaf && port.cat == tapa_ir::ArgCategory::Mmap;
-                (memory || port.cat.is_scalar()).then_some((port.name.as_str(), memory))
-            });
-        self.hls_pins_for(task, parameters)
-    }
-
-    fn reported_pins(&self) -> impl Iterator<Item = (String, PortDir, bool)> + '_ {
-        self.fifos
-            .values()
-            .flat_map(|fifo| tapa_protocol::fifo_pins(&fifo.primary, &fifo.peek, fifo.writes))
-    }
-
-    /// Bind a projected HLS signature to the declared physical pins.
-    pub fn hls_pins_for<'a>(
-        &'a self,
-        task: Option<&'a tapa_ir::Task>,
-        parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
-    ) -> tapa_protocol::HlsPins<'a> {
-        let ports = self.ports.iter().map(|pin| {
-            let dir = match pin.direction {
-                Direction::Input => Some(PortDir::Input),
-                Direction::Output => Some(PortDir::Output),
-                Direction::Inout => None,
-            };
-            (identifier(&pin.name), dir)
-        });
-        let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));
-        tapa_protocol::HlsPins::with_fifos(
-            parameters,
-            ports,
-            |name, index, writes| {
-                let find = declarations.as_ref()?;
-                let (order, port) = stream_declaration(find, name, index)?;
-                (port.cat.is_stream() && port.cat.is_output_stream() == writes).then_some(order)
-            },
-            self.reported_pins(),
-        )
-    }
-
     /// Find a port by exact name.
     pub fn find_port(&self, name: &str) -> Option<&Port> {
         self.ports.iter().find(|p| p.name == name)
@@ -241,46 +183,6 @@ pub fn resolve_stream_port<'a>(
         peek,
     )
     .find_map(|base| find(&base))
-}
-
-fn stream_declaration<T>(find: impl Fn(&str) -> T, name: &str, index: Option<&str>) -> T {
-    match index {
-        Some(index) => find(&format!("{name}[{index}]")),
-        None => find(name),
-    }
-}
-
-/// Match a top input's peek pins using a shared port lookup.
-pub fn is_input_peek_port<'a>(
-    find: impl Fn(&str) -> Option<&'a tapa_ir::Port>,
-    pin: &str,
-    pins: &tapa_protocol::HlsPins<'_>,
-) -> bool {
-    let pin = identifier(pin);
-    if let Some(peek) = pins.reported_peek(pin) {
-        return peek;
-    }
-    tapa_protocol::ISTREAM_PORTS
-        .iter()
-        .find_map(|port| pin.strip_suffix(port.suffix))
-        .is_some_and(|stem| {
-            !pins.is_scalar(pin)
-                && find(pin).is_none_or(|port| port.cat.is_scalar())
-                && match pins.peek(stem) {
-                    None => false,
-                    Some(peek) if peek != pins.fifo(stem) => peek == stem,
-                    Some(_) => {
-                        tapa_protocol::fifo_is_peek(
-                            pins.logical_fifo(stem),
-                            false,
-                            |name, index| {
-                                stream_declaration(&find, name, index)
-                                    .is_some_and(|port| port.cat.is_input_stream())
-                            },
-                        ) == Some(true)
-                    }
-                }
-        })
 }
 
 #[cfg(test)]

@@ -129,16 +129,6 @@ pub fn stream_signals<'a>(
         .map(move |&pin| ([base.as_ref(), pin.suffix].concat(), pin))
 }
 
-/// Pin name, direction and whether it serves an input peek.
-/// The unused peek on an output stream is a single input.
-pub fn fifo_pins<'a>(
-    primary: &'a str,
-    peek: &'a str,
-    writes: bool,
-) -> impl Iterator<Item = (String, PortDir, bool)> + 'a {
-    fifo_signals(primary, peek, writes).map(|(name, pin, peek)| (name, pin.direction, peek))
-}
-
 /// The FIFO interface in declaration order, including the input peek
 /// group or the single extra input on an output. Only the group is a peek.
 pub fn fifo_signals<'a>(
@@ -598,12 +588,11 @@ pub fn control_register_bindings(
             }
         }
     }
-    let pins = HlsPins::new(
+    let pins = HlsPins::controls(
         names.iter().map(String::as_str),
         physical
             .iter()
-            .map(|(_, pin, spelling)| (spelling.as_deref().unwrap_or(pin), Some(PortDir::Input))),
-        |_, _, _| None,
+            .map(|(_, pin, spelling)| spelling.as_deref().unwrap_or(pin)),
     );
     let mut lower = String::new();
     let bindings: Vec<_> = names
@@ -622,6 +611,17 @@ pub fn control_register_bindings(
 }
 
 pub const M_AXI_PREFIX: &str = "m_axi_";
+
+// Native HLS declares WID and channel USER pins even though the
+// compact fabric and the packaged interface omit them.
+fn master_bus(name: &str) -> Option<&str> {
+    let (bus, field) = name.rsplit_once('_')?;
+    (bus.starts_with(M_AXI_PREFIX)
+        && (m_axi_suffixes().any(|(suffix, _)| name.ends_with(suffix))
+            || field == "WID"
+            || field.strip_suffix("USER").and_then(m_axi_channel).is_some()))
+    .then_some(bus)
+}
 
 /// Find the first declaration of base + suffix without materializing the name.
 fn declared(sorted: &[(&str, Option<PortDir>)], base: &str, suffix: &str, dir: PortDir) -> bool {
@@ -670,24 +670,25 @@ pub struct HlsPins<'a> {
 }
 
 impl<'a> HlsPins<'a> {
-    /// Pass arguments and ports in declaration order.
-    /// Reserve scalar names first. When a declaration collides with a
-    /// complete FIFO pin, HLS appends `_r` until the scalar is unique.
-    /// A collision with the base can also number the whole FIFO. The
-    /// declaration index distinguishes overlapping input and peek stems.
-    pub fn new(
+    /// Signal-only interfaces have no AXI masters or FIFOs. Both the
+    /// AXI-Lite registers and their input wires use declaration order.
+    pub fn controls(
         names: impl Iterator<Item = &'a str> + Clone,
-        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
-        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+        signals: impl Iterator<Item = &'a str> + Clone,
     ) -> Self {
-        Self::with_memories(names.map(|name| (name, false)), ports, fifo_order)
+        Self::with_fifos(
+            names.map(|name| (name, false)),
+            signals.map(|name| (name, Some(PortDir::Input))),
+            |_, _, _| None,
+            std::iter::empty(),
+        )
     }
 
     /// Resolve a complete scalar and direct memory signature from synthesis.
     pub fn from_report(
         scalars: &'a BTreeMap<String, String>,
         memories: &'a BTreeMap<String, (String, String)>,
-        reported: impl Iterator<Item = (String, PortDir, bool)>,
+        reported: impl Iterator<Item = (String, StreamPort, bool)>,
     ) -> Self {
         let mut pins = Self::default();
         for (name, pin) in scalars {
@@ -696,30 +697,14 @@ impl<'a> HlsPins<'a> {
         for (name, (bus, offset)) in memories {
             pins.memories.insert(name, (bus, Some(offset)));
         }
-        pins.reported_fifos = Self::reported_roles(reported);
+        pins.reported_fifos = Self::reported(reported);
         pins
     }
 
-    /// Reserve synthesized FIFO pins before assigning scalar or address
-    /// aliases. A FIFO can occupy a scalar's entire original spelling.
-    pub fn with_fifos(
-        parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
-        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
-        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
-        reported: impl Iterator<Item = (String, PortDir, bool)>,
-    ) -> Self {
-        let reserved = Self::reported_roles(reported);
-        let available = ports.filter(|(pin, _)| !reserved.contains_key(*pin));
-        let mut pins = Self::with_memories(parameters, available, fifo_order);
-        pins.reported_fifos = reserved;
-        pins
-    }
-
-    fn reported_roles(
-        reported: impl Iterator<Item = (String, PortDir, bool)>,
+    fn reported(
+        reported: impl Iterator<Item = (String, StreamPort, bool)>,
     ) -> HashMap<String, bool> {
-        // Removing optional peek pins must never remove a primary pin,
-        // regardless of the order of the reported groups.
+        // A primary pin survives removing any secondary peek group.
         let mut reserved = HashMap::new();
         for (name, _, peek) in reported {
             *reserved.entry(name).or_insert(true) &= peek;
@@ -737,20 +722,29 @@ impl<'a> HlsPins<'a> {
     ///
     /// Each parameter is `(name, is_memory)`. Preserve exact bus spellings
     /// and use an alias only if the RTL declares the corresponding master.
-    pub fn with_memories(
+    /// Reported pins take precedence over name inference.
+    pub fn with_fifos(
         parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+        reported: impl Iterator<Item = (String, StreamPort, bool)>,
     ) -> Self {
+        let reported = Self::reported(reported);
+        let available = ports.size_hint().0.saturating_sub(reported.len());
+        let ports = ports.filter(|(name, _)| !reported.contains_key(*name));
         // Most headers have no collisions. Only index the full header
         // when one arises. Stable ties preserve the first pin's direction.
-        let all = ports.clone();
         let sorted = LazyCell::new(|| {
-            let mut pins = all.collect::<Vec<_>>();
+            let mut pins = Vec::with_capacity(available);
+            pins.extend(ports.clone());
             pins.sort_by_key(|&(name, _)| name);
             pins
         });
-        let matching = |prefix: &str| prefixed(&sorted, prefix, |pin| pin.0).iter().copied();
+        let groups = |prefix: &str, pin: StreamPort| {
+            prefixed(&sorted, prefix, |pin| pin.0)
+                .iter()
+                .filter_map(move |(name, _)| name.strip_suffix(pin.suffix))
+        };
         let complete = |base: &str, group: &[StreamPort; 3]| {
             group
                 .iter()
@@ -768,13 +762,11 @@ impl<'a> HlsPins<'a> {
             if primary == peek || !complete(stem, ISTREAM_PORTS) {
                 return None;
             }
-            let siblings = matching(stem)
-                .filter_map(|(pin, _)| pin.strip_suffix(ISTREAM_PORTS[0].suffix))
-                .filter(|name| {
-                    name.strip_prefix(stem)
-                        .is_some_and(|tail| !tail.is_empty() && FIFO_INFIXES.contains(&tail))
-                        && complete(name, ISTREAM_PORTS)
-                });
+            let siblings = groups(stem, ISTREAM_PORTS[0]).filter(|name| {
+                name.strip_prefix(stem)
+                    .is_some_and(|tail| !tail.is_empty() && FIFO_INFIXES.contains(&tail))
+                    && complete(name, ISTREAM_PORTS)
+            });
             Some(match unique(siblings) {
                 Some(alias) if alias.ends_with("_r") && primary < peek => (stem, Some(alias)),
                 Some(alias) => (alias, Some(stem)),
@@ -797,24 +789,16 @@ impl<'a> HlsPins<'a> {
                     .is_some_and(|base| is_fifo(base, writes) && complete(base, group))
             })
         };
-        // Native HLS declares WID and channel USER pins even though
-        // the compact fabric and the packaged interface omit them.
         let has_master = !buses.is_empty();
         let master_pin = |name: &str| {
             has_master
-                && name.starts_with(M_AXI_PREFIX)
-                && name.rsplit_once('_').is_some_and(|(bus, field)| {
-                    bus.len() >= M_AXI_PREFIX.len()
-                        && (m_axi_suffixes().any(|(suffix, _)| name.ends_with(suffix))
-                            || field == "WID"
-                            || field.strip_suffix("USER").and_then(m_axi_channel).is_some())
-                        && declared(&sorted, bus, "_ARADDR", PortDir::Output)
-                })
+                && master_bus(name)
+                    .is_some_and(|bus| declared(&sorted, bus, "_ARADDR", PortDir::Output))
         };
         let mut inputs = InputNames::default();
         if !pins.memories.is_empty() || pins.scalars.values().any(Option::is_none) {
             pins.bind_buses(parameters.clone(), buses, &mut inputs);
-            pins.bind_ordered(parameters.clone(), ports, &mut inputs);
+            pins.bind_ordered(parameters.clone(), ports.clone(), &mut inputs);
         }
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
             let alias = match pins.scalars[name] {
@@ -832,11 +816,9 @@ impl<'a> HlsPins<'a> {
                 if !is_fifo(name, writes) || complete(name, group) {
                     continue;
                 }
-                let candidates = matching(name)
-                    .filter_map(|(pin, _)| pin.strip_suffix(group[0].suffix))
-                    .filter(|base| {
-                        numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
-                    });
+                let candidates = groups(name, group[0]).filter(|base| {
+                    numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
+                });
                 if let Some(base) = unique(candidates) {
                     pins.fifos.insert(name, (base, Some(base)));
                 }
@@ -849,6 +831,7 @@ impl<'a> HlsPins<'a> {
                 pins.logical_fifos.entry(physical).or_insert(logical);
             }
         }
+        pins.reported_fifos = reported;
         pins
     }
 
@@ -1038,9 +1021,8 @@ impl<'a> HlsPins<'a> {
                 pins.renamed.push(name);
             }
             if let Some(pair) = collision(name) {
-                pins.fifos.insert(pair.0, pair);
-                if let Some(peek) = pair.1 {
-                    pins.fifos.insert(peek, pair);
+                for id in std::iter::once(pair.0).chain(pair.1) {
+                    pins.fifos.insert(id, pair);
                 }
             }
             if let Some(slot) = pins.scalars.get_mut(name) {
@@ -1540,7 +1522,7 @@ mod tests {
             (["INPUT_r_r", "INPUT_r_r_r_r_r"], shifted),
         ] {
             let ports = buses.map(|bus| format!("m_axi_{bus}_ARADDR"));
-            let pins = HlsPins::with_memories(
+            let pins = HlsPins::with_fifos(
                 args.into_iter(),
                 ports
                     .iter()
@@ -1550,6 +1532,7 @@ mod tests {
                             .map(|pin| (pin, Some(PortDir::Input))),
                     ),
                 |_, _, _| None,
+                std::iter::empty(),
             );
             assert_eq!(exact.map(|name| pins.memory(name)), buses);
             assert_eq!(

@@ -413,6 +413,11 @@ the FIFO base can number the entire interface.
 
 #### Data and peek signals
 
+Codegen uses the task's declaration index to resolve each FIFO and
+break ties between overlapping names. All lanes of an array share
+their declaration position. Synthesis, codegen and HLS cosimulation
+use the same `fifo_signals` iterator for reported pins.
+
 Native HLS names the FIFO data and peek groups independently. The
 aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
 groups in channel order followed by its peek groups. This location stays

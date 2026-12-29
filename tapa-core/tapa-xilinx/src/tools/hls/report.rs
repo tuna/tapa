@@ -134,8 +134,8 @@ pub fn port_bindings(
                 peek: peek.name,
                 writes: port.cat.is_output_stream(),
             };
-            if tapa_protocol::fifo_pins(&group.primary, &group.peek, group.writes)
-                .all(|(pin, dir, _)| has_pin(&pin, dir))
+            if tapa_protocol::fifo_signals(&group.primary, &group.peek, group.writes)
+                .all(|(pin, kind, _)| has_pin(&pin, kind.direction))
             {
                 fifos.insert(lane.into_owned(), group);
             }
