@@ -42,7 +42,9 @@ void DefineFrameEntry(const TaskDecl& task, EditSink& edits) {
   if (const auto* args = func->getTemplateSpecializationArgsAsWritten())
     name.setEnd(args->getRAngleLoc());
   edits.ReplaceText(name, task.signature.name);
-  if (!close.empty()) edits.InsertTextAfterToken(func->getEndLoc(), close);
+  // Close the reopened namespaces with the body, before its guard's
+  // fallback declaration and any following task.
+  if (!close.empty()) edits.ReplaceText(func->getEndLoc(), "}" + close);
 }
 
 template <typename Attr>

@@ -1453,6 +1453,28 @@ int Next();
 )tapa");
 }
 
+TEST(Rewrite, FramedSpecializationKeepsItsNamespaceInsideTheGuard) {
+  const auto run = Analyze("frame_scope", R"cpp(
+    namespace dsp {
+    template <typename T>
+    void Read(tapa::istream<T>&);
+    }
+    template <>
+    [[tapa::target("aie")]]
+    void dsp::Read<int>([[tapa::frame(8)]] tapa::istream<int>& in) {
+      in.read();
+    }
+    void Top(tapa::istream<int>& in) { tapa::task().invoke(dsp::Read<int>, in); }
+  )cpp");
+  ASSERT_TRUE(run.ok);
+  // The portable declaration doesn't reopen dsp. Its branch must parse
+  // without the braces of the renamed, framed definition.
+  const auto unit = clang::tooling::buildASTFromCodeWithArgs(
+      run.files.at("frame_scope.cpp"), {"-std=c++17"});
+  ASSERT_TRUE(unit);
+  EXPECT_FALSE(unit->getDiagnostics().hasErrorOccurred());
+}
+
 // Adjacent endings and starts use the same Clang insertion offset. Check
 // every emitted branch with the source and task orders in disagreement.
 TEST(Rewrite, AdjacentTaskGuardsSelectOneBody) {
