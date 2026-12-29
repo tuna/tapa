@@ -104,7 +104,7 @@ a top if they run outside XRT.
 
 | Construct | On the AI Engine |
 |---|---|
-| `istream`, `ostream`, `istreams`, `ostreams` | Yes. Elements must be a positive multiple of 32 bits. A PLIO carries a wide element over several [beats](#plio-beats). |
+| `istream`, `ostream`, `istreams`, `ostreams` | Yes. Elements must be a positive multiple of 32 bits. An empty array takes no ADF ports. A PLIO carries a wide element over several [beats](#plio-beats). |
 | `iframes`, `oframes` | Yes. Use `acquire()` for a view into the next buffer in tile memory. See [frame transfers](#frame-and-record-transfers). |
 | `read()`, `write()`, `>>`, `<<`, `read(dst, n)`, `write(src, n)` | Yes, blocking. |
 | `close`, `open`, `eot`, `try_eot`, `TAPA_WHILE_*EOT` | No. AI Engine streams carry no end-of-transmission token. Loop over an element count. |

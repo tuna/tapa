@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -208,7 +209,7 @@ class stream_ports {
   TAPA_AIE_INLINE Port operator[](int pos) const { return ports_[pos]; }
 
  private:
-  Port ports_[S];
+  std::array<Port, S> ports_;
 };
 
 // A frame port holds an async tile buffer for random access until its view
@@ -456,12 +457,8 @@ using frame_t = frame_stream<std::remove_reference_t<Port>, N>;
 // wrapper passes them.
 template <typename... Ports>
 struct pack {
-  explicit pack(Ports... p) : ports{p...} {}
-  template <typename Array, size_t... I>
-  Array make(std::index_sequence<I...>) const {
-    return Array(ports[I]...);
-  }
-  typename std::common_type<Ports...>::type ports[sizeof...(Ports)];
+  explicit pack(Ports... p) : ports(p...) {}
+  std::tuple<Ports...> ports;
 };
 
 // A compile-time scalar argument (an invoke-site constant), as its raw bits.
@@ -509,8 +506,7 @@ struct arg<Port&> {
   template <typename Raw>
   explicit arg(Raw&& port) : value(static_cast<Raw&&>(port)) {}
   template <typename... Ports>
-  explicit arg(pack<Ports...> p)
-      : value(p.template make<Port>(std::index_sequence_for<Ports...>{})) {}
+  explicit arg(pack<Ports...> p) : value(std::make_from_tuple<Port>(p.ports)) {}
   template <typename Buffer>
   explicit arg(counted<Buffer> port) : value(port.buf, &port.frames) {}
   TAPA_AIE_INLINE Port& get() { return value; }

@@ -4,8 +4,8 @@
 // frame-annotated stream on output. GMIO moves the frames on the VCK190.
 // On the VCK5000 the input and output rings wrap at different counts.
 
-void AddOne(tapa::iframes<int, kFrame>& in, tapa::oframes<int, kFrame>& out,
-            int n) {
+void AddOne(tapa::iframes<int, kFrame>& in, tapa::istreams<int, 0>& empty,
+            tapa::oframes<int, kFrame>& out, int n) {
   for (int f = 0; f < n; ++f) {
     auto src = in.acquire();
     auto dst = out.acquire();
@@ -51,7 +51,9 @@ void Pipeline(tapa::istreams<int, kLanes>& src,
               [[tapa::ring(2)]] tapa::ostreams<int, kLanes>& dst, int factor,
               int n) {
   tapa::streams<int, kLanes, 2 * kFrame> mid("mid");
+  // The wrapper passes the empty argument without allocating an ADF port.
+  tapa::streams<int, 0> empty("empty");
   tapa::task()
-      .invoke<tapa::join, kLanes>(AddOne, src, mid, n)
+      .invoke<tapa::join, kLanes>(AddOne, src, empty, mid, n)
       .invoke<tapa::join, kLanes>(Scale, mid, dst, factor, n);
 }
