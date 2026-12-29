@@ -158,8 +158,12 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 class KernelVisitor final : public AstVisitor {
  public:
   KernelVisitor(const clang::FunctionDecl* def, const TaskModel& task)
-      : AstVisitor(def->getASTContext()), def_(def), task_(task) {}
+      : AstVisitor(def->getASTContext()),
+        channels(task.ports.size()),
+        def_(def),
+        task_(task) {}
 
+  llvm::SmallVector<AieMemory::Channels, 8> channels;
   uint64_t bytes = 0;
 
   void EnterBody(const clang::FunctionDecl* def) override { current_ = def; }
@@ -187,20 +191,6 @@ class KernelVisitor final : public AstVisitor {
     }
   }
 
-  // In a repeated definition only the kernel body can refer to its
-  // parameters. A helper sees the whole interface at the call site.
-  bool SameMovers() {
-    replay_.resize(task_.ports.size());
-    TraverseStmt(def_->getBody());
-    for (unsigned i = 0; i < replay_.size(); ++i) {
-      const auto* memory = task_.ports[i].aie_memory;
-      if (memory && (memory->channels.active != replay_[i].active ||
-                     memory->channels.responses != replay_[i].responses))
-        return false;
-    }
-    return true;
-  }
-
   void Follow(const clang::FunctionDecl* callee, Args = {},
               const clang::CallExpr* = nullptr) override {
     if (callee && visited_.insert(callee->getCanonicalDecl()).second)
@@ -208,7 +198,6 @@ class KernelVisitor final : public AstVisitor {
   }
 
   void MemberCall(clang::CXXMemberCallExpr* call, llvm::StringRef op) override {
-    if (!replay_.empty()) return;
     const auto* object = call->getImplicitObjectArgument();
     if (!object || !IsStream(ClassifyTapaType(object->getType()))) return;
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs());
@@ -265,13 +254,11 @@ class KernelVisitor final : public AstVisitor {
     if (!active_ || !ref) return nullptr;
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
     if (!param || param->getDeclContext() != def_) return nullptr;
-    auto* memory = task_.Parameter(param).aie_memory;
-    if (!memory) return nullptr;
-    return replay_.empty() ? &memory->channels
-                           : &replay_[param->getFunctionScopeIndex()];
+    return task_.Parameter(param).aie_memory
+               ? &channels[param->getFunctionScopeIndex()]
+               : nullptr;
   }
 
-  std::vector<AieMemory::Channels> replay_;
   const clang::FunctionDecl* def_;
   const TaskModel& task_;
   std::set<clang::SourceLocation> reported_;
@@ -280,43 +267,6 @@ class KernelVisitor final : public AstVisitor {
   llvm::SmallSetVector<const clang::FunctionDecl*, 4> syntax_;
   llvm::SmallPtrSet<const clang::Decl*, 8> visited_;
 };
-
-void CheckAiePorts(const clang::FunctionDecl* def, const TaskModel& task) {
-  for (const clang::ParmVarDecl* param : def->parameters()) {
-    const auto& port = task.Parameter(param);
-    const auto kind = port.kind;
-    if (IsAsyncMmap(kind)) {
-      if (!port.width) continue;  // Already diagnosed at the definition.
-      // A memory beat holds a whole number of AI Engine words. The AXI
-      // size field encodes up to 128 bytes per beat.
-      if (port.width < 32 || port.width > 1024 ||
-          (port.width & (port.width - 1)) != 0) {
-        DeclError(param,
-                  "async_mmap '%0' of AI Engine task '%1' has %2-bit "
-                  "elements. Use a power-of-two width from 32 to 1024 "
-                  "bits")
-            << param->getNameAsString() << task.name << port.width;
-      }
-    } else if (IsMmapInterface(kind)) {
-      // An upper task can hand an mmap to each child as its own async_mmap.
-      if (task.level == TaskLevel::kUpper && kind == TapaKind::kMmap) continue;
-      DeclError(param,
-                "AI Engine task '%0' takes the memory port '%1'; an AI "
-                "Engine task reaches memory through a "
-                "'tapa::async_mmap<T>&' port, which TAPA serves from "
-                "the PL (an upper task may also hand on a "
-                "'tapa::mmap<T>')")
-          << task.name << param->getNameAsString();
-    } else if (IsStreamInterface(kind) && port.width % 32 != 0) {
-      DeclError(param,
-                "stream '%0' of AI Engine task '%1' carries %2-bit "
-                "elements; an AI Engine stream element must be a "
-                "multiple of 32 bits, so pack narrower data into a "
-                "tapa::vec_t or a wider integer")
-          << param->getNameAsString() << task.name << port.width;
-    }
-  }
-}
 
 }  // namespace
 
@@ -382,25 +332,72 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
   return std::move(collector.decls);
 }
 
-bool ProgramBuilder::CanShareAieMovers(const clang::FunctionDecl* def,
-                                       const TaskModel& task) {
-  // No splice is needed unless the owner actually generated a mover.
-  return std::any_of(task.ports.begin(), task.ports.end(),
-                     [](const Port& p) {
-                       return p.UsedMover(false) || p.UsedMover(true);
-                     }) &&
-         KernelVisitor(def, task).SameMovers();
+void ProgramBuilder::Function::CheckKernel(const clang::FunctionDecl* def,
+                                           bool owner) {
+  if (!owner &&
+      llvm::none_of(ports, [](const auto& port) { return port.aie_memory; }))
+    return;
+  KernelVisitor kernel(def, *this);
+  if (owner) {
+    kernel.Analyze();
+    aie_stack_bytes =
+        static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
+  } else {
+    // Only the kernel body can name its parameters. A helper sees the
+    // complete interface at the call site.
+    kernel.TraverseStmt(def->getBody());
+  }
+  for (const auto& [port, current] : llvm::zip(ports, kernel.channels)) {
+    auto* memory = port.aie_memory;
+    if (!memory) continue;
+    if (!memory->observed) {
+      memory->channels = current;
+      memory->observed = true;
+    } else if (memory->channels.active != current.active ||
+               memory->channels.responses != current.responses) {
+      DeclError(def,
+                "AI Engine task '%0' uses different channels of '%1' across "
+                "translation units; shared kernels must rewrite identically")
+          << readable_name << port.name;
+    }
+  }
 }
 
 void ProgramBuilder::FillAieTask(Function& task,
                                  const clang::FunctionDecl* def) {
-  CheckAiePorts(def, task);
-  if (!task.IsAieKernel()) return;
-  KernelVisitor kernel(def, task);
-  kernel.Analyze();
-  task.aie_stack_bytes =
-      static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
-  for (const auto& port : task.ports) {
+  for (const clang::ParmVarDecl* param : def->parameters()) {
+    const auto& port = task.Parameter(param);
+    const auto kind = port.kind;
+    if (IsAsyncMmap(kind)) {
+      if (!port.width) continue;  // Already diagnosed at the definition.
+      // A memory beat holds a whole number of AI Engine words. The AXI
+      // size field encodes up to 128 bytes per beat.
+      if (port.width < 32 || port.width > 1024 ||
+          (port.width & (port.width - 1)) != 0) {
+        DeclError(param,
+                  "async_mmap '%0' of AI Engine task '%1' has %2-bit "
+                  "elements. Use a power-of-two width from 32 to 1024 "
+                  "bits")
+            << param->getNameAsString() << task.name << port.width;
+      }
+    } else if (IsMmapInterface(kind)) {
+      // An upper task can hand an mmap to each child as its own async_mmap.
+      if (task.level == TaskLevel::kUpper && kind == TapaKind::kMmap) continue;
+      DeclError(param,
+                "AI Engine task '%0' takes the memory port '%1'; an AI "
+                "Engine task reaches memory through a "
+                "'tapa::async_mmap<T>&' port, which TAPA serves from "
+                "the PL (an upper task may also hand on a "
+                "'tapa::mmap<T>')")
+          << task.name << param->getNameAsString();
+    } else if (IsStreamInterface(kind) && port.width % 32 != 0) {
+      DeclError(param,
+                "stream '%0' of AI Engine task '%1' carries %2-bit "
+                "elements; an AI Engine stream element must be a "
+                "multiple of 32 bits, so pack narrower data into a "
+                "tapa::vec_t or a wider integer")
+          << param->getNameAsString() << task.name << port.width;
+    }
     for (const bool writes : {false, true}) {
       if (!port.UsedMover(writes)) continue;
       auto& mover = port.aie_memory->movers[writes];

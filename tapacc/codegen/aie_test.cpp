@@ -311,23 +311,30 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
     template <typename T>
     [[tapa::target("aie")]]
     inline void Load(tapa::async_mmap<T>& src) {
+    #ifndef IDLE_LOAD
       src.read_addr.write(0);
       src.read_data.read();
       if constexpr (sizeof(tapa::istream<int>) == sizeof(void*))
         src.write_addr.write(0);
+    #endif
     }
+    #ifdef IDLE_LOAD
+    template void Load<int>(tapa::async_mmap<int>&);
+    #endif
     [[tapa::target("aie")]]
     inline void Store(tapa::async_mmap<int>& dst) {
+    #ifndef IDLE_STORE
       dst.write_addr.write(0);
       dst.write_data.write(1);
     #ifdef ACK
       dst.write_resp.read();
     #endif
+    #endif
     }
   )tapa";
-  const auto build = [&](bool ack) {
+  const auto build = [&](bool ack, std::string owner = "") {
     return test_support::RunTreePipeline(
-        {{"/proj/owner.cpp", "#include \"store.h\"\n"},
+        {{"/proj/owner.cpp", owner + "#include \"store.h\"\n"},
          {"/proj/top.cpp",
           R"tapa(
             #include "store.h"
@@ -356,6 +363,10 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
   EXPECT_THAT(run.files.at("top.cpp"),
               HasSubstr("tapa::internal::serve_reads("));
   EXPECT_TRUE(AnyDiagContains(build(true), "rewrite identically"));
+  EXPECT_TRUE(AnyDiagContains(build(false, "#define IDLE_STORE\n"),
+                              "different channels of 'dst'"));
+  EXPECT_TRUE(AnyDiagContains(build(false, "#define IDLE_LOAD\n"),
+                              "different channels of 'src'"));
 }
 
 TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {

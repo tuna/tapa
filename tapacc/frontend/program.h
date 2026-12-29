@@ -228,6 +228,7 @@ struct AieMemory {
     std::array<bool, 2> active{};
     bool responses = false;
   } channels;
+  bool observed = false;  // An idle port still has a known interface.
 };
 
 inline const TaskModel* Port::UsedMover(bool writes) const {

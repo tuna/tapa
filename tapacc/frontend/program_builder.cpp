@@ -803,8 +803,8 @@ void ProgramBuilder::BindGuards(Function& task) {
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
 
-void ProgramBuilder::Function::CheckInterface(
-    const clang::FunctionDecl* decl, const TranslationUnit& unit) const {
+void ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
+                                              const TranslationUnit& unit) {
   // Only the definition needs a complete layout. Equal type names in
   // different files need not imply equal payload widths.
   bool mismatch = false;
@@ -830,7 +830,10 @@ void ProgramBuilder::Function::CheckInterface(
     DeclError(decl,
               "task '%0' has a different signature from its definition at %1")
         << name << loc;
-  } else if (names_differ && decl->isThisDeclarationADefinition()) {
+    return;
+  }
+  if (!decl->isThisDeclarationADefinition()) return;
+  if (names_differ) {
     // A pack can expand one source spelling into several port names.
     const TaskDecl task{*this, decl};
     for (const auto& [indexed, actual, param] :
@@ -841,6 +844,7 @@ void ProgramBuilder::Function::CheckInterface(
             << actual.name << name << indexed.name << Where();
     }
   }
+  if (IsAieKernel()) CheckKernel(decl, &unit == tu);
 }
 
 void ProgramBuilder::BindTasks(TuIndex& tu) {
@@ -873,16 +877,11 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
     task.CheckInterface(def, tu.unit);
-    // Reuse the owner's mover splices wherever their definition is visible.
-    // A macro changing them still fails the shared header byte comparison.
-    if (task.IsAieKernel() && def->isThisDeclarationADefinition() &&
-        (task.tu == &tu.unit || CanShareAieMovers(def, task))) {
+    if (task.IsAieKernel() && def->isThisDeclarationADefinition()) {
       if (const auto* site = tu.Definition(task.MoverOwner())) {
-        for (const auto* param : def->parameters()) {
-          const auto& port = task.Parameter(param);
+        for (auto [param, port] : llvm::zip(def->parameters(), task.ports))
           if (port.aie_memory)
             tu.mover_sites.push_back({param, port, site->decl});
-        }
       }
     }
     if (source.IsOrdinaryTask()) {

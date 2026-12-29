@@ -1089,7 +1089,10 @@ task and instance pairs.
 
 A shared table of the five `async_mmap` channels drives both HLS FIFO
 emission and the selection of read, write and response paths for
-AI Engine movers.
+AI Engine movers. Each concrete kernel definition contributes the channel
+set for each memory port, including an empty set for an idle port. The
+interface check compares these sets before the rewriter inserts movers.
+Only the owner follows helper bodies to size the kernel stack.
 
 Before writing the rewritten tree, `tapacc` serializes the graph as UTF-8
 JSON. A serialization error leaves the previous tree intact. The CLI

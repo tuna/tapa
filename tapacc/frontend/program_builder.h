@@ -118,7 +118,8 @@ class ProgramBuilder {
     std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
     void CheckInterface(const clang::FunctionDecl* decl,
-                        const TranslationUnit& unit) const;
+                        const TranslationUnit& unit);
+    void CheckKernel(const clang::FunctionDecl* def, bool owner);
     std::string Where() const { return loc + " (" + tu->file + ")"; }
 
     std::string_view key;          // Owned by functions_.
@@ -241,9 +242,6 @@ class ProgramBuilder {
   bool ParseTaskBody(const TuIndex::Binding& source);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
-  // Can this definition use the owning TU's mover splices?
-  static bool CanShareAieMovers(const clang::FunctionDecl* def,
-                                const TaskModel& task);
   TranslationUnit& UnitFor(const clang::ASTContext& ctx, bool index);
   bool Fail(std::string message);
   void ApplyTaskAnnotations();
