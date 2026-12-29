@@ -653,7 +653,8 @@ TEST(StreamCompletionDeathTest, FinalTransferAfterBlockedPollRemainsUsable) {
   for (bool reads : {true, false}) {
     EXPECT_EXIT(
         {
-          internal::frt_queue<int> queue(
+          // Check for unread data after the FRT error slot is gone.
+          static internal::frt_queue<int> queue(
               1, reads ? "completed_output" : "completed_input");
           fs::remove(queue.frt_path());
           queue.set_kernel_bound(true);

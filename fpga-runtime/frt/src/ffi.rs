@@ -49,15 +49,15 @@ fn instance_method_call(
     update(handle, method).map_or(-1, |()| 0)
 }
 
-thread_local! {
-    /// Per-thread slot for the most recent FFI error message.
-    ///
-    /// A thread-local slot (rather than a global mutex) lets concurrent
-    /// instances on different threads record errors without racing, and it
-    /// keeps the `CString` alive in the slot so `frt_last_error_message`
-    /// can hand out a pointer that stays valid until the slot is
-    /// overwritten on the same thread.
-    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+/// A C++ static destructor can still call FRT after thread-local teardown.
+/// Calls keep their usual status, but there is no longer a message to borrow.
+fn error_slot<T: Default>(access: impl FnOnce(&mut Option<CString>) -> T) -> T {
+    thread_local! {
+        static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+    }
+    LAST_ERROR
+        .try_with(|slot| access(&mut slot.borrow_mut()))
+        .unwrap_or_default()
 }
 
 /// Record an error message on this thread's slot, replacing any previous
@@ -67,14 +67,14 @@ pub fn set_last_error(msg: impl Into<String>) {
     if text.contains('\0') {
         text = text.replace('\0', " ");
     }
-    LAST_ERROR.set(CString::new(text).ok());
+    error_slot(|slot| *slot = CString::new(text).ok());
 }
 
 /// Drop any previously recorded error on this thread's slot. Exported
 /// functions call this on entry so a stale message from an earlier call is
 /// not misattributed to a later, successful one.
 pub fn clear_last_error() {
-    LAST_ERROR.set(None);
+    error_slot(|slot| *slot = None);
 }
 
 // Only the backend needs to copy a string it retains beyond this call.
@@ -117,7 +117,7 @@ fn parse_simulator(sim: Option<&str>) -> crate::Result<Simulator> {
 /// string if it must outlive that point.
 #[no_mangle]
 pub extern "C" fn frt_last_error_message() -> *const c_char {
-    LAST_ERROR.with_borrow(|slot| slot.as_deref().map_or(std::ptr::null(), CStr::as_ptr))
+    error_slot(|slot| slot.as_deref().map_or(std::ptr::null(), CStr::as_ptr))
 }
 
 #[no_mangle]

@@ -1206,6 +1206,11 @@ When the host supplies a package or a bitstream, the library enters
 `frt` through its C ABI. For CPU simulation the host uses the same
 C++ interfaces.
 
+Each thread owns its FRT error message until its next call or thread
+exit. C++ static destructors can still check and release queues after
+that storage is gone. Those calls return their usual status and
+`frt_last_error_message` returns null.
+
 The analyzer, host and HLS headers share the `task` and `executable`
 declarations in `tapa/base/invoke.h`. Template selection can affect a port
 type, so the same copy restrictions apply in all three builds. C++14
