@@ -181,6 +181,7 @@ class ProgramBuilder {
       // Only a primary template needs an unexpanded local parameter list.
       std::unique_ptr<TaskSignature> primary;
       Function* task = nullptr;
+      bool changed_graph = false;
       size_t name_length = 0;  // Before the internal linkage suffix.
       bool IsOrdinaryTask() const {
         return task && task->selected && !task->is_template_spec;
@@ -191,14 +192,13 @@ class ProgramBuilder {
       return Get(func).second;
     }
     Function& Bind(const clang::FunctionDecl* func);
-    bool NeedsReplay() const { return !index_; }
     // Only the exact redeclaration chain of a bound task owns its edits.
     const Binding* Source(const clang::FunctionDecl* decl) const {
       const auto* canonical = decl->getCanonicalDecl();
       const auto& source = names_.at(canonical)->second;
       return source.decl->getCanonicalDecl() == canonical ? &source : nullptr;
     }
-    const SourceFunction* Definition(const Function& fn) const {
+    const Binding* Definition(const Function& fn) const {
       const auto it = visible.find(fn.key);
       return it != visible.end() && it->second.decl &&
                      it->second.decl->isThisDeclarationADefinition()
@@ -231,16 +231,14 @@ class ProgramBuilder {
   using Callees = std::vector<std::string_view>;
   static std::string CanonicalSignature(const clang::FunctionDecl* func);
   void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
-  void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source,
-                       bool changed_graph);
+  void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source);
   void BindGuards(Function& task);
   // Bind signatures only to declarations visible in this translation unit.
   void BindTasks(TuIndex& tu);
   bool FillOwnedTasks(TuIndex& tu);
   void RewriteTreeFiles(const TuIndex& tu, EditSink& edits) const;
   void ReportLeakedAttrs(const std::string& file, clang::ASTContext& ctx);
-  // Replay the owner's calls against the merged edges before binding lanes.
-  bool ParseTaskBody(const SourceFunction& source, Function& task, TuIndex& tu);
+  bool ParseTaskBody(const TuIndex::Binding& source);
   // Check the task and add one PL mover per memory direction in use.
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
   // Can this definition use the owning TU's mover splices?

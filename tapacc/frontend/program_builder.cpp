@@ -86,8 +86,7 @@ ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
       internal(!IsExternalFreeFunction(decl)) {}
 
 void ProgramBuilder::IndexDefinition(TuIndex& tu,
-                                     const TuIndex::Binding& source,
-                                     bool changed_graph) {
+                                     const TuIndex::Binding& source) {
   const auto* def = source.decl;
   auto& owner = *source.task;
   const bool first = !owner.tu;
@@ -146,7 +145,7 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
     const bool changed_level = owner.level != level;
     const bool changed_site = !implicit && owner.site != site;
     std::optional<Callees> callees;
-    if (changed_graph && !changed_signature && !changed_level) {
+    if (source.changed_graph && !changed_signature && !changed_level) {
       auto& names = callees.emplace();
       names.reserve(source.calls.size());
       for (const auto& call : source.DirectCalls())
@@ -242,31 +241,38 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
         file_funcs.push_back(callee);
       if (index_) Bind(callee);
     }
-    if (!index_) continue;
-    auto& owner = Bind(func);
+    // Bind every definition once. Replay only the owning upper, with
+    // the same cursor and argument checks as a duplicate definition.
+    if (index_)
+      Bind(func);
+    else if (!source.task || !source.task->body || source.task->tu != &unit)
+      continue;
+    auto& owner = *source.task;
     auto& edges = owner.invokes;
     if (!owner.tu) edges.reserve(source.calls.size());
     InvokeArguments::Positions positions;
-    bool changed = false;
     size_t ordinal = 0;
     for (const auto& site : source.calls) {
       if (!positions.Visit(site)) continue;
       const auto& [invoke, callee, scope] = site;
-      auto& child = *Lookup(callee).task;
+      auto* child = Lookup(callee).task;
       InvokeArguments args(invoke, func, callee, positions,
                            builder_.spellings_);
-      if (single && args.step < 0 && args.Count()) detached.insert(&child);
+      if (single && args.step < 0 && args.Count()) detached.insert(child);
       if (!owner.tu) {
         edges.push_back(
-            {child, PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
+            {*child, PresumedLocString(ctx, invoke->getArg(0)->getBeginLoc()),
              invoke->getNumArgs(), std::move(args)});
-      } else if (!changed) {
-        changed =
-            ordinal >= edges.size() || !edges[ordinal].Merge(&child, args);
+      } else if (ordinal >= edges.size() ||
+                 (!index_ && edges[ordinal].arity != invoke->getNumArgs()) ||
+                 !edges[ordinal].Merge(child, args)) {
+        source.changed_graph = true;
+        break;
       }
       ++ordinal;
     }
-    builder_.IndexDefinition(*this, source, changed || ordinal != edges.size());
+    source.changed_graph |= ordinal != edges.size();
+    if (index_) builder_.IndexDefinition(*this, source);
   }
   file_funcs.resize(written);
 
@@ -914,8 +920,7 @@ bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
     if (ctx.getDiagnostics().hasFatalErrorOccurred()) return false;
     if (task.target == SynthTarget::Aie) FillAieTask(task, local);
     // An ignored task's body is only its software model, free to invoke.
-    if (task.target != SynthTarget::Ignore &&
-        !ParseTaskBody(*source, task, tu) &&
+    if (task.target != SynthTarget::Ignore && !ParseTaskBody(*source) &&
         !ctx.getDiagnostics().hasFatalErrorOccurred()) {
       DeclError(local, "task '%0' changed its invokes between compiler passes")
           << task.name;

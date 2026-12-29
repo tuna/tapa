@@ -772,11 +772,11 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   }
 }
 
-bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
-                                   TuIndex& tu) {
-  auto& edges = task.invokes;
-  if (!source.chain) return !task.body && edges.empty();
-  if (!task.body) return false;
+bool ProgramBuilder::ParseTaskBody(const TuIndex::Binding& source) {
+  auto& task = *source.task;
+  if (!source.chain) return !task.body && task.invokes.empty();
+  if (!task.body || source.changed_graph || source.invalid_chain.isValid())
+    return false;
   const auto* body = source.decl->getBody();
   UpperTaskContext uc{source.decl, task, task.name == top_};
   VisitStatements(
@@ -791,22 +791,9 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
         return llvm::isa<clang::DeclStmt>(stmt);
       });
 
-  // Only a fresh AST can disagree with the indexed owner.
-  bool complete = source.invalid_chain.isInvalid();
-  auto next = edges.begin();
-  InvokeArguments::Positions positions;
-  for (const auto& call : source.calls) {
-    if (!positions.Visit(call)) continue;
-    if (!complete || uc.HasFatalError()) break;
-    if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
-        (tu.NeedsReplay() &&
-         !next->Merge(
-             tu.Lookup(call.callee).task,
-             {call.invoke, source.decl, call.callee, positions, spellings_}))) {
-      complete = false;
-      break;
-    }
-    auto& edge = *next++;
+  for (const auto& [call, edge] :
+       llvm::zip_equal(source.DirectCalls(), task.invokes)) {
+    if (uc.HasFatalError()) break;
     const auto& child = edge.callee;
     BindInvocation(uc, call, edge.args, child,
                    task.issues_calls && child.returns &&
@@ -816,7 +803,7 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
   // Only live AI Engine routes need the bindings after the one-use check.
   if (!stream_closes_ || !task.issues_calls) uc.body.forwarded.clear();
   if (!uc.HasFatalError()) ValidateStreams(uc);
-  return complete && next == edges.end();
+  return !uc.HasFatalError();
 }
 
 }  // namespace tapa::cc
