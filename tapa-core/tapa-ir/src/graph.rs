@@ -563,8 +563,8 @@ impl TaskGraph {
     ///
     /// # Errors
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
-    /// invoking a child, an invalid stream array binding, a missing forwarded
-    /// argument or a binding without its internal FIFO reference.
+    /// invoking a child, inconsistent arguments or stream endpoints, a missing
+    /// forwarded argument or a binding without its internal FIFO reference.
     pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
@@ -581,51 +581,36 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
-        // A typed graph may bypass JSON validation or label a lane as a scalar.
-        // Narrow by declaration first. Only index the two ends of a possible
-        // array binding, keeping exact declarations authoritative.
-        fn stem(name: &str) -> &str {
-            name.split_once('[').map_or(name, |(base, _)| base)
-        }
-        let mut arrays = BTreeSet::new();
-        let mut indexed = BTreeSet::new();
-        let mut ports = PortDeclarations::default();
         self.walk_hierarchy(roots, edges, |name, task, children| {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
-                if port.stream_channels().is_some() {
-                    arrays.insert((name, stem(&port.name)));
-                }
             }
             let result = summarize(name, task, children)?;
-            // A forwarded stream can have no FIFO entry. Its reader and writer
-            // still have to be unique before flattening or wiring the calls.
-            task.check_streams(name, |raw @ ((child, ..), formal, arg), fifo| {
-                if arrays.is_empty()
-                    || !(arrays.contains(&(child, stem(formal)))
-                        || arg
-                            .name()
-                            .is_some_and(|s| arrays.contains(&(name, stem(s)))))
-                {
-                    return Ok(None);
-                }
-                for key in [name, child].into_iter().filter(|k| indexed.insert(*k)) {
-                    if let Some(definition) = self.tasks.get(key) {
-                        ports.add(key, definition);
-                    }
-                }
-                let binding = ports.binding(name, raw);
-                // A local FIFO with storage can own an array-like name.
-                let forwarded = |source: &str| {
-                    ports.is_array(name, source, binding.parent_port)
-                        && (binding.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
+            let mut ports = PortDeclarations::default();
+            if task.arguments().next().is_some() {
+                // Only the current caller and its callees can own a declaration.
+                let scope = || {
+                    std::iter::once(name)
+                        .chain(task.children().map(String::as_str))
+                        .filter_map(|n| self.tasks.get(n).map(|t| (n, t)))
                 };
-                if ports.is_array(child, formal, binding.port) || arg.name().is_some_and(forwarded)
+                // Physical scalar forwarding may resize. With no constants,
+                // channels or memories there is no constraint to check.
+                if task.fifos.is_empty()
+                    && task
+                        .arguments()
+                        .all(|(_, _, a)| a.cat.is_scalar() && a.name().is_some())
+                    && scope()
+                        .flat_map(|(_, t)| &t.ports)
+                        .all(|p| p.cat.is_scalar())
                 {
-                    binding.validate(name, fifo, &ports, true)?;
+                    return Ok(result);
                 }
-                Ok(None)
-            })?;
+                for (name, def) in scope() {
+                    ports.add(name, def);
+                }
+            }
+            ports.check_connections(name, task)?;
             Ok(result)
         })
     }
@@ -764,13 +749,18 @@ impl<'g> PortDeclarations<'g> {
     /// Direct RTL callers can size a scalar at its destination register.
     ///
     /// # Errors
-    /// Reports a binding that conflicts with a declared interface.
+    /// Reports conflicts with a declared interface, FIFO or peer endpoint.
     pub fn check_connections(&self, owner: &str, task: &'g Task) -> Result<(), ParseError> {
-        for binding in self.bindings(owner, task) {
-            let fifo = binding.argument.name().and_then(|key| task.fifos.get(key));
-            binding.validate(owner, fifo, self, false)?;
-        }
-        Ok(())
+        task.check_streams(owner, |raw, fifo| {
+            let binding = self.binding(owner, raw);
+            let array = self.is_array(binding.invocation.0, binding.port_name, binding.port)
+                || binding.argument.name().is_some_and(|source| {
+                    self.is_array(owner, source, binding.parent_port)
+                        && (binding.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
+                });
+            binding.validate(owner, fifo, self, array)?;
+            Ok(binding.port.map(|port| (port.width, port.frame)))
+        })
     }
 
     /// A failed lookup can still designate an array lane outside its bounds.

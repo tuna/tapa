@@ -481,9 +481,9 @@ mod tests {
 
     #[test]
     fn producer_consumer_width_mismatch_fails_closed() {
-        let mut design = vadd_graph();
-        design.tasks.get_mut("B").expect("consumer").ports[0].width = 64;
-        let flat = tapa_ir::flatten(&design).expect("flatten");
+        let mut flat = tapa_ir::flatten(&vadd_graph()).expect("flatten");
+        // A caller can edit the flat graph before handing it to the planner.
+        flat.tasks.get_mut("B").expect("consumer").ports[0].width = 64;
         let error = FloorGraph::build(&flat).expect_err("32 vs 64 must fail");
         assert!(
             matches!(

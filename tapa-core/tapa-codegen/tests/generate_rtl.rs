@@ -1924,7 +1924,8 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         Channel("small_fifo", "small", "small_in", token("uint8_t", 8)),
         Channel("wide_fifo", "wide", "wide_in", token("uint32_t", 32)),
     ];
-    let manifest = generate_manifest(&fifo_state(2, "_s", &channels));
+    let mut state = fifo_state(2, "_s", &channels);
+    let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v").assert_contains(&[
         "small_fifo_fifo",
         ".DATA_WIDTH(9)",
@@ -1935,6 +1936,14 @@ fn test_generate_rtl_fifo_width_uses_bound_producer_port() {
         "wire [32:0] __tapa_q1_dout;",
         "wire [32:0] __tapa_q1_din;",
     ]);
+    // Matching RTL pins can hide conflicting logical widths.
+    state.design.tasks.get_mut("consumer").unwrap().ports[1].width = 64;
+    let conflict = "every endpoint of a stream has one element width";
+    reject(&state, None, &["wide_fifo", "32-bit", "64-bit", conflict]);
+    assert!(tapa_ir::flatten(&state.design)
+        .unwrap_err()
+        .to_string()
+        .contains(conflict));
 }
 
 // Multi-thread mmap: two children sharing an mmap arg

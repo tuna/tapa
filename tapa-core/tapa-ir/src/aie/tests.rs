@@ -250,7 +250,12 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
         32,
         "aie",
     );
-    let partition = partition_of(&vadd(&add, 32));
+    let mut g = vadd(&add, 32);
+    g.tasks.get_mut("Load").unwrap().ports[0].width = 128;
+    let top = g.tasks.get_mut("Top").unwrap();
+    top.fifos.get_mut("a_q").unwrap().depth = Some(64);
+    g.validate().expect("matching framed producer");
+    let partition = partition_of(&g);
     let [kernel] = partition.kernels.as_slice() else {
         panic!("one kernel")
     };
@@ -301,14 +306,12 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     );
     assert!(!partition.run_forever);
 
-    let mut specialized = add.clone();
-    specialized["aie_entry"] = json!("math::Add");
-    let p = partition_of(&vadd(&specialized, 32));
+    g.tasks.get_mut("Add").unwrap().aie_entry = Some("math::Add".into());
+    let p = partition_of(&g);
     assert_eq!(p.kernels[0].call, "math::Add");
 
-    let mut huge = add;
-    huge["ports"][0]["frame"] = json!(1 << 30);
-    let p = partition_of(&vadd(&huge, 32));
+    g.tasks.get_mut("Add").unwrap().ports[0].frame = Some(1 << 30);
+    let p = partition_of(&g);
     p.streams[0].frame_words().expect_err("host frame overflow");
     p.kernels[0].ports[0]
         .frame_words()
