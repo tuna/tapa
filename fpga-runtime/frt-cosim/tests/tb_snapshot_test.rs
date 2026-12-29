@@ -207,7 +207,7 @@ fn xsim_hls_stream_output_is_serviced_on_posedge() {
     assert!(!tb[push..ready].contains("tapa_stream_can_write"), "{tb}");
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     block.require("stream_out_full_n_``ARG <= push(");
-    block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG);");
+    block.require("PORT, ap_rst_n && stream_out_full_n_``ARG && stream_out_write_``ARG);");
     block
         .require("scratch[BITS+7:0] = {7'b0, stream_out_eos_``ARG, BITS'(stream_out_data_``ARG)};");
     block.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
@@ -257,7 +257,8 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     tb.require("have = tapa_stream_pull(port, 1, retire, scratch);");
-    let request = block.require("if (!stream_in_have_``ARG || stream_read_``ARG) begin");
+    let request =
+        block.require("if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin");
     let refill = block.require("pull(PORT, stream_in_have_``ARG);");
     let valid = block.require("stream_in_have_``ARG <= have;");
     let data =
@@ -416,7 +417,7 @@ fn xsim_vitis_tb_contains_control_sequence() {
     let tb = xsim(&vitis_spec(), 7);
     tb.require("task automatic ctrl_write");
     tb.require("ctrl_write(8'h00, 32'h00000001);");
-    tb.require("wait (interrupt === 1'b1);");
+    tb.require("wait (ap_rst_n && interrupt === 1'b1);");
     tb.require("repeat (2) @(posedge ap_clk);");
     assert!(!tb.contains("simulation timeout"));
 }
@@ -441,7 +442,7 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // sampled queue state: the latter duplicates held beats and drops
     // released ones whenever the queue changes fullness mid-transfer.
     tb.require("stream_out_ready_``ARG <= push(");
-    tb.require("PORT, stream_out_ready_``ARG && stream_out_valid_``ARG);");
+    tb.require("PORT, ap_rst_n && stream_out_ready_``ARG && stream_out_valid_``ARG);");
     tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
     tb.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
@@ -516,7 +517,7 @@ fn verilator_vitis_tb_drains_output_streams_after_completion() {
 fn xsim_vitis_tb_drains_output_streams_before_finish() {
     let tb = xsim(&vitis_stream_out_spec(), 7);
     tb.require("if (stream_out_valid_1) idle_cycles = 0;");
-    let interrupt = tb.require("wait (interrupt === 1'b1);");
+    let interrupt = tb.require("wait (ap_rst_n && interrupt === 1'b1);");
     let drain = tb.require("while (idle_cycles < 4)");
     let finish = tb.require("$finish;");
     assert!(interrupt < drain && drain < finish, "{tb}");

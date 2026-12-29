@@ -1555,6 +1555,10 @@ The package selects one stream protocol for the whole kernel. An HLS
 ZIP uses HLS FIFOs, including for custom RTL. An XO or a SLASH ZIP
 with a root `kernel.xml` uses AXI streams.
 
+During reset neither simulator accepts an interrupt or commits a
+transfer on a memory or stream port. XSim can still peek at a FIFO
+and check output space.
+
 Both testbenches hold an HLS kernel's `ap_start` until the rising edge
 that samples `ap_ready` or completion. They retire stream transfers on
 the completion edge before finishing. A stream output transfers with

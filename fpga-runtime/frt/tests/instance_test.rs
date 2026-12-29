@@ -433,6 +433,14 @@ fn xsim_completion_is_sampled_on_rising_edge() {
     run_xsim_manual_roundtrip(
         "
 initial begin : completion_glitch
+  // Synchronous reset must ignore power-up traffic.
+  force dut.s_s_read = 1'b1;
+  force dut.result_s_write = 1'b1;
+  force dut.m_axi_a_ARVALID = 1'b1;
+  repeat (2) @(negedge ap_clk);
+  release dut.s_s_read;
+  release dut.result_s_write;
+  release dut.m_axi_a_ARVALID;
   wait (ap_start);
   @(negedge ap_clk);
   force dut.ap_done = 1'b1;

@@ -61,7 +61,8 @@ pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort
 pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
     match (port.direction == driven, port.suffix) {
         (false, _) => ("wire", ""),
-        (true, "_AWREADY" | "_WREADY") => ("reg", " = 1"),
+        // An idle bus accepts addresses and waits for AW before taking data.
+        (true, "_ARREADY" | "_AWREADY") => ("reg", " = 1"),
         (true, _) => ("reg", " = 0"),
     }
 }

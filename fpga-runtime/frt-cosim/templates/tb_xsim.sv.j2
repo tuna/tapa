@@ -368,8 +368,8 @@ initial begin
 end
 
 {% if !buses.is_empty() %}
-// Keep reads and writes in bus order at each rising edge.
-always @(posedge ap_clk) begin
+// Keep active reads and writes in bus order at each rising edge.
+always @(posedge ap_clk) if (ap_rst_n) begin
 {% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.host.id }}_bus.step({{ loop.index0 }}, {{ backend.dpi_port(arg.host) }});
 {% endfor %}end
 {% endif %}
@@ -402,7 +402,7 @@ always @(posedge ap_clk) begin
   // FIFO reads refill on the same edge. AXIS refills on a later edge.
 `define TAPA_COSIM_PULL(ARG, N, PORT) \
 {%- if hls %}
-  if (!stream_in_have_``ARG || stream_read_``ARG) begin \
+  if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin \
     pull(PORT, stream_in_have_``ARG); \
 {%- else %}
   if (stream_in_have_``ARG || !ap_rst_n) begin \
@@ -422,7 +422,7 @@ always @(posedge ap_clk) begin
 `define TAPA_COSIM_PUSH(ARG, PORT, BITS) \
   scratch[BITS+7:0] = {7'b0, stream_out_{{ marker }}_``ARG, BITS'(stream_out_data_``ARG)}; \
   stream_out_{{ ready }}_``ARG <= push( \
-      PORT, stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
+      PORT, ap_rst_n && stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
 {% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
@@ -445,7 +445,7 @@ initial begin
     end while (!idle);
   end
 {% else %}
-  wait (interrupt === 1'b1);
+  wait (ap_rst_n && interrupt === 1'b1);
 {% if !args.outputs.is_empty() %}
   // ap_done says the kernel logic finished, not that its output left the
   // chip: the last beats it wrote can still be sitting in the AXIS adapter
