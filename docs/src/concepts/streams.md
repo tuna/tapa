@@ -325,9 +325,10 @@ parameter, for example `[[tapa::ring(8)]] tapa::istream<float>& rows`.
   placed by connectivity like any other), followed after every argument
   of the top by three registers per ring: the host's and the kernel's frame
   counts, and the ring's shape. The three names use the ring's
-  [memory base](mmap.md#mmap-arrays). When an argument already uses a name
-  such as `rows_host_frames`, TAPA appends `_tapa` to the register name
-  until it is free. XRT and cosimulation use those final registers and
+  final [memory base](mmap.md#mmap-arrays). When another argument, including
+  a memory lane or an AI Engine PLIO, already uses a name such as
+  `rows_host_frames`, TAPA appends `_tapa` to the register name until it
+  is free. XRT and cosimulation use those final registers and
   leave the original argument visible to the host. The runtime owns the
   ring buffer and rejects a host mmap binding at that argument index.
   Cosimulation shares one memory segment per argument name. If another

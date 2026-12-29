@@ -9,6 +9,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
+use tapa_ir::port::ControlNames;
 use tapa_protocol::verilog::modules;
 use tapa_protocol::{axis_ports, AxiPort, AxiWidth, HlsPins, PortDir};
 
@@ -329,7 +330,7 @@ impl<'src> Dut<'src> {
     }
 }
 
-fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
+fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'_>>) -> Result<()> {
     let files = spec.verilog_files.iter().filter_map(|path| {
         let name = std::path::Path::new(tapa_protocol::control_file(path)?);
         Some(
@@ -340,7 +341,7 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
     });
     let is_control = |arg: &ArgSpec| !matches!(arg.kind, ArgKind::Stream { .. });
     let logical: Vec<_> = spec
-        .control_args()
+        .control_args(shell)
         .filter(|(arg, _)| is_control(arg))
         .map(|(_, pin)| pin.into_owned())
         .collect();
@@ -382,9 +383,12 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
 /// Verilog. Resolve explicit XML ports before both placement and rendering.
 /// Exact spellings win. Only a unique match can establish different case.
-pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
+pub(crate) fn resolve_interfaces(
+    spec: &mut KernelSpec,
+    shell: Option<ControlNames<'_>>,
+) -> Result<()> {
     let top = Dut::read(spec);
-    bind_registers(spec, &top)?;
+    bind_registers(spec, &top, shell)?;
     let dut = Dut::parse(&top);
     let alias = folded(dut.ports.keys().filter_map(|&pin| {
         let (base, suffix) = pin.rsplit_once('_')?;
@@ -476,7 +480,7 @@ fn classify_args<'a>(
 ) -> Result<Arguments<'a>> {
     let hls = spec.mode == Mode::Hls;
     let controls: Vec<_> = if hls {
-        spec.control_args().collect()
+        spec.control_args(None).collect()
     } else {
         Vec::new()
     };
@@ -983,7 +987,7 @@ mod tests {
         )
         .unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
-        super::resolve_interfaces(&mut spec).unwrap();
+        super::resolve_interfaces(&mut spec, None).unwrap();
         spec.args[0].register = crate::metadata::Register::Decoded(0x10);
         let pins = super::verilator::Header::default();
         for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins)] {
@@ -1005,7 +1009,7 @@ mod tests {
         ] {
             spec.args[4].name = name.into();
             spec.args[4].port = Some(port.into());
-            let error = super::resolve_interfaces(&mut spec)
+            let error = super::resolve_interfaces(&mut spec, None)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(duplicate), "{error}");

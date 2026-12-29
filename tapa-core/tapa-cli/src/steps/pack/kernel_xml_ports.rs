@@ -26,17 +26,9 @@ pub(super) fn build_kernel_xml_ports(
     controls: &ControlNames<'_>,
     m_axi_bases: &BTreeMap<&str, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
-    // XRT sees the linked XML without the source graph. All three names
-    // of a ring can be ordinary arguments, even in the expected order.
-    let users = (target == Target::XilinxVitis
-        && ports.iter().any(|p| p.name.ends_with(RING_SHAPE_SUFFIX)))
-    .then(|| {
-        ports
-            .iter()
-            .filter(|p| !p.has_base_address())
-            .flat_map(|p| controls.kernel_arg_names(p, target))
-            .collect::<BTreeSet<_>>()
-    });
+    let check_users =
+        target == Target::XilinxVitis && ports.iter().any(|p| p.name.ends_with(RING_SHAPE_SUFFIX));
+    let mut memory_args = Vec::new();
     let (buses, overrides) = hmap_buses(ports, controls, m_axi_bases);
     // Count live lanes only. A sparse hmap can declare u32::MAX channels.
     let live = overrides.iter().map(|r| r.len().max(1)).sum::<usize>();
@@ -52,19 +44,11 @@ pub(super) fn build_kernel_xml_ports(
             Arg::Ostream | Arg::Ostreams | Arg::Oframes => PortCategory::OStream,
         };
         let mut emit = |name: String, width: Option<u32>| {
-            // Keep the source mmap type on an ambiguous user lane. A ring
-            // always uses the address of its elements, even on a collision.
+            if check_users && port.cat.is_mmap_like() {
+                memory_args.push(out.len());
+            }
             let ctype = if port.ring.is_some() {
                 format!("{}*", port.ctype)
-            } else if port.cat.is_mmap_like()
-                && users.as_ref().is_some_and(|args| {
-                    tapa_ir::ring_registers(&name)
-                        .iter()
-                        .all(|r| args.contains(&r.name))
-                })
-            {
-                let element = port.ctype.strip_suffix('*').unwrap_or(&port.ctype);
-                format!("tapa::mmap<{element}>")
             } else {
                 port.ctype.clone()
             };
@@ -89,6 +73,21 @@ pub(super) fn build_kernel_xml_ports(
                 };
                 emit(name, width);
             }
+        }
+    }
+    // XRT has only the final argument list. Even a second memory can
+    // occupy one of a ring's natural names and force an escaped scalar.
+    if !memory_args.is_empty() {
+        let users = out.iter().map(|p| p.name.as_str()).collect::<BTreeSet<_>>();
+        memory_args.retain(|&i| {
+            tapa_ir::ring_registers(&out[i].name)
+                .iter()
+                .all(|r| users.contains(r.name.as_str()))
+        });
+        for i in memory_args {
+            let ty = &mut out[i].ctype;
+            let element = ty.strip_suffix('*').unwrap_or(ty);
+            *ty = format!("tapa::mmap<{element}>");
         }
     }
     out
@@ -201,14 +200,20 @@ pub(super) fn ring_register_ports<'a>(
         files,
         std::convert::identity,
     )?;
-    let mut out = Vec::new();
-    for register in registers {
+    // The HLS slave fixes offsets. The final AXIS and memory names in
+    // kernel.xml determine which registers XRT and cosimulation can see.
+    let published = ControlNames::new(args.iter().map(|p| p.name.as_str()));
+    let exposed = rings
+        .iter()
+        .flat_map(|r| published.ring_registers(&controls.memory(&r.port)));
+    let mut out = Vec::with_capacity(registers.len());
+    for (register, public) in registers.into_iter().zip(exposed) {
         let offset = offsets
             .get(&register.name)
             .or_else(|| offsets.get(&register.name.to_lowercase()))
             .ok_or_else(|| format!("the control slave has no register `{}`", register.name))?;
         out.push(KernelXmlPort {
-            name: register.name,
+            name: public.name,
             category: PortCategory::Register {
                 offset: u64::from(*offset),
             },
@@ -238,6 +243,10 @@ mod tests {
     fn ring_counter_skips_a_case_colliding_scalar_in_the_control_slave() {
         let ports = [
             port("Q_host_frames", ArgCategory::Scalar, "int", 32),
+            Port {
+                aie_plio: Some(32),
+                ..port("q_kernel_frames", ArgCategory::Ostream, "int", 32)
+            },
             Port {
                 chan_count: Some(2),
                 ..port("q_ring_shape", ArgCategory::Istreams, "int", 32)
@@ -305,13 +314,19 @@ mod tests {
             registers[0].category,
             PortCategory::Register { offset: 0x24 }
         );
+        // A lifted stream reserves the XML name after HLS assigned the address.
+        assert_eq!(registers[1].name, "q_kernel_frames_tapa");
+        assert_eq!(
+            registers[1].category,
+            PortCategory::Register { offset: 0x2c }
+        );
     }
 
     #[test]
     fn matching_scalar_names_do_not_turn_a_memory_lane_into_a_ring() {
         let ports = [
             port("q[0]", ArgCategory::Mmap, "int*", 32),
-            port("q_0_host_frames", ArgCategory::Istream, "int", 32),
+            port("q_0_host_frames", ArgCategory::Mmap, "int*", 32),
             port("q_0_host_frames_tapa", ArgCategory::Scalar, "int", 32),
             port("q_0_kernel_frames", ArgCategory::Scalar, "int", 32),
             port("q_0_ring_shape", ArgCategory::Scalar, "uint64_t", 64),

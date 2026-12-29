@@ -426,26 +426,78 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
     graph.target = Target::XilinxVitis;
     let top = graph.tasks.get_mut("vadd").unwrap();
     top.level = TaskLevel::Upper;
-    top.tasks =
-        serde_json::from_str(r#"{"Leaf":[{"args":{"q":{"arg":"a_0","cat":"istream"}}}]}"#).unwrap();
-    top.fifos = serde_json::from_str(r#"{"a_0":{"consumed_by":["Leaf",0]}}"#).unwrap();
+    top.tasks = serde_json::from_str(
+        r#"{
+        "Leaf":[{"args":{"q":{"arg":"a_0","cat":"istream"},
+                         "out":{"arg":"a_0_tapa","cat":"ostream"}}}],
+        "Sink":[{"args":{"in":{"arg":"a_0_tapa","cat":"istream"}}}]
+    }"#,
+    )
+    .unwrap();
+    top.fifos = serde_json::from_str(
+        r#"{
+        "a_0":{"consumed_by":["Leaf",0]},
+        "a_0_tapa":{"depth":4,"produced_by":["Leaf",0],"consumed_by":["Sink",0]}
+    }"#,
+    )
+    .unwrap();
     let mut leaf = tasks::task("Leaf");
     let mut q = port("q", ArgCategory::Istream, 32, None);
     q.frame = Some(2);
-    leaf.ports.push(q);
+    leaf.ports = vec![q, port("out", ArgCategory::Ostream, 32, None)];
     graph.tasks.insert("Leaf".into(), leaf);
+    let mut sink = tasks::task("Sink");
+    sink.ports.push(port("in", ArgCategory::Istream, 32, None));
+    graph.tasks.insert("Sink".into(), sink);
 
     let source = graph.rings().pop().unwrap();
-    let state = serde_json::to_string(&tapa_ir::WorkState::new(graph)).unwrap();
+    let mut state = tapa_ir::WorkState::new(graph);
     let xml = r#"<kernel name="vadd">
         <arg id="1" name="a_0_tapa" addressQualifier="1" dataWidth="32"/>
         <arg id="0" name="a_0" addressQualifier="1" dataWidth="32"/>
     </kernel>"#;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vadd.xo");
-    write_archive(&path, &[("kernel.xml", xml), ("tapa.json", &state)]);
-    let (spec, _files) = metadata::load_spec(&path).unwrap();
+    let load = |state: &tapa_ir::WorkState, xml: &str, slave: &str| {
+        let json = serde_json::to_string(state).unwrap();
+        write_archive(
+            &path,
+            &[
+                ("kernel.xml", xml),
+                ("tapa.json", &json),
+                ("vadd_control_s_axi.v", slave),
+            ],
+        );
+        metadata::load_spec(&path).unwrap().0
+    };
+    assert_eq!(load(&state, xml, "").rings, [(1, source.clone())]);
+
+    // Moving Sink to the AI Engine lifts the FIFO onto the first alias.
+    state.graph.tasks.get_mut("Sink").unwrap().synth = SynthTarget::Aie;
+    let xml = r#"<kernel name="vadd">
+        <arg id="0" name="a_0" addressQualifier="1" dataWidth="32"/>
+        <arg id="1" name="a_0_tapa_tapa" addressQualifier="1" dataWidth="32"/>
+        <arg id="2" name="a_0_tapa" addressQualifier="4" dataWidth="32"/>
+        <arg id="3" name="a_0_tapa_tapa_host_frames" addressQualifier="0" size="0x4"/>
+        <arg id="4" name="a_0_tapa_tapa_kernel_frames" addressQualifier="0" size="0x4"/>
+        <arg id="5" name="a_0_tapa_tapa_ring_shape" addressQualifier="0" size="0x8"/>
+    </kernel>"#;
+    let spec = load(
+        &state,
+        xml,
+        "module vadd_control_s_axi;
+        localparam ADDR_A_0_TAPA_OFFSET_DATA_0 = 7'h1c,
+                   ADDR_A_0_TAPA_HOST_FRAMES_DATA_0 = 7'h28,
+                   ADDR_A_0_TAPA_KERNEL_FRAMES_DATA_0 = 7'h30,
+                   ADDR_A_0_TAPA_RING_SHAPE_DATA_0 = 7'h40;
+        endmodule",
+    );
     assert_eq!(spec.rings, [(1, source)]);
+    assert_eq!(spec.args[1].decoded_offset(), Some(0x1c));
+    assert_eq!(
+        metadata::ring_args(&spec.args)[&1].map(metadata::ArgSpec::decoded_offset),
+        [Some(0x28), Some(0x30), Some(0x40)]
+    );
 }
 
 /// The bracket collapsing applies to every category that can carry an

@@ -125,11 +125,6 @@ pub fn args_by_name<'a>(
     by_name
 }
 
-fn unchanged_args(args: &[ArgSpec]) -> impl Iterator<Item = &ArgSpec> {
-    args.iter()
-        .filter(|arg| !matches!(arg.kind, ArgKind::Mmap { .. }))
-}
-
 /// The three control registers of each frame ring, keyed by memory argument ID.
 ///
 /// TAPA appends a triple per ring after all user arguments. Verify each triple
@@ -146,7 +141,7 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
             && !(arg.host_type.starts_with("tapa::mmap<") && arg.host_type.ends_with('>'))
     });
     let mut rings = HashMap::new();
-    let first = args_by_name(unchanged_args(args));
+    let first = args_by_name(args);
     let mut names = ControlNames::new(first.keys().copied());
     for registers in args.as_rchunks::<3>().1.iter().rev() {
         // Keep an earlier claimant in a foreign XML file with repeated names.
@@ -200,26 +195,52 @@ impl KernelSpec {
         }
     }
 
-    /// HLS exposes memory controls as direct pins, Vitis as registers.
-    /// Reserve the scalar and stream parameters of each generated signature.
-    /// Extra ring registers never end with an address suffix.
-    pub(crate) fn control_args(&self) -> impl Iterator<Item = (&ArgSpec, Cow<'_, str>)> {
-        let names = ControlNames::new(unchanged_args(&self.args).map(|arg| {
+    /// Without a projected Vitis shell, the XML or ZIP lists the parameters.
+    fn control_names(&self) -> ControlNames<'_> {
+        ControlNames::new(self.args.iter().filter_map(|arg| {
             let name = arg.name.as_str();
-            // A direct HLS control competes with the source parameter, before
-            // the stream becomes a single `_s` FIFO or a numbered lane.
-            if self.mode != Mode::Hls || !matches!(arg.kind, ArgKind::Stream { .. }) {
-                return name;
+            match arg.kind {
+                ArgKind::Mmap { .. } => None,
+                // A direct HLS address competes with the source stream
+                // before it becomes a single `_s` FIFO or a numbered lane.
+                ArgKind::Stream { .. } if self.mode == Mode::Hls => Some(
+                    name.rsplit_once('_')
+                        .filter(|(_, lane)| {
+                            *lane == "s" || tapa_ir::port::channel_index(lane).is_some()
+                        })
+                        .map_or(name, |(base, _)| base),
+                ),
+                ArgKind::Scalar { .. } | ArgKind::Stream { .. } => Some(name),
             }
-            name.rsplit_once('_')
-                .filter(|(_, lane)| *lane == "s" || tapa_ir::port::channel_index(lane).is_some())
-                .map_or(name, |(base, _)| base)
-        }));
+        }))
+    }
+
+    /// Pair each argument with its HLS address pin or control register.
+    pub(crate) fn control_args<'a>(
+        &'a self,
+        shell: Option<ControlNames<'a>>,
+    ) -> impl Iterator<Item = (&'a ArgSpec, Cow<'a, str>)> {
+        let names = shell.unwrap_or_else(|| self.control_names());
+        // The public register names follow the projected bus. Address
+        // decoding still uses the original HLS controls.
+        let mut registers = HashMap::new();
+        if !self.rings.is_empty() {
+            let args = ring_args(&self.args);
+            for (id, ring) in &self.rings {
+                if let Some(triple) = args.get(id) {
+                    for (arg, pin) in triple.iter().zip(names.ring_registers(&ring.port)) {
+                        registers.insert(arg.id, pin.name);
+                    }
+                }
+            }
+        }
         self.args.iter().map(move |arg| {
             let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
                 Cow::Owned(names.offset(&arg.name))
             } else {
-                Cow::Borrowed(arg.name.as_str())
+                registers
+                    .remove(&arg.id)
+                    .map_or(Cow::Borrowed(arg.name.as_str()), Cow::Owned)
             };
             (arg, pin)
         })
@@ -228,9 +249,20 @@ impl KernelSpec {
     fn apply_state(&mut self, state: WorkState) -> Result<()> {
         self.part_num = state.flow.part_num;
         self.host_tasks = state.host_tasks;
-        let rings = state.graph.rings();
-        if self.mode == Mode::Vitis && !rings.is_empty() {
-            let controls = state.graph.tasks[&state.graph.top].control_names(state.graph.target);
+        if self.mode != Mode::Vitis {
+            return Ok(());
+        }
+        // A lifted PLIO can occupy a memory alias after HLS. A Vitis
+        // kernel with an AI Engine top always uses the PL ring shell.
+        let (_, pl) = tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Rings)
+            .map_err(|e| CosimError::Metadata(e.0))?;
+        let graph = pl.as_ref().unwrap_or(&state.graph);
+        let rings = graph.rings();
+        if pl.is_none() && rings.is_empty() {
+            return crate::tb::resolve_interfaces(self, None);
+        }
+        let controls = graph.tasks[&graph.top].control_names(graph.target);
+        if !rings.is_empty() {
             let args = args_by_name(
                 self.args
                     .iter()
@@ -245,7 +277,7 @@ impl KernelSpec {
             }
             self.rings.sort_unstable_by_key(|&(id, _)| id);
         }
-        Ok(())
+        crate::tb::resolve_interfaces(self, Some(controls))
     }
 }
 
@@ -368,11 +400,10 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     spec.verilog_files = verilog;
     spec.tcl_files = tcl;
     spec.xci_files = xci;
-    if vitis {
-        crate::tb::resolve_interfaces(&mut spec)?;
-    }
     if let Some(state) = state {
         spec.apply_state(state)?;
+    } else if vitis {
+        crate::tb::resolve_interfaces(&mut spec, None)?;
     }
     Ok((spec, dir))
 }
