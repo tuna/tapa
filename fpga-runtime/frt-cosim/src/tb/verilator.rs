@@ -5,24 +5,22 @@ use std::sync::LazyLock;
 use crate::context::CosimContext;
 use crate::error::Result;
 use crate::metadata::KernelSpec;
-use crate::tb::Backend;
+use crate::tb::{Backend, Pin, PortDir};
 
 #[derive(Default)]
 pub(super) struct Header<'a> {
     pub(super) renamed: HashMap<String, &'a str>,
-    pub(super) widths: HashMap<&'a str, u32>,
+    pub(super) ports: HashMap<&'a str, Pin<'a>>,
 }
 
 impl<'a> Header<'a> {
-    pub(super) fn pin(&self, name: &str) -> Option<(&'a str, Option<u32>)> {
+    pub(super) fn pin(&self, name: &str) -> Option<Pin<'a>> {
         let key = self.renamed.get(name).copied().unwrap_or(name);
-        self.widths
-            .get_key_value(key)
-            .map(|(&pin, &bits)| (pin, Some(bits)))
+        self.ports.get(key).copied()
     }
 
     pub(super) fn width(&self, name: &str) -> Option<u32> {
-        self.pin(name)?.1
+        u32::try_from(self.pin(name)?.bits?).ok()
     }
 }
 
@@ -42,15 +40,18 @@ pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -
         let op = kind
             .strip_suffix('W')
             .unwrap_or_else(|| kind.trim_end_matches(|c: char| c.is_ascii_digit()));
-        if !matches!(op, "VL_IN" | "VL_OUT" | "VL_INOUT") {
-            return None;
-        }
+        let direction = match op {
+            "VL_IN" => Some(PortDir::Input),
+            "VL_OUT" => Some(PortDir::Output),
+            "VL_INOUT" => None,
+            _ => return None,
+        };
         let (member, bounds) = args.split_once(',')?;
         let member = member.trim();
         let member = member.strip_prefix('&').unwrap_or(member);
-        tapa_ir::port::is_ascii_identifier(member).then_some((member, bounds))
+        tapa_ir::port::is_ascii_identifier(member).then_some((member, bounds, direction))
     });
-    for (member, bounds) in ports {
+    for (member, bounds, direction) in ports {
         // The first two numbers after the member are its packed bounds.
         let mut bounds = bounds.split([',', ')']);
         let mut index = || bounds.next()?.trim().parse::<i32>().ok();
@@ -58,7 +59,14 @@ pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -
             .zip(index())
             .and_then(|(a, b)| a.abs_diff(b).checked_add(1))
         {
-            pins.widths.insert(member, bits);
+            pins.ports.insert(
+                member,
+                Pin {
+                    name: member,
+                    bits: Some(bits as usize),
+                    direction,
+                },
+            );
         }
         if !member.contains("__") {
             continue;
@@ -94,16 +102,31 @@ mod tests {
         ];
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         let bind = |src: &str| bind_header(&spec, &CosimContext::default(), src);
-        let header = "VL_OUT64(&m_axi_chan__05b0__05d_ARADDR,63,0);
+        let header = "VL_OUT16(&m_axi_chan__05b0__05d_ARADDR,11,0);
                 VL_IN64(&chan__05b0__05d_offset,63,0);
                 VL_IN(&__SYM__class,31,0);
                 VL_IN(&a__02eb,31,0);
                 VL_IN(&a_b,31,0);
-                VL_IN64(&m_axi_a___05F0_ARADDR,63,0);
+                VL_OUT64(&m_axi_a___05F0_ARADDR,63,0);
                 VL_IN8(&m_axi_chan__05b0__05d_BID,2,0);
                 VL_OUT8(&m_axi_chan__05b0__05d_WLAST,0,0);
                 VL_OUT8(&m_axi_chan__05b0__05d_AWID,2,0);";
         let tb = bind(header).unwrap();
+        let reversed = bind(&header.replace("VL_OUT64", "VL_IN64")).unwrap_err();
+        assert!(
+            reversed.to_string().contains("wrong direction"),
+            "{reversed}"
+        );
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        ctx.buffers.get_mut("chan[0]").unwrap().base_addr = 0xff0;
+        ctx.resize_buffer("chan[0]", 16).unwrap();
+        bind_header(&spec, &ctx, header).unwrap();
+        ctx.resize_buffer("chan[0]", 17).unwrap();
+        let error = bind_header(&spec, &ctx, header).unwrap_err().to_string();
+        assert!(
+            error.contains("m_axi_chan[0]_ARADDR") && error.contains("0x1000"),
+            "{error}"
+        );
         let wide = bind(&header.replace("_WLAST,0", "_WLAST,1")).unwrap_err();
         assert!(wide.to_string().contains("m_axi_chan[0]_WLAST"), "{wide}");
         let error = bind(&header.replace("_BID,2", "_BID,1")).unwrap_err();

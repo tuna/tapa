@@ -1607,6 +1607,14 @@ when it has its own bus. After binding, the host moves an overlapping
 segment to the next free 64-byte boundary on all its buses.
 The host commits new addresses only after every segment fits.
 A resumed map must already fit without overlaps.
+
+Each declared read and write address pin must reach the last byte of
+every segment on its bus. A direct HLS offset pin only needs to hold
+the corresponding base address. For example, a 12-bit address pin
+can carry a 16-byte mapping at `0xff0`. One more byte would wrap to zero.
+The simulators check resolved declarations and leave symbolic address
+widths to elaboration.
+
 Both backends select the greatest base at or below the beat address,
 falling back to the first buffer below its base. They clip the beat to
 that segment's mapped size. Bytes outside the segment read as zero
@@ -1617,8 +1625,10 @@ mapping to the same DPI routine. A write touches only the mapped bytes
 enabled by `WSTRB`, preserving host updates to other lanes. The host and
 device still need to synchronize access to the same bytes.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
-from `tapa-protocol`. Both simulate the same 26 pins. When widths are
-known, each simulated pin with a fixed width must match the catalog.
+from `tapa-protocol`. Both simulate the same 26 pins. Each resolved
+pin must face the direction specified by the catalog. The DUT drives
+the master addresses and consumes direct offsets. Each simulated pin
+with a known fixed width must match the catalog.
 This includes one-bit `VALID`, `READY` and `LAST`, two-bit responses,
 three-bit transfer sizes and eight-bit `ARLEN`. Verilator uses the
 elaborated widths in the generated C++ header,

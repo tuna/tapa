@@ -59,6 +59,33 @@ fn register_lookup(map: &BTreeMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Op
     }
 }
 
+/// A selected declaration. Leave conditional pins to elaboration.
+#[derive(Clone, Copy)]
+struct Pin<'a> {
+    name: &'a str,
+    bits: Option<usize>,
+    direction: Option<PortDir>,
+}
+
+impl Pin<'_> {
+    fn check(&self, name: &str, dir: PortDir, width: AxiWidth, last: u64) -> Result<()> {
+        let Some(bits) = self.bits else { return Ok(()) };
+        let problem = match (self.direction, width) {
+            (Some(actual), _) if actual != dir => {
+                format!("has the wrong direction (expected {dir:?})")
+            }
+            (_, AxiWidth::Fixed(n)) if bits != n as usize => {
+                format!("has {bits} bits, expected {n}")
+            }
+            (_, AxiWidth::Address) if bits < (last.bit_width() as usize) => {
+                format!("has {bits} bits, cannot reach address {last:#x}")
+            }
+            _ => return Ok(()),
+        };
+        Err(CosimError::Metadata(format!("pin '{name}' {problem}")))
+    }
+}
+
 /// Inspect only the DUT, once, for both simulation backends. HLS writes
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
@@ -104,22 +131,18 @@ impl<'src> Dut<'src> {
         self.parameters.get(name).copied()
     }
 
-    fn resolved(&self, name: &str) -> Option<(usize, Option<PortDir>)> {
-        let (width, direction) = self.ports.get(name)?;
-        Some((width.bits(|key| self.parameter(key))?, *direction))
-    }
-
     fn width(&self, name: &str) -> Option<usize> {
-        self.resolved(name.trim_start_matches('\\').trim_end())
-            .map(|(bits, _)| bits)
+        self.pin(name.trim_start_matches('\\').trim_end())?.bits
     }
 
-    fn pin(&self, name: &str) -> Option<(&'src str, Option<u32>)> {
-        let (&name, (pin, _)) = self.ports.get_key_value(name)?;
-        let bits = pin
-            .bits(|key| self.parameter(key))
-            .and_then(|v| u32::try_from(v).ok());
-        Some((name, bits))
+    fn pin(&self, name: &str) -> Option<Pin<'src>> {
+        let (&name, &(pin, direction)) = self.ports.get_key_value(name)?;
+        let bits = pin.bits(|key| self.parameter(key));
+        Some(Pin {
+            name,
+            bits,
+            direction,
+        })
     }
 
     /// XML owns the host frame. An RTL pin can carry the exact payload
@@ -131,10 +154,13 @@ impl<'src> Dut<'src> {
             name.truncate(base.len());
             name.push_str(pin.suffix);
             // A conditional declaration can also change direction.
-            let Some((bits, direction)) = self.resolved(name) else {
+            let Some(declared) = self.pin(name) else {
                 continue;
             };
-            if direction.is_some_and(|dir| dir != pin.direction) {
+            let Some(bits) = declared.bits else {
+                continue;
+            };
+            if declared.direction.is_some_and(|dir| dir != pin.direction) {
                 return Err(CosimError::Metadata(format!(
                     "AXIS pin '{name}' has the wrong direction (expected {:?})",
                     pin.direction
@@ -522,8 +548,10 @@ fn classify_args<'a>(
     let mut claim = |[pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
-        for name in [status, transfer] {
-            backend.check_width(dut, name, 1)?;
+        for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
+            if let Some(pin) = backend.pin(dut, name) {
+                pin.check(name, dir, AxiWidth::Fixed(1), 0)?;
+            }
         }
         claimed.insert(pin).then_some(()).ok_or_else(|| {
             CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
@@ -574,27 +602,34 @@ fn classify_args<'a>(
                 let registers = required(arg)?;
                 let memory = pins.memory(&arg.name);
                 let axi = arg.memory_port(memory);
+                let buffer = ctx.buffers.get(&arg.name);
+                let base_addr = buffer.map_or(0, |b| b.base_addr);
+                let last = buffer.map_or(0, |b| {
+                    base_addr.saturating_add(b.segment.byte_len().saturating_sub(1) as u64)
+                });
                 let offset_port = if hls {
                     let control = controls[i].1.as_ref();
-                    if arg.port.is_some() {
+                    let offset = if arg.port.is_some() {
                         let pin = pins
                             .scalar(control)
                             .filter(|pin| dut.ports.contains_key(*pin))
                             .or_else(|| pins.renamed_input(memory));
-                        backend.port(pin.unwrap_or(control))
+                        Cow::Borrowed(pin.unwrap_or(control))
                     } else if memory == arg.name
                         && !pins.is_scalar(control)
                         && dut.ports.contains_key(control)
                     {
-                        backend.port(control)
+                        Cow::Borrowed(control)
                     } else {
-                        backend.port(dut.direct_offset(&arg.name, &pins)?)
+                        Cow::Owned(dut.direct_offset(&arg.name, &pins)?)
+                    };
+                    if let Some(pin) = backend.pin(dut, &offset) {
+                        pin.check(&offset, PortDir::Input, AxiWidth::Address, base_addr)?;
                     }
-                    .into_owned()
+                    backend.port(offset).into_owned()
                 } else {
                     String::new()
                 };
-                let base_addr = ctx.buffers.get(&arg.name).map_or(0, |b| b.base_addr);
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: ident(arg),
@@ -603,6 +638,7 @@ fn classify_args<'a>(
                     data_width: *data_width,
                     addr_width: *addr_width,
                     base_addr,
+                    last,
                     registers,
                 });
             }
@@ -724,18 +760,12 @@ enum Backend<'a> {
 }
 
 impl Backend<'_> {
-    fn check_width(self, dut: &Dut, name: &str, expected: usize) -> Result<()> {
-        let width = match self {
-            Self::Verilator(h) => h.width(name).map(|bits| bits as usize),
+    fn pin<'a>(&'a self, dut: &Dut<'a>, name: &str) -> Option<Pin<'a>> {
+        match self {
             Self::Xsim => None,
+            Self::Verilator(h) => h.pin(name),
         }
-        .or_else(|| dut.width(name));
-        if let Some(bits) = width.filter(|&bits| bits != expected) {
-            return Err(CosimError::Metadata(format!(
-                "pin '{name}' has {bits} bits, expected {expected}"
-            )));
-        }
-        Ok(())
+        .or_else(|| dut.pin(name))
     }
 
     fn render(self, spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
@@ -744,7 +774,7 @@ impl Backend<'_> {
         let testbench = {
             let top;
             let (dut, control_width) = match self {
-                Self::Verilator(pins) if spec.mode == Mode::Vitis && !pins.widths.is_empty() => {
+                Self::Verilator(pins) if spec.mode == Mode::Vitis && !pins.ports.is_empty() => {
                     (Dut::default(), pins.width("s_axi_control_AWADDR"))
                 }
                 Self::Xsim | Self::Verilator(..) => {
@@ -792,6 +822,8 @@ struct MmapArg<'a> {
     data_width: u32,
     addr_width: u32,
     base_addr: u64,
+    /// Highest byte address the master must be able to express.
+    last: u64,
     registers: RangeInclusive<u32>,
 }
 
@@ -848,26 +880,27 @@ fn mmap_buses<'a>(
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups.into_values() {
         let port = regions[0];
+        let last = regions.iter().map(|a| a.last).max().unwrap();
         let mut widths = tapa_protocol::AxiWidths::default();
         let mut name = port.axi.to_string();
         for pin in axi_signals() {
             let rule = pin.width_rule();
             name.truncate(port.axi.len());
             name.push_str(pin.suffix);
-            let declared = match (rule, backend) {
-                (AxiWidth::Fixed(bits), _) => {
-                    backend.check_width(dut, &name, bits as usize)?;
-                    continue;
-                }
-                (AxiWidth::Id { .. }, Backend::Verilator(h)) => h.pin(&name),
-                // XML owns the data width. A ZIP records the element width.
-                (AxiWidth::Id { .. }, _) => dut.pin(&name),
-                (AxiWidth::Data | AxiWidth::Strobe, _) if *mode == Mode::Hls => dut.pin(&name),
-                _ => continue,
+            // XML fixes its own data width. A ZIP needs a resolvable
+            // declaration even when Verilator also supplied a header.
+            let data = matches!(rule, AxiWidth::Data | AxiWidth::Strobe);
+            let source = if data && *mode == Mode::Hls {
+                dut.pin(&name)
+            } else {
+                backend.pin(dut, &name)
             };
-            if let Some((key, bits)) = declared {
+            let Some(declared) = source else { continue };
+            declared.check(&name, pin.direction, rule, last)?;
+            if !data || *mode == Mode::Hls {
+                let bits = declared.bits.and_then(|n| u32::try_from(n).ok());
                 widths
-                    .observe(key, rule, bits)
+                    .observe(declared.name, rule, bits)
                     .map_err(CosimError::Metadata)?;
             }
         }
@@ -1174,6 +1207,7 @@ mod tests {
                 "m_axi_src_WSTRB",
             ),
             ("output [9:0] m_axi_src_ARID; input [4:0] m_axi_src_RID;", "conflicting ID widths on `m_axi_src`"),
+            ("input [127:0] m_axi_src_WDATA;", "wrong direction"),
             ("input [6:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input word_t [7:0] m_axi_src_RDATA;", "m_axi_src_RDATA"),
             ("input [127:0] m_axi_src_RDATA [0:N[1]];", "m_axi_src_RDATA"),
