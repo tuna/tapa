@@ -1130,7 +1130,11 @@ host and kernel objects linked into the executable and relink it.
   Ownership starts when the file is created, so a failure while sizing,
   mapping or handing the path to C++ also releases the name.
 - `frt-cosim` reads the packed `WorkState`, derives kernel argument and stream
-  metadata, generates testbenches, and launches xsim or Verilator.
+  metadata, generates testbenches, and launches XSim or Verilator.
+  `CosimContext` keeps each segment with its bus address and each
+  default queue with its active stream binding. The ordered maps write
+  the DPI configuration directly. Binding a host queue changes the path
+  sent to the simulator and leaves the default queue alive.
 - `frt-dpi` lists AXI, stream and control signatures with their handlers
   in `dpi_export!`. The `frt-dpi-xsim` and `frt-dpi-verilator` adapters supply
   their array and boolean conversions for those signatures. Rust callers of
@@ -1454,6 +1458,7 @@ such argument in ID order and keeps only bits available on every
 attached bus. Each segment must fit the declared address width, even
 when it has its own bus. After binding, the host moves an overlapping
 segment to the next free 64-byte boundary on all its buses.
+The host commits new addresses only after every segment fits.
 A resumed map must already fit without overlaps.
 Both backends select the greatest base at or below the beat address,
 falling back to the first buffer below its base. They clip the beat to

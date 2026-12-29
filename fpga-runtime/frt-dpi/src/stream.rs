@@ -274,6 +274,7 @@ mod tests {
                 path: q.path().display().to_string(),
                 dpi_width_bytes,
                 plio,
+                queue: (),
             };
             let ctx = DpiContext::from_config(DpiConfig {
                 buffers: BTreeMap::new(),

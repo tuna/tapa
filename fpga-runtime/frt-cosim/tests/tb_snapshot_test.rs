@@ -4,7 +4,7 @@ mod fixtures;
 use fixtures::{mmap, scalar, stream32};
 use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{
-    ArgKind, ArgSpec, KernelSpec, Mode, Register,
+    ArgSpec, KernelSpec, Mode, Register,
     StreamDir::{In, Out},
 };
 use frt_cosim::tb::xsim::XsimOptions;
@@ -73,12 +73,7 @@ fn two_stream_out_spec(mode: Mode) -> KernelSpec {
 }
 
 fn context(spec: &KernelSpec, n: u32) -> CosimContext {
-    let mut ctx = CosimContext::default();
-    for arg in &spec.args {
-        if matches!(arg.kind, ArgKind::Mmap { .. }) {
-            ctx.base_addresses.insert(arg.name.clone(), 0x1000_0000);
-        }
-    }
+    let mut ctx = CosimContext::new(spec).unwrap();
     let scalar = spec.args.iter().find(|arg| arg.name == "n").unwrap();
     ctx.scalars.insert(scalar.id, n.to_le_bytes().to_vec());
     ctx
@@ -349,9 +344,9 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     .unwrap();
     spec.args[0].register = Register::Decoded(0x10);
     spec.args[1].register = Register::Decoded(0x1c);
-    let mut ctx = CosimContext::default();
-    ctx.base_addresses
-        .extend([("a".into(), 0x2000), ("result".into(), 0x1000)]);
+    let mut ctx = CosimContext::new(&spec).unwrap();
+    ctx.buffers.get_mut("a").unwrap().base_addr = 0x2000;
+    ctx.buffers.get_mut("result").unwrap().base_addr = 0x1000;
     let cpp = verilator::render_tb(&spec, &ctx).unwrap();
     let render_sv = |spec: &KernelSpec| xsim::render_tb(spec, &ctx).unwrap();
     let sv = render_sv(&spec);

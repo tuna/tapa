@@ -88,7 +88,8 @@ impl CosimRing {
 
     /// Sizes the ring's segment, before the simulation opens it.
     pub(super) fn size(&self, ctx: &mut CosimContext) -> Result<()> {
-        Ok(ctx.resize_buffer(&self.name, self.layout.ring_bytes())?)
+        ctx.resize_buffer(&self.name, self.layout.ring_bytes())?;
+        Ok(())
     }
 
     /// Bind the pump to the segment and queue of this simulation.
@@ -103,7 +104,7 @@ impl CosimRing {
             .control
             .clone()
             .ok_or_else(|| missing(&self.name, "control queue"))?;
-        let segment = ctx
+        let buffer = ctx
             .buffers
             .get(&self.name)
             .ok_or_else(|| missing(&self.name, "segment"))?;
@@ -111,7 +112,7 @@ impl CosimRing {
             control,
             final_count: OnceLock::new(),
         };
-        let memory = RingMapping::new(segment.shared_ptr(), segment.byte_len());
+        let memory = RingMapping::new(buffer.segment.shared_ptr(), buffer.segment.byte_len());
         // SAFETY: the simulation owns the segment until the pump joins.
         // Control-register handoffs grant one slot at a time.
         let ring = unsafe { Ring::new(self.layout.clone(), self.name.clone(), 0, access, memory) };

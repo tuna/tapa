@@ -3,23 +3,23 @@ use crate::context::DpiContext;
 /// The memory of the mmap argument `port`, mapped from the host's segment,
 /// and its size in `size`; null when there is none.
 pub fn axi_memory_impl(ctx: &DpiContext, port: &str, size: &mut u64) -> *mut u8 {
-    let Some((segment, _)) = ctx.buffers.get(port) else {
+    let Some(buffer) = ctx.buffers.get(port) else {
         *size = 0;
         return std::ptr::null_mut();
     };
-    *size = segment.byte_len() as u64;
-    segment.shared_ptr()
+    *size = buffer.segment.byte_len() as u64;
+    buffer.segment.shared_ptr()
 }
 
 /// Resolve the address for `addr` on `port`, reporting `op`'s
 /// failure mode and returning None.
 fn resolve_span(ctx: &DpiContext, port: &str, addr: u64, len: usize, op: &str) -> Option<*mut u8> {
-    let Some((seg, base)) = ctx.buffers.get(port) else {
+    let Some(buffer) = ctx.buffers.get(port) else {
         eprintln!("frt-dpi: {op}: unknown port '{port}'");
         return None;
     };
     let Some(offset) = addr
-        .checked_sub(*base)
+        .checked_sub(buffer.base_addr)
         .and_then(|v| usize::try_from(v).ok())
     else {
         eprintln!("frt-dpi: {op}: invalid addr on '{port}'");
@@ -27,12 +27,12 @@ fn resolve_span(ctx: &DpiContext, port: &str, addr: u64, len: usize, op: &str) -
     };
     if offset
         .checked_add(len)
-        .is_none_or(|end| end > seg.byte_len())
+        .is_none_or(|end| end > buffer.segment.byte_len())
     {
         eprintln!("frt-dpi: {op}: out of bounds on '{port}' offset={offset} len={len}");
         return None;
     }
-    Some(seg.shared_ptr().wrapping_add(offset))
+    Some(buffer.segment.shared_ptr().wrapping_add(offset))
 }
 
 /// # Safety
@@ -70,9 +70,12 @@ mod tests {
     fn make_ctx_with_buf(name: &str, data: &[u8]) -> DpiContext {
         let mut seg = MmapSegment::create(name, data.len()).expect("create");
         seg.as_mut_slice().copy_from_slice(data);
-        let base = 0x1000_0000u64;
+        let buffer = frt_shm::config::BufferEntry {
+            base_addr: 0x1000_0000,
+            segment: seg,
+        };
         DpiContext {
-            buffers: HashMap::from([(name.to_owned(), (seg, base))]),
+            buffers: HashMap::from([(name.to_owned(), buffer)]),
             streams: HashMap::new(),
             control: None,
         }
@@ -109,7 +112,7 @@ mod tests {
     fn out_of_bounds_transfers_preserve_host_and_device_buffers() {
         let port = "axi_bounds";
         let mut ctx = make_ctx_with_buf(port, b"host");
-        ctx.buffers.get_mut(port).expect("buffer").1 = 0;
+        ctx.buffers.get_mut(port).expect("buffer").base_addr = 0;
 
         for (addr, width) in [(3, 2), (4, 1), (u64::MAX, 2), (u64::MAX - 1, 4)] {
             let mut out = [0xee; 4];
@@ -117,7 +120,7 @@ mod tests {
             assert_eq!(out, [0xee; 4], "invalid read must preserve its output");
             write(&ctx, port, addr, &b"oops"[..width]);
             assert_eq!(
-                ctx.buffers[port].0.as_slice(),
+                ctx.buffers[port].segment.as_slice(),
                 b"host",
                 "invalid write must preserve mapped memory"
             );

@@ -132,7 +132,7 @@ impl CosimDevice {
                 continue;
             }
             if let Some(output) = host.output() {
-                let data = self.ctx.buffers[name].as_slice();
+                let data = self.ctx.buffers[name].segment.as_slice();
                 output.write_copy_of_slice(&data[..output.len()]);
             }
         }
@@ -468,7 +468,7 @@ impl Device for CosimDevice {
         } else {
             // The saved segment is the only source of simulation results.
             // Resizing it on a short bind loses the rest on a later read.
-            let bytes = self.ctx.buffers[name].byte_len();
+            let bytes = self.ctx.buffers[name].segment.byte_len();
             if host.bytes() > bytes {
                 return Err(FrtError::MetadataParse(format!(
                     "resumed buffer `{name}` has {bytes} mapped bytes but the host requests {}",
@@ -548,8 +548,8 @@ impl Device for CosimDevice {
         self.simulation_state.ensure_idle("upload buffers")?;
         for (name, host) in &self.pending_buffers {
             if let Some(data) = host.input() {
-                let segment = self.ctx.buffers.get_mut(name).expect("bound buffer");
-                segment.as_mut_slice()[..data.len()].copy_from_slice(data);
+                let buffer = self.ctx.buffers.get_mut(name).expect("bound buffer");
+                buffer.segment.as_mut_slice()[..data.len()].copy_from_slice(data);
             }
         }
         Ok(())
@@ -760,6 +760,7 @@ mod tests {
             .buffers
             .get_mut("buf0")
             .expect("mmap buffer")
+            .segment
             .as_mut_slice()[..4]
             .copy_from_slice(&value.to_le_bytes());
     }
@@ -907,8 +908,8 @@ mod tests {
         dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.exec().expect("spawn simulation");
         let files = [
-            dev.ctx.buffers["buf0"].path().to_owned(),
-            dev.ctx.streams["s"].path().to_owned(),
+            dev.ctx.buffers["buf0"].segment.path().to_owned(),
+            dev.ctx.streams["s"].queue.path().to_owned(),
         ];
         let dirs = dev
             .temporary_dirs
@@ -948,7 +949,7 @@ mod tests {
         dev.exec().expect("set up");
         assert!(dev.is_finished().expect("set up is complete"));
         dev.finish().expect("finish");
-        assert!(dev.ctx.buffers["buf0"].path().exists());
+        assert!(dev.ctx.buffers["buf0"].segment.path().exists());
         assert!(dev.tb_dir.join("dpi_config.json").exists());
 
         // The simulator updates the original segment. An empty binding must
@@ -1060,14 +1061,14 @@ mod tests {
         let mut word = 0;
         let mut dev = device(output_ring(), 0.01);
         dev.spec.args.push(mmap(7, "buf0", 32));
-        let path = dev.ctx.buffers["buf0"].path().to_owned();
+        let path = dev.ctx.buffers["buf0"].segment.path().to_owned();
         for index in [0, 7] {
             // SAFETY: the word outlives the device and is idle during transfers.
             let buffer = unsafe { word_buffer(&raw mut word) };
             dev.set_buffer_arg(index, buffer)
                 .expect_err("ring storage belongs to the pump");
         }
-        assert_eq!(dev.ctx.buffers["buf0"].path(), path);
+        assert_eq!(dev.ctx.buffers["buf0"].segment.path(), path);
         assert!(dev.pending_buffers.is_empty());
     }
 
@@ -1121,7 +1122,7 @@ mod tests {
         dev.read_from_device().expect("schedule readback");
 
         // The simulator opens the launch-time path once, like the DPI driver.
-        let path = dev.ctx.buffers["buf0"].path().to_string_lossy();
+        let path = dev.ctx.buffers["buf0"].segment.path().to_string_lossy();
         let mut sim = frt_shm::MmapSegment::open(&path).expect("simulator mapping");
         sim.as_mut_slice()[..4].copy_from_slice(&42u32.to_ne_bytes());
         assert!(matches!(dev.write_to_device(), Err(FrtError::Busy { .. })));
@@ -1193,9 +1194,9 @@ mod tests {
         // Whole pages, as XRT allocates: the last beat of an mmap whose
         // elements are not a power of two bytes runs past the host's end.
         let padded = bytes.next_multiple_of(BUFFER_GRANULE);
-        assert_eq!(dev.ctx.buffers["buf0"].byte_len(), padded);
+        assert_eq!(dev.ctx.buffers["buf0"].segment.byte_len(), padded);
         dev.write_to_device().expect("write to device");
-        let buf = dev.ctx.buffers.get("buf0").expect("buffer");
+        let buf = &dev.ctx.buffers["buf0"].segment;
         assert_eq!(buf.byte_len(), padded);
         assert_eq!(buf.as_slice()[0], 0x11);
         assert_eq!(buf.as_slice()[bytes - 1], 0x22);
@@ -1366,13 +1367,7 @@ mod tests {
 
         dev.set_stream_arg(1, "/dev/shm/host_s")
             .expect("declared stream binds outside resume mode");
-        assert_eq!(
-            dev.ctx
-                .stream_bindings
-                .get(&stream_name)
-                .map(|binding| binding.path.as_str()),
-            Some("/dev/shm/host_s"),
-        );
+        assert_eq!(dev.ctx.streams[&stream_name].path, "/dev/shm/host_s",);
 
         // Unknown stream indices were already an error outside resume mode.
         let err = dev

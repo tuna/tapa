@@ -167,8 +167,6 @@ fn hls_memory_signals_follow_the_top_task_level() {
         port("mem_offset", ArgCategory::Scalar, 32, None),
         port("MEM", ArgCategory::Mmap, 32, None),
     ]);
-    let mut ctx = CosimContext::default();
-    ctx.base_addresses.insert("MEM".into(), 0x1234);
     for (level, bus, pins, address) in [
         (TaskLevel::Lower, "m_axi_MEM_r", "MEM_r_r", "MEM_r_r"),
         // Both direct spellings on a renamed master still use fixture order.
@@ -187,6 +185,8 @@ fn hls_memory_signals_follow_the_top_task_level() {
     ] {
         graph.tasks.get_mut("vadd").unwrap().level = level;
         let mut spec = spec_from_task_graph(&graph).unwrap();
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        ctx.buffers.get_mut("MEM").unwrap().base_addr = 0x1234;
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(rtl.path(), format!(
             "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {pins}; endmodule"
@@ -219,8 +219,8 @@ fn hls_address_skips_source_stream_names_before_fifo_expansion() {
     )
     .unwrap();
     spec.verilog_files.push(rtl.path().to_owned());
-    let mut ctx = CosimContext::default();
-    ctx.base_addresses.insert("data".into(), 0x1234);
+    let mut ctx = CosimContext::new(&spec).unwrap();
+    ctx.buffers.get_mut("data").unwrap().base_addr = 0x1234;
     assert!(verilator::render_tb(&spec, &ctx)
         .unwrap()
         .contains("dut->data_offset_tapa_tapa = 0x0000000000001234ULL;"));
@@ -741,10 +741,10 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         metadata::load_spec(&path)
     };
     let (spec, _files) = load("", "").unwrap();
-    let mut ctx = CosimContext::default();
+    let mut ctx = CosimContext::new(&spec).unwrap();
     ctx.scalars
         .extend([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
-    ctx.base_addresses.insert("mem".into(), 0x1234);
+    ctx.buffers.get_mut("mem").unwrap().base_addr = 0x1234;
     let tb = verilator::render_tb(&spec, &ctx).unwrap();
     assert!(tb.contains("ctrl_write(0x10, 0x00000001);"));
     assert!(tb.contains("ctrl_write(0x18, 0x00000002);"));

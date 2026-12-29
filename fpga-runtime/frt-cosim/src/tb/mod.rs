@@ -620,6 +620,7 @@ fn classify_args<'a>(
                 } else {
                     String::new()
                 };
+                let base_addr = ctx.buffers.get(&arg.name).map_or(0, |b| b.base_addr);
                 args.mmaps.push(MmapArg {
                     name: &arg.name,
                     ident: ident(arg),
@@ -627,7 +628,7 @@ fn classify_args<'a>(
                     axi,
                     data_width: *data_width,
                     addr_width: *addr_width,
-                    base_addr: ctx.base_addresses.get(&arg.name).copied().unwrap_or(0),
+                    base_addr,
                     registers,
                 });
             }

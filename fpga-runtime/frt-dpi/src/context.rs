@@ -1,4 +1,4 @@
-use frt_shm::config::DpiConfig;
+use frt_shm::config::{BufferEntry, DpiConfig};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,7 +19,7 @@ pub struct DpiStreamInner {
 }
 
 pub struct DpiContext {
-    pub buffers: HashMap<String, (MmapSegment, u64)>,
+    pub buffers: HashMap<String, BufferEntry<MmapSegment>>,
     pub streams: HashMap<String, DpiStream>,
     /// The host's control-register requests and the replies to them.
     pub control: Option<(SharedMemoryQueue, SharedMemoryQueue)>,
@@ -58,8 +58,7 @@ impl DpiContext {
     pub(crate) fn from_config(cfg: DpiConfig) -> Result<Self, DpiError> {
         let mut buffers = HashMap::new();
         for (name, entry) in cfg.buffers {
-            let seg = MmapSegment::open(&entry.path)?;
-            buffers.insert(name, (seg, entry.base_addr));
+            buffers.insert(name, entry.open()?);
         }
 
         let mut streams = HashMap::new();
@@ -136,7 +135,7 @@ mod tests {
           }
         }"#;
         let cfg = parse_config(Some(json)).expect("json");
-        assert_eq!(cfg.buffers["a"].path, "/tmp/buf_a");
+        assert_eq!(cfg.buffers["a"].segment, "/tmp/buf_a");
         assert_eq!(cfg.buffers["a"].base_addr, 0x1000_0000);
         assert_eq!(cfg.streams["s"].path, "/tmp/stream_s");
         assert_eq!(cfg.streams["s"].dpi_width_bytes, 5);

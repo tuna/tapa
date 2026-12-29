@@ -210,9 +210,8 @@ mod tests {
     fn splits_mmap_base_address_into_low_and_high_words() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![mmap(0, "buf", 32)]);
         spec.args[0].register = crate::metadata::Register::Decoded(0x10);
-        let mut ctx = CosimContext::default();
-        ctx.base_addresses
-            .insert("buf".into(), 0xdead_beef_1234_5678);
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        ctx.buffers.get_mut("buf").unwrap().base_addr = 0xdead_beef_1234_5678;
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(

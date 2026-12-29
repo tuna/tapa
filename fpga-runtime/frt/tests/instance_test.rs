@@ -212,10 +212,8 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
     }
     let (spec, _extracted) = load_spec(&make_manual_zip()).expect("load manual kernel");
     let mut ctx = CosimContext::new(&spec).expect("create cosim context");
-    ctx.resize_buffer("a", 4).expect("resize mmap");
-    ctx.buffers
-        .get_mut("a")
-        .expect("mmap")
+    ctx.resize_buffer("a", 4)
+        .expect("resize mmap")
         .as_mut_slice()
         .copy_from_slice(&INITIAL_WORD.to_le_bytes());
     let loopback = manual_loopback();
@@ -223,20 +221,19 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
         ctx.bind_stream_path(&spec.args[index].name, &loopback.path().to_string_lossy())
             .expect("bind loopback");
     }
-    ctx.streams
-        .get_mut(&spec.args[2].name)
-        .expect("7-bit stream")
+    ctx.streams[&spec.args[2].name]
+        .queue
         .try_push(&[0, 1])
         .expect("push 7-bit EoT");
 
     run_xsim_testbench(&spec, &ctx, monitor).expect("Xsim mmap/stream roundtrip");
     assert_eq!(
-        ctx.buffers["a"].as_slice(),
+        ctx.buffers["a"].segment.as_slice(),
         &17u32.to_le_bytes(),
         "Xsim must finish the mmap/stream work before exiting"
     );
     assert!(
-        ctx.streams[&spec.args[2].name].is_empty(),
+        ctx.streams[&spec.args[2].name].queue.is_empty(),
         "7-bit EoT was not consumed"
     );
     check_manual_stream_output(&loopback);
@@ -528,6 +525,7 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
         let mut ctx = CosimContext::new(&spec).expect("create cosim context");
         ctx.resize_buffer("a", 4).expect("resize mmap");
         ctx.streams["s"]
+            .queue
             .try_push(&pack_stream_elem_u32(7, false))
             .expect("push input");
         ctx.scalars.insert(2, 2u32.to_le_bytes().to_vec());
@@ -548,7 +546,7 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
             "{values:?}"
         );
         assert!(replies.is_empty());
-        assert_eq!(ctx.buffers["a"].as_slice(), &9u32.to_le_bytes());
+        assert_eq!(ctx.buffers["a"].segment.as_slice(), &9u32.to_le_bytes());
         Ok(())
     };
     for xsim in [true, false] {
@@ -695,19 +693,17 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
         let mut ctx = CosimContext::new(&spec).expect("cosim context");
         // The last four-byte beat reads three bytes and a zero. Its masked
         // write must update both enabled bytes and preserve the middle byte.
-        ctx.resize_buffer("a", initial.len()).expect("resize mmap");
-        ctx.buffers
-            .get_mut("a")
-            .expect("mmap")
+        ctx.resize_buffer("a", initial.len())
+            .expect("resize mmap")
             .as_mut_slice()
             .copy_from_slice(&initial);
         let name = if xsim { "Xsim" } else { "Verilator" };
         if let Err(error) = run_testbench(&spec, &ctx, xsim) {
             failures.push(error);
-        } else if ctx.buffers["a"].as_slice() != expected {
+        } else if ctx.buffers["a"].segment.as_slice() != expected {
             failures.push(format!(
                 "{name} corrupted selected lanes or inactive bytes: {:?}",
-                ctx.buffers["a"].as_slice()
+                ctx.buffers["a"].segment.as_slice()
             ));
         }
     }
