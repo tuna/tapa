@@ -21,7 +21,10 @@ use tapa_protocol::{
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::Declarations;
-use tapa_rtl::port::{Direction::Output, Port, Width};
+use tapa_rtl::port::{
+    Direction::{Input, Output},
+    Port, Width,
+};
 
 /// A missing endpoint drives zero and leaves its peer's outputs open.
 pub(super) fn idle_stream_pin(pin: StreamPort, driver: PortDir, width: u32) -> Expr {
@@ -111,8 +114,7 @@ pub(super) fn add_plio_adapter<'a>(
     for (wire, bits) in stream_wires(stream, width, stream_ports(!input)) {
         mm.require_wire(wire, bits)?;
     }
-    let beat = port.plio_axis_width();
-    let adapter = axis_adapter(mm, (name, stream), port.width, input, beat)?;
+    let adapter = axis_adapter(mm, source, (name, stream), port)?;
     mm.add_instance(adapter);
     Ok(stream)
 }
@@ -121,11 +123,13 @@ pub(super) fn add_plio_adapter<'a>(
 /// order. The adapter's FIFO carries payload bits plus end-of-transmission.
 fn axis_adapter(
     mm: &mut Declarations<'_>,
+    source: &ModulePorts<'_>,
     (name, stream_base): (&str, &str),
-    width: u32,
-    input: bool,
-    plio_beat: Option<u32>,
+    port: &tapa_ir::Port,
 ) -> Result<ModuleInstance, CodegenError> {
+    let input = port.cat.is_input_stream();
+    let width = port.width;
+    let plio_beat = port.plio_axis_width();
     let plio = plio_beat.is_some();
     let (module, axis_side, stream_prefix) = if input {
         ("axis_to_stream_adapter", "s", "m_stream")
@@ -157,10 +161,16 @@ fn axis_adapter(
         let pin = format!("{axis_side}_axis{}", pin.suffix.to_ascii_lowercase());
         axis.push(PortArg::new(pin, value));
     }
-    // Every byte of a PLIO beat belongs to the element, including at TLAST.
     let keep = format!("{name}_TKEEP");
-    if !input && (plio || mm.has_port(&keep)) {
-        let bytes = (axis_width / u8::BITS).max(1);
+    let bytes = (axis_width / u8::BITS).max(1);
+    if input {
+        if let Some((pin, bits)) = source.pin_with_width(&keep) {
+            // An unused input can retain an opaque packed range.
+            let range = bits.map_or_else(|| pin.width.clone(), |_| Width::bits(bytes));
+            mm.require_port(Port::new(keep, Input, range))?;
+        }
+    } else if plio || mm.has_port(&keep) {
+        // Every byte of a PLIO beat belongs to the element, including at TLAST.
         mm.require_port(Port::new(&keep, Output, Width::bits(bytes)))?;
         mm.drive(
             keep,
@@ -404,13 +414,7 @@ fn connect_external<'a>(
         let bundle = private.ok_or_else(missing)?;
         let base = bundle.stream.as_str();
         wires.extend(stream_wires(base, bundle.width, stream_ports(!input)));
-        let adapter = axis_adapter(
-            mm,
-            (&physical, base),
-            port.width,
-            input,
-            port.plio_axis_width(),
-        )?;
+        let adapter = axis_adapter(mm, source, (&physical, base), port)?;
         if fifo.frame.is_some() {
             join_streams(mm, base, base);
         }
@@ -527,12 +531,23 @@ mod tests {
         let header = r"module m #(parameter W=40)(
             input [W-1:0] \data_TDATA , input data_TVALID, output data_TREADY, input data_TLAST
         ); endmodule";
-        let mut mm = MutableModule::from_parsed(parse_module(header));
-        let mut pins = mm.declarations();
-        axis_adapter(&mut pins, ("data", "data"), 33, true, None).unwrap();
-        for (width, input) in [(41, true), (33, false)] {
+        let bind = |extra: &str, width, cat| {
+            let rtl = parse_module(&header.replace("data_TLAST", &format!("data_TLAST{extra}")));
+            let source = ModulePorts::new(&rtl, None, None);
+            let mut mm = MutableModule::from_parsed(rtl.clone());
+            let stream = serde_json::from_value(port(cat, "data", "T", width)).unwrap();
+            axis_adapter(&mut mm.declarations(), &source, ("data", "data"), &stream)
+        };
+        bind("", 33, "istream").unwrap();
+        bind(", input [(W == 40 ? 4 : 0):0] data_TKEEP", 33, "istream").unwrap();
+        for (extra, width, cat) in [
+            ("", 41, "istream"),
+            ("", 33, "ostream"),
+            (", input [3:0] data_TKEEP", 33, "istream"),
+            (", output [4:0] data_TKEEP", 33, "istream"),
+        ] {
             assert!(matches!(
-                axis_adapter(&mut pins, ("data", "data"), width, input, None),
+                bind(extra, width, cat),
                 Err(CodegenError::RtlBuilder(
                     BuilderError::ConflictingDeclaration { .. }
                 ))

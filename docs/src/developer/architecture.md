@@ -541,6 +541,10 @@ free. This check includes memory arguments, whose names remain in
 `kernel.xml` after their C++ parameters become address registers.
 The shell must expose `TDATA`, `TVALID`, `TREADY` and `TLAST` for each
 AXIS adapter. The compiler supplies these pins for PLIO connections.
+An optional `TKEEP` pin follows the direction of `TDATA` and carries
+one bit per byte. Inputs transfer complete elements regardless of
+`TKEEP`, so an unused input may retain a symbolic width. The adapter
+drives all bits high on outputs, including the last beat of a PLIO.
 An AXIS adapter owns the entire element stream. An extra header pin
 named `q_dout` or `q_empty_n` cannot also drive the stream connected
 to `q_TDATA`.
