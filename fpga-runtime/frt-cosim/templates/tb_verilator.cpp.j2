@@ -59,17 +59,13 @@ struct BusMemory {
     auto upper = std::upper_bound(regions + 1, regions + region_count, addr,
         [](uint64_t a, const MemRegion* r) { return a < r->base; });
     const auto& region = **(upper - 1);
-    // Offsets are unsigned. A beat starting outside the segment can
-    // reach it only after skipping the distance to the base address.
-    uint64_t offset = addr - region.base;
-    if (offset >= region.size) {
-      const uint64_t skip = region.base - addr;
-      if (skip >= size || !region.size) return;
-      lane += skip;
-      size -= skip;
-      offset = 0;
-    }
-    size = std::min<uint64_t>(size, region.size - offset);
+    // Measure from the overlap start without forming either end address.
+    const uint64_t start = std::max(addr, region.base);
+    const uint64_t skip = start - addr;
+    const uint64_t offset = start - region.base;
+    if (skip >= size || offset >= region.size) return;
+    lane += skip;
+    size = std::min<uint64_t>(size - skip, region.size - offset);
     auto* data = static_cast<uint8_t*>(payload);
     if (!strobes) {
       std::memcpy(data + lane, region.data + offset, size);

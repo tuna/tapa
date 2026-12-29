@@ -363,7 +363,8 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     cpp.require("static MemRegion* const regions[] = { &mem_result, &mem_a };");
     cpp.require(r#"bind_axi<4>("a", regions,"#);
     cpp.require("std::upper_bound(regions + 1, regions + region_count, addr,");
-    let higher = sv.require("if (addr >= 64'h0000000000002000) return \"a\";");
+    let higher = sv.require("if (addr >= base) return \"a\";");
+    assert!(sv.require("base = 64'h0000000000002000;") < higher);
     assert!(higher < sv.require("return \"result\";"));
     sv.require("ctrl_write(8'h10, 32'h00002000)");
     sv.require("ctrl_write(8'h1c, 32'h00001000)");

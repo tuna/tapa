@@ -92,7 +92,7 @@ module narrow_axi_incr (
     case (read_beat)
       0: expected_value = 32'h11223344;
       1: expected_value = 32'h55667788;
-      default: expected_value = 32'h99aabbcc;
+      default: expected_value = 32'h00aabbcc;
     endcase
     case (write_beat)
       0: begin

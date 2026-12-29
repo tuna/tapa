@@ -702,19 +702,17 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tapa-core/testdata/rtl/narrow_axi_incr.v"),
     );
-    let initial = [0x1122_3344_u32, 0x5566_7788, 0x99aa_bbcc]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect::<Vec<_>>();
-    let expected = [0x11b2_33d4_u32, 0xe5f6_0718, 0x993a_bb5c]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect::<Vec<_>>();
+    let initial = [
+        0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa,
+    ];
+    let expected = [
+        0xd4, 0x33, 0xb2, 0x11, 0x18, 0x07, 0xf6, 0xe5, 0x5c, 0xbb, 0x3a,
+    ];
     let mut failures = Vec::new();
     for xsim in [false, true] {
         let mut ctx = CosimContext::new(&spec).expect("cosim context");
-        // Three four-byte transfers on an eight-byte bus include an upper-lane
-        // beat and a final beat that must stay inside the twelve-byte mapping.
+        // The last four-byte beat reads three bytes and a zero. Its masked
+        // write must update both enabled bytes and preserve the middle byte.
         ctx.resize_buffer("a", initial.len()).expect("resize mmap");
         ctx.buffers
             .get_mut("a")

@@ -1446,12 +1446,12 @@ when it has its own bus. After binding, the host moves an overlapping
 segment to the next free 64-byte boundary on all its buses.
 A resumed map must already fit without overlaps.
 Both backends select the greatest base at or below the beat address,
-falling back to the first buffer below its base. Each checks the selected
-buffer's bounds. Verilator checks at compile time that the data and
-strobe pins have enough storage for the bus. It searches a sorted table
-and clips each beat to the selected segment. Bytes outside the segment
-read as zero and writes to those bytes have no effect. XSim tests bases
-in descending order and selects once for both halves of a masked write.
+falling back to the first buffer below its base. They clip the beat to
+that segment's mapped size. Bytes outside the segment read as zero
+and ignore writes. Verilator checks at compile time that the data and
+strobe pins have enough storage for the bus and searches a sorted table.
+XSim tests bases in descending order and uses the same clipped span
+for both halves of a masked write.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
 from `tapa-protocol`. Both simulate the same 26 pins. XSim also connects
 the remaining outputs when declared, preserving their waveform names

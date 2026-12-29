@@ -37,7 +37,7 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
         .unwrap_or("")
 }
 
-/// Emit the nine `tapa_*` DPI entry points with backend-specific marshalling.
+/// Emit the shared `tapa_*` DPI entry points with backend-specific marshalling.
 ///
 /// The two backend cdylibs (frt-dpi-verilator, frt-dpi-xsim) expose the same
 /// symbols to the simulators but differ in wire representation, so each
@@ -63,6 +63,9 @@ macro_rules! dpi_export {
     ) => {
         $crate::dpi_export! {
             @exports
+            // SAFETY: the DPI caller supplies a writable u64 for the segment size.
+            tapa_axi_memory[port](size: *mut u64 as |ptr: *mut u64| unsafe { &mut *ptr })
+                -> *mut u8 as ::core::convert::identity => { $crate::axi::axi_memory_impl };
             tapa_axi_read[port](addr: u64, width: u32, out: $mut_arr as $mut_ptr)
                 => unsafe { $crate::axi::axi_read_impl };
             tapa_axi_write[port](addr: u64, width: u32, data: $const_arr as $const_ptr)

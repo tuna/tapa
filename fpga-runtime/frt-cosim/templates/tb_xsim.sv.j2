@@ -16,14 +16,16 @@ interface {{ memory }} #(int N, R, W) (
 {{ xsim::pin_range(pin) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
 {% endfor %});
 
+  import "DPI-C" function chandle tapa_axi_memory(input string port, output longint unsigned size);
   import "DPI-C" function void tapa_axi_read(input string port, input longint unsigned addr, input int unsigned width, output byte unsigned out[]);
   import "DPI-C" function void tapa_axi_write(input string port, input longint unsigned addr, input int unsigned width, input byte unsigned data[]);
 
-  function automatic string axi_port(input int bus, input longint unsigned addr);
+  function automatic string axi_port(input int bus, input longint unsigned addr, output longint unsigned base);
     case (bus)
 {% for bus in buses %}
       {{ loop.index0 }}: begin
-{% for region in bus.regions.iter().rev() %}        {% if !loop.last %}if (addr >= 64'h{{ "{:016x}"|format(region.base_addr) }}) {% endif %}return {{ backend.dpi_port(region.name) }};
+{% for region in bus.regions.iter().rev() %}        base = 64'h{{ "{:016x}"|format(region.base_addr) }};
+        {% if !loop.last %}if (addr >= base) {% endif %}return {{ backend.dpi_port(region.name) }};
 {% endfor %}      end
 {% endfor %}
     endcase
@@ -45,19 +47,32 @@ interface {{ memory }} #(int N, R, W) (
   // Select the buffer once per beat, including the read in a masked write.
   function automatic string load(
       input int bus, input string name, input longint unsigned addr,
-      input int unsigned bytes, output int unsigned lane);
+      input int unsigned bytes, output int unsigned lane, count, output longint unsigned start);
     string port;
+    longint unsigned base, size;
     lane = int'(addr % 64'(N));
     if (bytes > N - lane)
       $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the %0d-byte data bus", name, bytes, addr, N);
-    port = axi_port(bus, addr);
-    tapa_axi_read(port, addr, bytes, data);
+    // Only the overlapping bytes participate. A beat below the first base
+    // can still reach the beginning of that segment.
+    port = axi_port(bus, addr, base);
+    void'(tapa_axi_memory(port, size));
+    start = addr < base ? base : addr;
+    count = 0;
+    if (start - addr < 64'(bytes) && start - base < size) begin
+      lane += int'(start - addr);
+      count = bytes - int'(start - addr);
+      if (64'(count) > size - (start - base))
+        count = int'(size - (start - base));
+      tapa_axi_read(port, start, count, data);
+    end
     return port;
   endfunction
 
   // Each bus owns its queues. A single caller steps it once per edge.
   task static step(input int bus, input string name);
-    int unsigned lane;
+    int unsigned lane, count;
+    longint unsigned start;
     rd_req_t rd;
     wr_req_t wr;
     string port;
@@ -81,9 +96,9 @@ interface {{ memory }} #(int N, R, W) (
           rd.len--;
           rd_q[0] = rd;
         end
-        void'(load(bus, name, rd.addr, rd.bytes, lane));
+        void'(load(bus, name, rd.addr, rd.bytes, lane, count, start));
         RDATA <= '0;
-        for (int i = 0; i < rd.bytes; ++i)
+        for (int i = 0; i < count; ++i)
           RDATA[(lane+i)*8 +: 8] <= data[i];
         RLAST <= rd.len == 0;
         RID <= rd.id;
@@ -95,11 +110,11 @@ interface {{ memory }} #(int N, R, W) (
     WREADY <= wr_q.size() > 0 && !(WVALID && WREADY && WLAST);
     if (WVALID && WREADY && wr_q.size() > 0) begin
       wr = wr_q[0];
-      port = load(bus, name, wr.addr, wr.bytes, lane);
-      for (int i = 0; i < wr.bytes; ++i)
+      port = load(bus, name, wr.addr, wr.bytes, lane, count, start);
+      for (int i = 0; i < count; ++i)
         if (WSTRB[lane+i])
           data[i] = WDATA[(lane+i)*8 +: 8];
-      tapa_axi_write(port, wr.addr, wr.bytes, data);
+      if (count != 0) tapa_axi_write(port, start, count, data);
       if (WLAST) begin
         b_q.push_back(wr.id);
         void'(wr_q.pop_front());
