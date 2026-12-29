@@ -193,7 +193,7 @@ fn add_crossbar(
         };
         module.drive(
             signal,
-            Expr::plus(Expr::ident(ModulePorts::offset(controls, name)), local),
+            Expr::plus(Expr::ident(wires.offset(controls, name)), local),
         );
         Ok(raw)
     })?;

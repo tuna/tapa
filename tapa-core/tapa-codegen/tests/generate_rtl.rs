@@ -3069,12 +3069,12 @@ fn test_generate_rtl_top_instantiates_control_s_axi() {
         .assert_contains(&[
             "top_control_s_axi",
             "control_s_axi_U",
-            ".mem_offset(mem_offset)",
-            ".n(n)",
-            ".N_r_r1(N_r_r1)",
-            ".N_r_r_r(N_r_r_r)",
-            ".__tapa_i0_N_arg_in(N_r_r1)",
-            ".__tapa_i0_N_r_r_arg_in(N_r_r_r)",
+            ".mem_offset(__tapa_reg_mem_offset)",
+            ".n(__tapa_reg_n)",
+            ".N_r_r1(__tapa_reg_N)",
+            ".N_r_r_r(__tapa_reg_N_r_r)",
+            ".__tapa_i0_N_arg_in(__tapa_reg_N)",
+            ".__tapa_i0_N_r_r_arg_in(__tapa_reg_N_r_r)",
             ".N_r_r71(__tapa_i0_N_arg)",
             ".N_r_r_r(__tapa_i0_N_r_r_arg)",
         ])
@@ -3097,6 +3097,7 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
     top.ports.push(scalar("s_axi_control_AWVALID"));
     top.ports.push(scalar("interrupt"));
     // A control output can be absent from the original shell.
+    top.ports.push(scalar("m_axi_mem_1_RDATA"));
     top.ports.push(scalar("m_axi_mem_1_AWADDR_raw"));
     top.ports.push(scalar("m_axi_mem_s0_WDATA"));
     let manifest = run_manifest(
@@ -3112,17 +3113,18 @@ fn test_generate_rtl_top_control_unrolls_hmap_offsets() {
 
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
-            ".s_axi_control_AWVALID_r(s_axi_control_AWVALID_r)",
-            ".interrupt_r(interrupt_r)",
-            ".mem_0_offset(mem_0_offset)",
-            ".mem_0_offset_tapa(mem_0_offset_tapa)",
-            ".MEM_1_OFFSET(MEM_1_OFFSET)",
-            ".mem_1_offset_r(mem_1_offset)",
-            "assign m_axi_mem_0_ARADDR = (mem_0_offset_tapa + ",
-            ".m_axi_mem_s0_WDATA(m_axi_mem_s0_WDATA)",
+            ".m_axi_mem_1_RDATA(__tapa_reg_m_axi_mem_1_RDATA)",
+            ".s_axi_control_AWVALID_r(__tapa_reg_s_axi_control_AWVALID)",
+            ".interrupt_r(__tapa_reg_interrupt)",
+            ".mem_0_offset(__tapa_reg_mem_0_offset)",
+            ".mem_0_offset_tapa(__tapa_reg_mem_0_offset_tapa)",
+            ".MEM_1_OFFSET(__tapa_reg_MEM_1_OFFSET)",
+            ".mem_1_offset_r(__tapa_reg_mem_1_offset)",
+            "assign m_axi_mem_0_ARADDR = (__tapa_reg_mem_0_offset_tapa + ",
+            ".m_axi_mem_s0_WDATA(__tapa_reg_m_axi_mem_s0_WDATA)",
             ".s_axi_wdata(__tapa_bus_slave_mem_s0_WDATA)",
-            ".m_axi_mem_1_AWADDR_raw(m_axi_mem_1_AWADDR_raw)",
-            "assign m_axi_mem_1_AWADDR = (mem_1_offset + __tapa_bus_raw_m_axi_mem_1_AWADDR[11:0])",
+            ".m_axi_mem_1_AWADDR_raw(__tapa_reg_m_axi_mem_1_AWADDR_raw)",
+            "assign m_axi_mem_1_AWADDR = (__tapa_reg_mem_1_offset + __tapa_bus_raw_m_axi_mem_1_AWADDR[11:0])",
         ])
         .assert_excludes(&[".mem_offset(mem_offset)"]);
 }

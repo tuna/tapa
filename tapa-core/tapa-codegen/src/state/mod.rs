@@ -158,16 +158,6 @@ impl<'a> ModulePorts<'a> {
         )
     }
 
-    /// Upper HLS modules expose the projected address as an input.
-    /// In a Vitis top its control slave drives a logical wire instead.
-    pub fn offset(module: Option<&Self>, base: &str) -> String {
-        let Some(module) = module else {
-            return format!("{base}_offset");
-        };
-        let name = module.controls.offset(base);
-        module.pins.scalar(&name).map_or(name, str::to_owned)
-    }
-
     pub fn address_pin(&self, base: &str) -> Option<&'a Port> {
         if self.task?.level != tapa_ir::TaskLevel::Upper {
             return None;

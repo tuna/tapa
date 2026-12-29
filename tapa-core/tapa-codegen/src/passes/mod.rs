@@ -75,6 +75,7 @@ fn plan_children<'a>(
     let source = interfaces.get(task_name);
     let mut wires = WireNames {
         top,
+        control_s_axi: top && interfaces.control_s_axi,
         floorplan: interfaces
             .floorplan
             .filter(|_| top)
@@ -115,10 +116,34 @@ struct WireNames<'a> {
     children: Vec<(Invocation<'a>, Cow<'a, str>)>,
     floorplan: Option<tapa_ir::floorplan::RoutedFloorplan<'a>>,
     top: bool,
+    control_s_axi: bool,
     axis: bool,
     prefix: String,
     streams: BTreeMap<&'a str, PrivateStream>,
     rings: Vec<rings::RingPins>,
+}
+
+impl WireNames<'_> {
+    fn register(&self, name: &str) -> String {
+        format!("{}reg_{name}", self.prefix)
+    }
+
+    // AXI-Lite has its own physical pin names. Only a direct input
+    // must share the spelling of a port in the enclosing module.
+    fn input(&self, ports: Option<&ModulePorts<'_>>, name: String) -> String {
+        if self.control_s_axi {
+            self.register(&name)
+        } else {
+            ports
+                .and_then(|p| p.scalar_name(&name))
+                .map_or(name, str::to_owned)
+        }
+    }
+
+    fn offset(&self, ports: Option<&ModulePorts<'_>>, base: &str) -> String {
+        let name = ports.map_or_else(|| format!("{base}_offset"), |p| p.controls.offset(base));
+        self.input(ports, name)
+    }
 }
 
 struct PrivateStream {
@@ -281,6 +306,11 @@ pub fn instrument_task<'g>(
         let reset_n = distributed
             .as_ref()
             .map(DistributedControlPlan::fabric_reset_n);
+        // The original signals identify the control slave's pins. Rebuild
+        // its internal connections separately from the public interface.
+        if wires.control_s_axi {
+            module.inner.signals.clear();
+        }
         cleanup::cleanup_hls_artifacts(module);
         let mut pins = if wires.top {
             let find = |key: &str| interfaces.declarations.port(name, key);
@@ -335,8 +365,8 @@ pub fn instrument_task<'g>(
         if let Some(plan) = distributed {
             plan.instantiate_global(&mut pins, &wires.rings)?;
         }
-        if wires.top && interfaces.control_s_axi {
-            s_axi::instantiate_top_control_s_axi(name, task, source, &mut pins)?;
+        if wires.control_s_axi {
+            s_axi::instantiate_top_control_s_axi(name, task, source, &wires, &mut pins)?;
         }
     }
     drop(wires); // Release the task plan before building the RTL text.
@@ -411,7 +441,7 @@ fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
 /// or from the forwarding registers of a retained upper-task invocation.
 #[derive(Clone, Copy)]
 enum ControlSource<'a, 'rtl> {
-    Parent(Option<&'a ModulePorts<'rtl>>),
+    Parent(Option<&'a ModulePorts<'rtl>>, &'a WireNames<'a>),
     Scope(&'a InstanceSignals<'a>, &'a str),
 }
 
@@ -442,9 +472,7 @@ impl ControlSource<'_, '_> {
                     ArgSource::Name(name) => {
                         let name = sanitize_array_name(name);
                         Expr::ident(match self {
-                            Self::Parent(ports) => ports
-                                .and_then(|p| p.scalar_name(&name))
-                                .map_or(name, str::to_owned),
+                            Self::Parent(ports, wires) => wires.input(ports, name),
                             Self::Scope(owner, _) => owner.scalar_name(&name),
                         })
                     }
@@ -466,11 +494,11 @@ impl ControlSource<'_, '_> {
             // Flattening retains control registers even when no leaf uses the
             // memory. Project addresses from the original declarations.
             let source = match self {
-                Self::Parent(ports) => ports.and_then(|p| p.declaration(parent)),
+                Self::Parent(ports, _) => ports.and_then(|p| p.declaration(parent)),
                 Self::Scope(_, task) => interfaces.declarations.port(task, parent),
             };
             let width = match (self, declaration) {
-                (Self::Parent(_), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
+                (Self::Parent(..), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
                     format_args!("hmap `{parent}`"),
                     port.width,
                     count,
@@ -489,10 +517,9 @@ impl ControlSource<'_, '_> {
                         &child_memory_interface(interfaces.get(task), parent, channel),
                     )),
                     (_, Some(i), Some(bits)) => m_axi::channel_base(i, bits),
-                    (Self::Parent(ports), _, _) => Expr::ident(ModulePorts::offset(
-                        ports,
-                        &child_memory_interface(ports, parent, None),
-                    )),
+                    (Self::Parent(ports, wires), _, _) => Expr::ident(
+                        wires.offset(ports, &child_memory_interface(ports, parent, None)),
+                    ),
                 };
                 let name = instance.offset(&child_memory_interface(pins, port, channel));
                 let address = ControlWidth {

@@ -8,14 +8,12 @@ use tapa_rtl::module::identifier;
 
 use super::passthrough;
 
-/// Instantiate the top-level `control_s_axi` slave. The
-/// `top_instantiates_control_s_axi` predicate is staged by the driver
-/// (its value cannot change between staging and this pass: no pass adds
-/// or removes `s_axi_control_*` ports on the top module).
-pub fn instantiate_top_control_s_axi(
+/// Connect the control slave's physical pins to private register wires.
+pub(super) fn instantiate_top_control_s_axi(
     task_name: &str,
     task: &tapa_ir::Task,
     source: &super::ModulePorts<'_>,
+    wires: &super::WireNames<'_>,
     declarations: &mut tapa_rtl::mutation::Declarations<'_>,
 ) -> Result<(), tapa_rtl::BuilderError> {
     let mut ports = vec![
@@ -28,6 +26,11 @@ pub fn instantiate_top_control_s_axi(
             axi_port,
             format!("{S_AXI_NAME}_{axi_port}"),
         ));
+    }
+    for name in HANDSHAKE {
+        if !declarations.has_port(name) {
+            declarations.require_wire(name, 1)?;
+        }
     }
     ports.extend(HANDSHAKE.into_iter().chain(["interrupt"]).map(passthrough));
 
@@ -54,8 +57,8 @@ pub fn instantiate_top_control_s_axi(
         .chain(counters.iter().map(|r| r.name.as_str()));
     let pins = HlsPins::new(names, signals, |_, _, _| None);
     for (name, width) in &inputs {
-        let wire = source.pins.scalar(name).unwrap_or(name);
-        declarations.require_wire(wire, *width)?;
+        let wire = wires.register(name);
+        declarations.require_wire(&wire, *width)?;
         ports.push(PortArg::signal(pins.scalar(name).unwrap_or(name), wire));
     }
     for register in &counters {
@@ -63,7 +66,7 @@ pub fn instantiate_top_control_s_axi(
         if !register.host_writes {
             ports.push(PortArg::new(format!("{pin}_ap_vld"), Expr::lit("1'b1")));
         }
-        ports.push(PortArg::signal(pin, &register.name));
+        ports.push(PortArg::signal(pin, wires.register(&register.name)));
     }
 
     let inst = tapa_rtl::builder::ModuleInstance::new(

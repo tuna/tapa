@@ -108,7 +108,7 @@ impl LocalControl<'_> {
         self.completions.extend(completion);
         // The output port carries the same range as its parent wire.
         // An unbounded reg marks that port as the one-cycle storage.
-        let source = ControlSource::Parent(inst.parent);
+        let source = ControlSource::Parent(inst.parent, inst.wires);
         source.drive(interfaces, inst.call.0, sig, |output, driver, width| {
             let width = width.local();
             if let Some(module) = parent.as_deref_mut() {

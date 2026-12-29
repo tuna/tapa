@@ -131,7 +131,7 @@ impl<'a> DistributedControlPlan<'a> {
             flush_cycles: 0,
         };
         let graph = interfaces.graph;
-        let source = ControlSource::Parent(interfaces.get(&graph.top));
+        let source = ControlSource::Parent(interfaces.get(&graph.top), wires);
         if let Some(projection) = interfaces.projection {
             plan.retain_scopes(interfaces, projection, source, &wires.prefix)?;
         } else {

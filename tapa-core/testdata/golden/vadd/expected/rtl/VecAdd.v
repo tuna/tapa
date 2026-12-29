@@ -182,10 +182,10 @@ wire __tapa_q2_read;
 wire [32:0] __tapa_q2_din;
 wire __tapa_q2_full_n;
 wire __tapa_q2_write;
-wire [63:0] a_offset;
-wire [63:0] b_offset;
-wire [63:0] c_offset;
-wire [63:0] n;
+wire [63:0] __tapa_reg_a_offset;
+wire [63:0] __tapa_reg_b_offset;
+wire [63:0] __tapa_reg_c_offset;
+wire [63:0] __tapa_reg_n;
 
 Add Add_0 (
   .ap_clk(ap_clk),
@@ -350,28 +350,28 @@ VecAdd_fsm __tapa_fsm_unit (
   .__tapa_i0_ap_done(__tapa_i0_ap_done),
   .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
   .__tapa_i0_is_done(__tapa_i0_is_done),
-  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg_in(__tapa_reg_n),
   .__tapa_i0_n_arg(__tapa_i0_n_arg),
   .__tapa_i1_ap_start(__tapa_i1_ap_start),
   .__tapa_i1_ap_ready(__tapa_i1_ap_ready),
   .__tapa_i1_ap_done(__tapa_i1_ap_done),
   .__tapa_i1_ap_idle(__tapa_i1_ap_idle),
   .__tapa_i1_is_done(__tapa_i1_is_done),
-  .__tapa_i1_mmap_port_offset_in(a_offset),
+  .__tapa_i1_mmap_port_offset_in(__tapa_reg_a_offset),
   .__tapa_i1_mmap_port_offset(__tapa_i1_mmap_port_offset),
   .__tapa_i2_ap_start(__tapa_i2_ap_start),
   .__tapa_i2_ap_ready(__tapa_i2_ap_ready),
   .__tapa_i2_ap_done(__tapa_i2_ap_done),
   .__tapa_i2_ap_idle(__tapa_i2_ap_idle),
   .__tapa_i2_is_done(__tapa_i2_is_done),
-  .__tapa_i2_mmap_port_offset_in(b_offset),
+  .__tapa_i2_mmap_port_offset_in(__tapa_reg_b_offset),
   .__tapa_i2_mmap_port_offset(__tapa_i2_mmap_port_offset),
   .__tapa_i3_ap_start(__tapa_i3_ap_start),
   .__tapa_i3_ap_ready(__tapa_i3_ap_ready),
   .__tapa_i3_ap_done(__tapa_i3_ap_done),
   .__tapa_i3_ap_idle(__tapa_i3_ap_idle),
   .__tapa_i3_is_done(__tapa_i3_is_done),
-  .__tapa_i3_mmap_port_offset_in(c_offset),
+  .__tapa_i3_mmap_port_offset_in(__tapa_reg_c_offset),
   .__tapa_i3_mmap_port_offset(__tapa_i3_mmap_port_offset)
 );
 
@@ -455,10 +455,10 @@ VecAdd_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .a_offset(a_offset),
-  .b_offset(b_offset),
-  .c_offset(c_offset),
-  .n(n)
+  .a_offset(__tapa_reg_a_offset),
+  .b_offset(__tapa_reg_b_offset),
+  .c_offset(__tapa_reg_c_offset),
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !ap_rst_n;

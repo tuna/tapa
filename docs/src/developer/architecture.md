@@ -320,7 +320,11 @@ Upper task ports and the top's AXI-Lite slave share the same ordered
 scalar and address inputs. The slave adds ring counters at the end.
 Each module can assign different aliases to those inputs.
 Resolve each against its own declarations before wiring the task.
-The slave drives internal address wires with their logical names.
+When the shell has a control slave, the original HLS signals identify
+its pins. Replace those signals with private wires for each scalar,
+address and ring register. This lets a scalar named `in_TDATA` coexist
+with the data pin of the `in` AXIS stream. Both local and distributed
+controllers take the same register values.
 Packaging and cosimulation both resolve the full sequence of scalar,
 address and ring registers. This keeps a counter distinct from an earlier
 scalar when the slave's address constants fold their names to the same case.
@@ -335,8 +339,8 @@ that name. This also protects input pins such as `m_axi_<bus>_RDATA` and
 the extra `WID` and `USER` pins of a native HLS master.
 
 A generated master may reuse an existing bus pin of matching width and
-direction. A scalar or address input must have its own physical pin.
-Synthesis and HLS cosimulation reject a scalar wired to an active master
+direction. A direct scalar or address input needs its own physical pin.
+Synthesis and HLS cosimulation reject a direct scalar wired to an active master
 signal, even when both pins are inputs of the same width.
 
 #### Aliases and reserved names

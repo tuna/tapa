@@ -165,9 +165,13 @@ wire __tapa_q2_read;
 wire [32:0] __tapa_q2_din;
 wire __tapa_q2_full_n;
 wire __tapa_q2_write;
-wire [63:0] src_offset;
-wire [63:0] dst_offset;
-wire [31:0] n;
+wire ap_start;
+wire ap_done;
+wire ap_idle;
+wire ap_ready;
+wire [63:0] __tapa_reg_src_offset;
+wire [63:0] __tapa_reg_dst_offset;
+wire [31:0] __tapa_reg_n;
 
 Drain Drain_0 (
   .ap_clk(ap_clk),
@@ -322,32 +326,32 @@ CornerTurn_fsm __tapa_fsm_unit (
   .__tapa_i0_ap_done(__tapa_i0_ap_done),
   .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
   .__tapa_i0_is_done(__tapa_i0_is_done),
-  .__tapa_i0_dst_offset_in(dst_offset),
+  .__tapa_i0_dst_offset_in(__tapa_reg_dst_offset),
   .__tapa_i0_dst_offset(__tapa_i0_dst_offset),
-  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg_in(__tapa_reg_n),
   .__tapa_i0_n_arg(__tapa_i0_n_arg),
   .__tapa_i1_ap_start(__tapa_i1_ap_start),
   .__tapa_i1_ap_ready(__tapa_i1_ap_ready),
   .__tapa_i1_ap_done(__tapa_i1_ap_done),
   .__tapa_i1_ap_idle(__tapa_i1_ap_idle),
   .__tapa_i1_is_done(__tapa_i1_is_done),
-  .__tapa_i1_n_arg_in(n),
+  .__tapa_i1_n_arg_in(__tapa_reg_n),
   .__tapa_i1_n_arg(__tapa_i1_n_arg),
   .__tapa_i2_ap_start(__tapa_i2_ap_start),
   .__tapa_i2_ap_ready(__tapa_i2_ap_ready),
   .__tapa_i2_ap_done(__tapa_i2_ap_done),
   .__tapa_i2_ap_idle(__tapa_i2_ap_idle),
   .__tapa_i2_is_done(__tapa_i2_is_done),
-  .__tapa_i2_n_arg_in(n),
+  .__tapa_i2_n_arg_in(__tapa_reg_n),
   .__tapa_i2_n_arg(__tapa_i2_n_arg),
-  .__tapa_i2_src_offset_in(src_offset),
+  .__tapa_i2_src_offset_in(__tapa_reg_src_offset),
   .__tapa_i2_src_offset(__tapa_i2_src_offset),
   .__tapa_i3_ap_start(__tapa_i3_ap_start),
   .__tapa_i3_ap_ready(__tapa_i3_ap_ready),
   .__tapa_i3_ap_done(__tapa_i3_ap_done),
   .__tapa_i3_ap_idle(__tapa_i3_ap_idle),
   .__tapa_i3_is_done(__tapa_i3_is_done),
-  .__tapa_i3_n_arg_in(n),
+  .__tapa_i3_n_arg_in(__tapa_reg_n),
   .__tapa_i3_n_arg(__tapa_i3_n_arg)
 );
 
@@ -461,9 +465,9 @@ CornerTurn_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .src_offset(src_offset),
-  .dst_offset(dst_offset),
-  .n(n)
+  .src_offset(__tapa_reg_src_offset),
+  .dst_offset(__tapa_reg_dst_offset),
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !ap_rst_n;

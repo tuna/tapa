@@ -38,7 +38,7 @@ wire __tapa_i0_ap_done;
 wire __tapa_i0_ap_idle;
 wire __tapa_i0_is_done;
 wire [63:0] __tapa_i0_n_arg;
-wire [63:0] n;
+wire [63:0] __tapa_reg_n;
 
 CustomShell CustomShell_0 (
   .ap_clk(ap_clk),
@@ -66,7 +66,7 @@ ShellTop_fsm __tapa_fsm_unit (
   .__tapa_i0_ap_done(__tapa_i0_ap_done),
   .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
   .__tapa_i0_is_done(__tapa_i0_is_done),
-  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg_in(__tapa_reg_n),
   .__tapa_i0_n_arg(__tapa_i0_n_arg)
 );
 
@@ -99,7 +99,7 @@ ShellTop_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .n(n)
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !ap_rst_n;

@@ -195,10 +195,10 @@ wire __tapa_q2_write;
 wire __tapa_ctl_start;
 wire __tapa_ctl_release;
 wire __tapa_ctl_fabric_reset_n;
-wire [63:0] a_offset;
-wire [63:0] b_offset;
-wire [63:0] c_offset;
-wire [63:0] n;
+wire [63:0] __tapa_reg_a_offset;
+wire [63:0] __tapa_reg_b_offset;
+wire [63:0] __tapa_reg_c_offset;
+wire [63:0] __tapa_reg_n;
 
 tapa_local_controller #(
   .AUTORUN(0)
@@ -558,17 +558,17 @@ VecAdd_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .a_offset(a_offset),
-  .b_offset(b_offset),
-  .c_offset(c_offset),
-  .n(n)
+  .a_offset(__tapa_reg_a_offset),
+  .b_offset(__tapa_reg_b_offset),
+  .c_offset(__tapa_reg_c_offset),
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !__tapa_ctl_fabric_reset_n;
-assign __tapa_i0_n_arg = n;
-assign __tapa_ctl_Mmap2Stream_0__field0 = a_offset;
-assign __tapa_ctl_Mmap2Stream_1__field0 = b_offset;
-assign __tapa_i3_mmap_port_offset = c_offset;
+assign __tapa_i0_n_arg = __tapa_reg_n;
+assign __tapa_ctl_Mmap2Stream_0__field0 = __tapa_reg_a_offset;
+assign __tapa_ctl_Mmap2Stream_1__field0 = __tapa_reg_b_offset;
+assign __tapa_i3_mmap_port_offset = __tapa_reg_c_offset;
 assign m_axi_a_ARCACHE = 4'b0011;
 assign m_axi_a_ARLOCK = 1'b0;
 assign m_axi_a_ARPROT = 3'b000;

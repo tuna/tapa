@@ -154,7 +154,10 @@ impl VerilogModule {
             );
         }
         let leaf = task.is_some_and(|t| t.level == tapa_ir::TaskLevel::Lower);
+        // In a controlled shell, the slave owns the scalar and address
+        // pins. The module's physical inputs serve other interfaces.
         let parameters = task
+            .filter(|t| t.level != tapa_ir::TaskLevel::Upper || !self.has_control_s_axi(task))
             .into_iter()
             .flat_map(|task| &task.ports)
             .filter_map(|port| {
@@ -176,31 +179,18 @@ impl VerilogModule {
         task: Option<&'a tapa_ir::Task>,
         parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
     ) -> tapa_protocol::HlsPins<'a> {
-        let control = self.has_control_s_axi(task);
-        let ports = self
-            .ports
-            .iter()
-            .map(|pin| {
-                let dir = match pin.direction {
-                    Direction::Input => Some(PortDir::Input),
-                    Direction::Output => Some(PortDir::Output),
-                    Direction::Inout => None,
-                };
-                (identifier(&pin.name), dir)
-            })
-            .filter(|(name, _)| !control || !tapa_protocol::is_control_pin(name));
-        // Vitis moves the top's scalar inputs behind its AXI-Lite slave.
-        // The shell retains those exact names as internal wires.
-        let wires = control
-            .then_some(&self.signals)
-            .into_iter()
-            .flatten()
-            .filter(|signal| signal.kind == crate::signal::SignalKind::Wire)
-            .map(|signal| (identifier(&signal.name), Some(PortDir::Input)));
+        let ports = self.ports.iter().map(|pin| {
+            let dir = match pin.direction {
+                Direction::Input => Some(PortDir::Input),
+                Direction::Output => Some(PortDir::Output),
+                Direction::Inout => None,
+            };
+            (identifier(&pin.name), dir)
+        });
         let declarations = std::cell::LazyCell::new(|| task.map(tapa_ir::Task::ordered_ports));
         tapa_protocol::HlsPins::with_fifos(
             parameters,
-            ports.chain(wires),
+            ports,
             |name, index, writes| {
                 let find = declarations.as_ref()?;
                 let (order, port) = stream_declaration(find, name, index)?;

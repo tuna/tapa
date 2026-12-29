@@ -114,10 +114,13 @@ pub(super) fn instantiate_rings(
                 .map_or(&*name, |p| p.stream.as_str())
         };
         let ports = &mut mover.ports;
-        let base = controls.offset(&memory);
+        let base = wires.offset(Some(source), &memory);
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
         ports.push(PortArg::signal("base", base));
-        let registers = controls.ring_registers(&ring.port);
+        let registers = controls.ring_registers(&ring.port).map(|mut register| {
+            register.name = wires.input(None, register.name);
+            register
+        });
         for (register, port) in registers
             .iter()
             .zip(["host_frames", "kernel_frames", "shape"])

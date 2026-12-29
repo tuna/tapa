@@ -91,8 +91,8 @@ wire __tapa_bus_async_mem_write_data__write;
 wire [7:0] __tapa_bus_async_mem_write_resp__dout;
 wire __tapa_bus_async_mem_write_resp__empty_n;
 wire __tapa_bus_async_mem_write_resp__read;
-wire [63:0] mem_offset;
-wire [63:0] n;
+wire [63:0] __tapa_reg_mem_offset;
+wire [63:0] __tapa_reg_n;
 
 async_mmap #(
   .DataWidth(32),
@@ -198,9 +198,9 @@ AsyncTop_fsm __tapa_fsm_unit (
   .__tapa_i0_ap_done(__tapa_i0_ap_done),
   .__tapa_i0_ap_idle(__tapa_i0_ap_idle),
   .__tapa_i0_is_done(__tapa_i0_is_done),
-  .__tapa_i0_mem_offset_in(mem_offset),
+  .__tapa_i0_mem_offset_in(__tapa_reg_mem_offset),
   .__tapa_i0_mem_offset(__tapa_i0_mem_offset),
-  .__tapa_i0_n_arg_in(n),
+  .__tapa_i0_n_arg_in(__tapa_reg_n),
   .__tapa_i0_n_arg(__tapa_i0_n_arg)
 );
 
@@ -233,8 +233,8 @@ AsyncTop_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .mem_offset(mem_offset),
-  .n(n)
+  .mem_offset(__tapa_reg_mem_offset),
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !ap_rst_n;

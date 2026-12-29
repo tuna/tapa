@@ -228,9 +228,13 @@ wire __tapa_ctl_Emit_0_CornerTurn__release;
 wire __tapa_ctl_start;
 wire __tapa_ctl_release;
 wire __tapa_ctl_fabric_reset_n;
-wire [63:0] src_offset;
-wire [63:0] dst_offset;
-wire [31:0] n;
+wire ap_start;
+wire ap_done;
+wire ap_idle;
+wire ap_ready;
+wire [63:0] __tapa_reg_src_offset;
+wire [63:0] __tapa_reg_dst_offset;
+wire [31:0] __tapa_reg_n;
 
 tapa_control_pipeline #(
   .WIDTH(1),
@@ -770,17 +774,17 @@ CornerTurn_control_s_axi #(
   .ap_idle(ap_idle),
   .ap_ready(ap_ready),
   .interrupt(interrupt),
-  .src_offset(src_offset),
-  .dst_offset(dst_offset),
-  .n(n)
+  .src_offset(__tapa_reg_src_offset),
+  .dst_offset(__tapa_reg_dst_offset),
+  .n(__tapa_reg_n)
 );
 
 assign ap_rst = !__tapa_ctl_fabric_reset_n;
-assign __tapa_ctl_Load_0__field0 = n;
-assign __tapa_ctl_Load_0__field1 = src_offset;
+assign __tapa_ctl_Load_0__field0 = __tapa_reg_n;
+assign __tapa_ctl_Load_0__field1 = __tapa_reg_src_offset;
 assign __tapa_ctl_Store_0__field0 = __tapa_i0_dst_offset;
 assign __tapa_ctl_Store_0__field1 = __tapa_i0_n_arg;
-assign __tapa_i6_n_arg = n;
+assign __tapa_i6_n_arg = __tapa_reg_n;
 assign __tapa_i2_n_arg = __tapa_i0_n_arg;
 assign __tapa_i4_n_arg = __tapa_i3_n_arg;
 assign __tapa_q0_din = __tapa_q0_send_dout;
@@ -806,15 +810,15 @@ assign m_axi_src_AWLOCK = 1'b0;
 assign m_axi_src_AWPROT = 3'b000;
 assign m_axi_src_AWQOS = 4'b0000;
 always @(posedge ap_clk) begin
-  __tapa_i0_dst_offset <= dst_offset;
+  __tapa_i0_dst_offset <= __tapa_reg_dst_offset;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i0_n_arg <= n;
+  __tapa_i0_n_arg <= __tapa_reg_n;
 end
 
 always @(posedge ap_clk) begin
-  __tapa_i3_n_arg <= n;
+  __tapa_i3_n_arg <= __tapa_reg_n;
 end
 
 endmodule //CornerTurn
