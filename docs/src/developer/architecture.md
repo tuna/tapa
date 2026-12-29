@@ -426,12 +426,19 @@ An HDL keyword can shift every name in a group. For example, `logic` and
 name of a different argument. An earlier argument can claim `ap_done_r`
 for `ap_done`, moving the argument `ap_done_r` to `ap_done_r_r_r`. Preserve
 exact declarations that have no case collision. Match the remaining
-arguments with the same stem in declaration order only when the counts
+arguments with the same stem in interface order only when the counts
 and all spellings agree. Every suffix must account for earlier uses of
 the same case-folded name. A direct memory with a separate `<bus>_offset`
 input takes its address there and occupies no slot among the `_r` pins.
 An address in the group must match its position. Keep a complete
 assignment when ordinary scalars and addresses have distinct inputs.
+
+In non-ANSI modules the header sets the interface order. Grouping
+declarations by direction or width in the body cannot reorder arguments.
+`tapa_protocol::verilog::module_interface` reports each bare name as a
+`Port` with `header_only` set. Keep its position and take the direction
+and packed dimensions from its declaration. A bare name alone does not
+declare a usable pin.
 
 If a scalar itself is named `s_axi_control_AWVALID`, the matching `AWREADY` output
 distinguishes a control slave from a direct HLS input. A collision with

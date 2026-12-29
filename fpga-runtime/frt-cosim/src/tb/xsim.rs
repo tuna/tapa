@@ -43,7 +43,7 @@ pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort
         name.truncate(bus.len());
         name.push_str(pin.suffix);
         dut.ports.is_empty()
-            || dut.ports.get(name.as_str()).and_then(|p| p.1) == Some(pin.direction)
+            || dut.ports.get(name.as_str()).and_then(|p| p.direction) == Some(pin.direction)
     };
     if !escaped && m_axi_ports().filter(|p| !simulated(p)).all(&mut declared) {
         return None;

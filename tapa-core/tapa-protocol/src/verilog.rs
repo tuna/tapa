@@ -264,7 +264,7 @@ fn declarations<'src, E>(
                     let expr = rhs.strip_prefix(&["="]).unwrap_or_default();
                     parameter(name, kind, ty, if complete { expr } else { &[] })?;
                 } else {
-                    let scalar = complete && !rhs.starts_with(&["["]);
+                    let scalar = complete && kind != "header" && !rhs.starts_with(&["["]);
                     port(name, kind, scalar.then_some(ty));
                 }
                 field.truncate(index);
@@ -326,7 +326,12 @@ fn declarations<'src, E>(
                     }
                 }
             }
-            "(" if header && kind.is_empty() => start = true,
+            "(" if header && kind.is_empty() => {
+                // A direction keyword starts an ANSI declaration. Otherwise
+                // this field reserves its position in a non-ANSI port list.
+                kind = "header";
+                start = true;
+            }
             _ if kind.is_empty() => start = false,
             _ => {
                 match word {
@@ -496,12 +501,17 @@ pub fn parameter_value(
     )
 }
 
-/// The packed dimensions of a module port, if known. Conditional ports
-/// and unpacked arrays have no single proven bus width.
+/// A Verilog port as listed in the header or declared in the body.
+/// Conditional ports and unpacked arrays have no proven width.
 #[derive(Clone, Copy)]
-pub struct PinWidth<'src>(Option<&'src str>);
+pub struct Port<'src> {
+    /// A bare header entry reserves a place for a later declaration.
+    pub header_only: bool,
+    pub direction: Option<crate::PortDir>,
+    dimensions: Option<&'src str>,
+}
 
-impl<'src> PinWidth<'src> {
+impl<'src> Port<'src> {
     fn dimensions(text: &'src str, ty: &[&str]) -> Option<&'src str> {
         let (base, ranges) = split_type(ty);
         if !base.iter().all(|word| BIT_QUALIFIERS.contains(word)) {
@@ -518,16 +528,16 @@ impl<'src> PinWidth<'src> {
 
     /// Use module defaults for symbolic bounds. Both endpoints must be known.
     pub fn bits(self, bound: impl Fn(&str) -> Option<u32>) -> Option<usize> {
-        let tokens = declaration_words(self.0?);
+        let tokens = declaration_words(self.dimensions?);
         usize::try_from(packed_width(tokens, bound)?).ok()
     }
 }
 
-/// Visit each module port in declaration order, retaining the packed
-/// dimensions until all parameter defaults are known.
+/// Visit ports in source order. A bare non-ANSI name reserves its
+/// position. The body supplies its direction and packed dimensions.
 pub fn module_interface<'src>(
     text: &'src str,
-    mut port: impl FnMut(&'src str, PinWidth<'src>, Option<crate::PortDir>),
+    mut port: impl FnMut(&'src str, Port<'src>),
 ) -> HashMap<&'src str, u32> {
     let mut values = HashMap::new();
     let Ok(()) = declarations(
@@ -541,13 +551,19 @@ pub fn module_interface<'src>(
         },
         |_| {},
         |name, kind, ty| {
-            let width = PinWidth(ty.and_then(|ty| PinWidth::dimensions(text, ty)));
-            let dir = match kind {
+            let direction = match kind {
                 "input" => Some(crate::PortDir::Input),
                 "output" => Some(crate::PortDir::Output),
                 _ => None,
             };
-            port(name, width, dir);
+            port(
+                name,
+                Port {
+                    header_only: kind == "header",
+                    direction,
+                    dimensions: ty.and_then(|ty| Port::dimensions(text, ty)),
+                },
+            );
         },
     );
     values

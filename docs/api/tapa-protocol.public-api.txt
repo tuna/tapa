@@ -1,42 +1,44 @@
 pub mod tapa_protocol
 pub mod tapa_protocol::verilog
-pub struct tapa_protocol::verilog::PinWidth<'src>(_)
-impl<'src> tapa_protocol::verilog::PinWidth<'src>
-pub fn tapa_protocol::verilog::PinWidth<'src>::bits(self, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<usize>
-impl<'src> core::clone::Clone for tapa_protocol::verilog::PinWidth<'src>
-pub fn tapa_protocol::verilog::PinWidth<'src>::clone(&self) -> tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::Copy for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::Freeze for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::Send for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::Sync for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::Unpin for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::marker::UnsafeUnpin for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::panic::unwind_safe::RefUnwindSafe for tapa_protocol::verilog::PinWidth<'src>
-impl<'src> core::panic::unwind_safe::UnwindSafe for tapa_protocol::verilog::PinWidth<'src>
-impl<T, U> core::convert::Into<U> for tapa_protocol::verilog::PinWidth<'src> where U: core::convert::From<T>
-pub fn tapa_protocol::verilog::PinWidth<'src>::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_protocol::verilog::PinWidth<'src> where U: core::convert::Into<T>
-pub type tapa_protocol::verilog::PinWidth<'src>::Error = core::convert::Infallible
-pub fn tapa_protocol::verilog::PinWidth<'src>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_protocol::verilog::PinWidth<'src> where U: core::convert::TryFrom<T>
-pub type tapa_protocol::verilog::PinWidth<'src>::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_protocol::verilog::PinWidth<'src>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_protocol::verilog::PinWidth<'src> where T: core::clone::Clone
-pub type tapa_protocol::verilog::PinWidth<'src>::Owned = T
-pub fn tapa_protocol::verilog::PinWidth<'src>::clone_into(&self, &mut T)
-pub fn tapa_protocol::verilog::PinWidth<'src>::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_protocol::verilog::PinWidth<'src> where T: 'static + ?core::marker::Sized
-pub fn tapa_protocol::verilog::PinWidth<'src>::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_protocol::verilog::PinWidth<'src> where T: ?core::marker::Sized
-pub fn tapa_protocol::verilog::PinWidth<'src>::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_protocol::verilog::PinWidth<'src> where T: ?core::marker::Sized
-pub fn tapa_protocol::verilog::PinWidth<'src>::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_protocol::verilog::PinWidth<'src> where T: core::clone::Clone
-pub unsafe fn tapa_protocol::verilog::PinWidth<'src>::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_protocol::verilog::PinWidth<'src>
-pub fn tapa_protocol::verilog::PinWidth<'src>::from(T) -> T
+pub struct tapa_protocol::verilog::Port<'src>
+pub tapa_protocol::verilog::Port::direction: core::option::Option<tapa_protocol::PortDir>
+pub tapa_protocol::verilog::Port::header_only: bool
+impl<'src> tapa_protocol::verilog::Port<'src>
+pub fn tapa_protocol::verilog::Port<'src>::bits(self, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<usize>
+impl<'src> core::clone::Clone for tapa_protocol::verilog::Port<'src>
+pub fn tapa_protocol::verilog::Port<'src>::clone(&self) -> tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::Copy for tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::Freeze for tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::Send for tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::Sync for tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::Unpin for tapa_protocol::verilog::Port<'src>
+impl<'src> core::marker::UnsafeUnpin for tapa_protocol::verilog::Port<'src>
+impl<'src> core::panic::unwind_safe::RefUnwindSafe for tapa_protocol::verilog::Port<'src>
+impl<'src> core::panic::unwind_safe::UnwindSafe for tapa_protocol::verilog::Port<'src>
+impl<T, U> core::convert::Into<U> for tapa_protocol::verilog::Port<'src> where U: core::convert::From<T>
+pub fn tapa_protocol::verilog::Port<'src>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_protocol::verilog::Port<'src> where U: core::convert::Into<T>
+pub type tapa_protocol::verilog::Port<'src>::Error = core::convert::Infallible
+pub fn tapa_protocol::verilog::Port<'src>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_protocol::verilog::Port<'src> where U: core::convert::TryFrom<T>
+pub type tapa_protocol::verilog::Port<'src>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_protocol::verilog::Port<'src>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_protocol::verilog::Port<'src> where T: core::clone::Clone
+pub type tapa_protocol::verilog::Port<'src>::Owned = T
+pub fn tapa_protocol::verilog::Port<'src>::clone_into(&self, &mut T)
+pub fn tapa_protocol::verilog::Port<'src>::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_protocol::verilog::Port<'src> where T: 'static + ?core::marker::Sized
+pub fn tapa_protocol::verilog::Port<'src>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_protocol::verilog::Port<'src> where T: ?core::marker::Sized
+pub fn tapa_protocol::verilog::Port<'src>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_protocol::verilog::Port<'src> where T: ?core::marker::Sized
+pub fn tapa_protocol::verilog::Port<'src>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_protocol::verilog::Port<'src> where T: core::clone::Clone
+pub unsafe fn tapa_protocol::verilog::Port<'src>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_protocol::verilog::Port<'src>
+pub fn tapa_protocol::verilog::Port<'src>::from(T) -> T
 pub fn tapa_protocol::verilog::declaration_words(&str) -> impl core::iter::traits::iterator::Iterator<Item = &str>
-pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::PinWidth<'src>, core::option::Option<tapa_protocol::PortDir>)) -> std::collections::hash::map::HashMap<&'src str, u32>
+pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::Port<'src>)) -> std::collections::hash::map::HashMap<&'src str, u32>
 pub fn tapa_protocol::verilog::modules(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub fn tapa_protocol::verilog::packed_width<'a>(impl core::iter::traits::iterator::Iterator<Item = &'a str>, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<u64>
 pub fn tapa_protocol::verilog::parameter_value(&str, &str, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<u32>

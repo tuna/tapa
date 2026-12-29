@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use tapa_ir::port::ControlNames;
-use tapa_protocol::verilog::modules;
+use tapa_protocol::verilog::{self, modules};
 use tapa_protocol::{axis_ports, AxiPort, AxiWidth, HlsPins, PortDir};
 
 use crate::context::CosimContext;
@@ -91,7 +91,7 @@ impl Pin<'_> {
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
 struct Dut<'src> {
-    ports: IndexMap<&'src str, (tapa_protocol::verilog::PinWidth<'src>, Option<PortDir>)>,
+    ports: IndexMap<&'src str, verilog::Port<'src>>,
     parameters: HashMap<&'src str, u32>,
 }
 
@@ -122,9 +122,13 @@ impl<'src> Dut<'src> {
     fn parse(code: &'src str) -> Self {
         // A non-ANSI module can put a parameter after the port that uses it.
         let mut ports = IndexMap::default();
-        let parameters = tapa_protocol::verilog::module_interface(code, |name, width, dir| {
-            ports.entry(name).or_insert((width, dir));
+        let parameters = verilog::module_interface(code, |name, pin| {
+            let slot = ports.entry(name).or_insert(pin);
+            if slot.header_only {
+                *slot = pin;
+            }
         });
+        ports.retain(|_, pin| !pin.header_only);
         Self { ports, parameters }
     }
 
@@ -137,12 +141,12 @@ impl<'src> Dut<'src> {
     }
 
     fn pin(&self, name: &str) -> Option<Pin<'src>> {
-        let (&name, &(pin, direction)) = self.ports.get_key_value(name)?;
+        let (&name, pin) = self.ports.get_key_value(name)?;
         let bits = pin.bits(|key| self.parameter(key));
         Some(Pin {
             name,
             bits,
-            direction,
+            direction: pin.direction,
         })
     }
 
@@ -197,8 +201,8 @@ impl<'src> Dut<'src> {
                     } else {
                         pins.fifo_candidate(base, pin.suffix, peek)?
                     };
-                    let (&name, (_, direction)) = self.ports.get_key_value(name.as_str())?;
-                    (*direction == Some(pin.direction)).then_some(name)
+                    let (&name, port) = self.ports.get_key_value(name.as_str())?;
+                    (port.direction == Some(pin.direction)).then_some(name)
                 };
                 Some([
                     find(data)?,
@@ -282,7 +286,9 @@ impl<'src> Dut<'src> {
                 ArgKind::Mmap { .. } if arg.port.is_none() => Some((arg.name.as_str(), true)),
                 ArgKind::Mmap { .. } | ArgKind::Scalar { .. } => Some((control.as_ref(), false)),
             }),
-            self.ports.iter().map(|(&name, &(_, dir))| (name, dir)),
+            self.ports
+                .iter()
+                .map(|(&name, port)| (name, port.direction)),
             |base, index, writes| {
                 let order = |name: &str| streams.get(&(name, writes)).copied();
                 match index {
@@ -1168,15 +1174,18 @@ mod tests {
     /// Either order is legal for overlapping aliases. An unused `Q_r`
     /// must not displace the exact `Q` pin of a handwritten module.
     #[test]
-    fn hls_control_aliases_follow_physical_declaration_order() {
+    fn hls_control_aliases_follow_the_module_header() {
         let args = (0..)
             .zip(["ap_done", "AP_DONE", "ap_done_r", "q", "Q"])
             .map(|(id, name)| scalar(id, name, 32))
             .collect();
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         for (first, last) in [("ap_done_r", "ap_done_r_r"), ("ap_done_r_r", "ap_done_r")] {
-            let code =
-                format!("output ap_done; input [31:0] {first}, AP_DONE_r1, {last}, q, Q, Q_r;");
+            // The body reverses two pins that could supply either argument.
+            let code = format!(
+                "#(parameter W=32) (ap_done, {first}, AP_DONE_r1, {last}, q, Q, Q_r);
+                 output ap_done; input [W-1:0] {last}, AP_DONE_r1, {first}, q, Q, Q_r;"
+            );
             let args = classify(&spec, &Dut::parse(&code)).unwrap();
             assert_eq!(args.scalars[0].port, first);
             assert_eq!(args.scalars[2].port, last);
