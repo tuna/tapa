@@ -1007,7 +1007,8 @@ impl Task {
         if self.tasks.is_empty() && self.fifos.is_empty() {
             return Ok(());
         }
-        let mut streams = HashMap::with_capacity(self.fifos.len());
+        let arguments = self.invocations().map(|(.., call)| call.args.len()).sum();
+        let mut streams = HashMap::with_capacity(self.fifos.len().min(arguments));
         let mut missing = None;
         for raw @ ((child, index, _), name, argument) in self.arguments() {
             let fifo = argument.name().and_then(|key| self.fifos.get(key));
