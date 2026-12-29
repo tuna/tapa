@@ -300,7 +300,7 @@ fn xsim_hls_escapes_banked_mmap_names() {
 /// A compact master can drop waveform outputs while retaining, for
 /// example, its own lock width. Keep every simulated channel connected.
 #[test]
-fn axi_handshakes_are_single_bits_and_optional_outputs_can_vary() {
+fn simulated_axi_pins_follow_the_catalog_and_optional_outputs_can_vary() {
     use std::fmt::Write;
     use tapa_protocol::{m_axi_compact_ports, PortDir};
 
@@ -342,12 +342,16 @@ fn axi_handshakes_are_single_bits_and_optional_outputs_can_vary() {
     tb.require("$bits(dut.PORT )");
     assert!(!tb.contains("`TAPA_COSIM_PIN(m_axi_a_AWLOCK,"));
 
-    // WVALID = 2'b10 writes memory in Verilator and does nothing in XSim.
-    let wide = code.replace("[0:0] m_axi_a_WVALID", "[1:0] m_axi_a_WVALID");
-    std::fs::write(rtl.path(), wide).unwrap();
-    for render in [verilator::render_tb, xsim::render_tb] {
-        let err = render(&spec, &CosimContext::default()).unwrap_err();
-        assert!(err.to_string().contains("m_axi_a_WVALID"), "{err}");
+    // WVALID = 2'b10 writes only in Verilator. A short AWSIZE leaves
+    // undriven bits in XSim and can acknowledge a zero-byte write.
+    for (pin, msb) in [("WVALID", 0), ("AWSIZE", 2), ("ARLEN", 7), ("BRESP", 1)] {
+        let pin = format!("m_axi_a_{pin}");
+        let broken = code.replace(&format!("[{msb}:0] {pin}"), &format!("[3:0] {pin}"));
+        std::fs::write(rtl.path(), broken).unwrap();
+        for render in [verilator::render_tb, xsim::render_tb] {
+            let err = render(&spec, &CosimContext::default()).unwrap_err();
+            assert!(err.to_string().contains(&pin), "{err}");
+        }
     }
 }
 

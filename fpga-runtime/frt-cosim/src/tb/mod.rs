@@ -523,7 +523,7 @@ fn classify_args<'a>(
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for name in [status, transfer] {
-            backend.check_handshake(dut, name)?;
+            backend.check_width(dut, name, 1)?;
         }
         claimed.insert(pin).then_some(()).ok_or_else(|| {
             CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
@@ -724,15 +724,15 @@ enum Backend<'a> {
 }
 
 impl Backend<'_> {
-    fn check_handshake(self, dut: &Dut, name: &str) -> Result<()> {
+    fn check_width(self, dut: &Dut, name: &str, expected: usize) -> Result<()> {
         let width = match self {
             Self::Verilator(h) => h.width(name).map(|bits| bits as usize),
             Self::Xsim => None,
         }
         .or_else(|| dut.width(name));
-        if let Some(bits) = width.filter(|&bits| bits != 1) {
+        if let Some(bits) = width.filter(|&bits| bits != expected) {
             return Err(CosimError::Metadata(format!(
-                "handshake pin '{name}' has {bits} bits, expected one"
+                "pin '{name}' has {bits} bits, expected {expected}"
             )));
         }
         Ok(())
@@ -855,8 +855,8 @@ fn mmap_buses<'a>(
             name.truncate(port.axi.len());
             name.push_str(pin.suffix);
             let declared = match (rule, backend) {
-                (AxiWidth::Fixed(1), _) => {
-                    backend.check_handshake(dut, &name)?;
+                (AxiWidth::Fixed(bits), _) => {
+                    backend.check_width(dut, &name, bits as usize)?;
                     continue;
                 }
                 (AxiWidth::Id { .. }, Backend::Verilator(h)) => h.pin(&name),

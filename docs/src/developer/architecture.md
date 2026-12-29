@@ -1556,9 +1556,11 @@ mapping to the same DPI routine. A write touches only the mapped bytes
 enabled by `WSTRB`, preserving host updates to other lanes. The host and
 device still need to synchronize access to the same bytes.
 Both generators use the same M-AXI pin catalog and crossbar queue limit
-from `tapa-protocol`. Both simulate the same 26 pins. Each declared
-`VALID`, `READY` and `LAST` must be one bit when its width is known.
-Verilator uses the elaborated widths in the generated C++ header,
+from `tapa-protocol`. Both simulate the same 26 pins. When widths are
+known, each simulated pin with a fixed width must match the catalog.
+This includes one-bit `VALID`, `READY` and `LAST`, two-bit responses,
+three-bit transfer sizes and eight-bit `ARLEN`. Verilator uses the
+elaborated widths in the generated C++ header,
 including for FIFO handshakes. XSim also connects the remaining
 outputs when declared, preserving their waveform names
 and independent read and write lock widths. XSim spells out every pin
