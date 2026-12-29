@@ -1009,6 +1009,9 @@ TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
     auto finish = [](tapa::ostream<float>& stream) { stream.close(); };
     finish(out);
   )cpp");
+  reject("address_eot", "(&out)->close();");
+  reject("address_of_eot", "std::addressof(out)->close();",
+         "namespace std { template<class T> T* addressof(T&); }");
   reject("alias_eot", R"cpp(
     for (int i = 0; i < n; ++i) out.write(mem[i]);
     auto& alias = out;

@@ -173,8 +173,9 @@ captured stream.
 Use references in PL leaves because HLS streams cannot be copied.
 After `tapa::ostream<float>& alias{out}`, `alias.close()`,
 `std::move(out).close()` and `(out << value).close()` all close the same
-lane as `out.close()`. In `(a << value, b).close()`, the write goes to `a`
-and the close applies to `b`.
+lane as `out.close()`. A direct address such as `(&out)->close()` or
+`std::addressof(out)->close()` also closes that lane. In
+`(a << value, b).close()`, the write goes to `a` and the close applies to `b`.
 
 For `auto&& selected = choose ? a : b`, the check follows the selected
 handle when `choose` is a compile-time constant. Otherwise it

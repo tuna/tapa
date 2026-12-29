@@ -59,6 +59,21 @@ llvm::StringRef StdName(const clang::NamedDecl* decl) {
              : llvm::StringRef();
 }
 
+// A direct address names its operand in both *&out and (&out)->close().
+// An overloaded operator& can return a different object.
+const clang::Expr* AddressOperand(const clang::Expr* expr) {
+  if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
+      op && op->getOpcode() == clang::UO_AddrOf)
+    return op->getSubExpr();
+  const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
+  if (!call || call->getNumArgs() != 1) return nullptr;
+  const auto* fn = call->getDirectCallee();
+  if (fn && (fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof ||
+             (!fn->isVariadic() && StdName(fn) == "addressof")))
+    return call->getArg(0);
+  return nullptr;
+}
+
 // A reference or its address can come from the same selected operand.
 const clang::Expr* SelectedOperand(const clang::Expr* expr,
                                    const clang::ASTContext& ctx,
@@ -74,12 +89,7 @@ const clang::Expr* SelectedOperand(const clang::Expr* expr,
       op && op->getOpcode() == clang::BO_Comma &&
       (receiver || !op->getLHS()->HasSideEffects(ctx)))
     return op->getRHS();
-  return nullptr;
-}
-
-bool IsAddressOf(const clang::FunctionDecl* fn) {
-  return fn && (fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof ||
-                (!fn->isVariadic() && StdName(fn) == "addressof"));
+  return receiver ? AddressOperand(expr) : nullptr;
 }
 
 // Follow builtins and known forwarding calls. Only a reference wrapper
@@ -87,20 +97,16 @@ bool IsAddressOf(const clang::FunctionDecl* fn) {
 const clang::Expr* ForwardedOperand(const clang::Expr* expr,
                                     const clang::ASTContext& ctx) {
   if (const auto* next = SelectedOperand(expr, ctx)) return next;
-  const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
-  const bool deref = op && op->getOpcode() == clang::UO_Deref;
-  if (deref) {
+  if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
+      op && op->getOpcode() == clang::UO_Deref) {
     expr = op->getSubExpr()->IgnoreParens();
     while (const auto* next = SelectedOperand(expr, ctx))
       expr = next->IgnoreParens();
-    if (const auto* addr = llvm::dyn_cast<clang::UnaryOperator>(expr);
-        addr && addr->getOpcode() == clang::UO_AddrOf)
-      return addr->getSubExpr();
+    return AddressOperand(expr);
   }
   const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
   if (!call || call->getNumArgs() != 1) return nullptr;
   const auto* fn = call->getDirectCallee();
-  if (deref) return IsAddressOf(fn) ? call->getArg(0) : nullptr;
   // -ffreestanding and -fno-builtin hide std::move's builtin ID.
   if (!fn || fn->isVariadic()) return nullptr;
   const auto name = StdName(fn);
@@ -144,7 +150,7 @@ bool IsBindingOperation(const clang::Expr* expr, const clang::ASTContext& ctx) {
   const auto type = expr->getType();
   if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expr)) {
     return ClassifyTapaType(type) == TapaKind::kExecutable ||
-           IsAddressOf(call->getDirectCallee()) || GetNamedSource(call) ||
+           AddressOperand(call) || GetNamedSource(call) ||
            (call->isPRValue() ? ForwardedOperand(call, ctx)
                               : ReferenceOperand(call, ctx));
   }
