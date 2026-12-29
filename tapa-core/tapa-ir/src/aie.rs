@@ -463,7 +463,7 @@ impl AiePartition {
         {
             return Ok((None, None));
         }
-        let mut expanded = expansion(source)?;
+        let mut expanded = expansion(source, true)?;
         let kernels = instance_list(expanded.live[source.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
         by_fabric(source, &mut expanded)?;
@@ -540,7 +540,7 @@ impl AiePartition {
     /// AI Engine simulators. The first entry describes the top body.
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
-        let expanded = expansion(graph)?;
+        let expanded = expansion(graph, false)?;
         let mut tasks = instance_list(expanded.live[graph.top.as_str()].host_entries.0)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
         // A memory-only host plan never looks up a stream binding.
@@ -562,14 +562,14 @@ impl AiePartition {
                 let crossing =
                     |arg: &Arg| bound_plio(arg, *owner, &scope, bindings.as_ref(), || &plios);
                 let body = &expanded.live[name];
-                if body.kind != ScopeKind::Retain {
+                if body.host_entries.0 > 1 {
                     let next = call
                         .args
                         .iter()
                         .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
                         .collect();
                     let local = local();
-                    let inlined = body.inlined().then_some(def);
+                    let inlined = body.inline.callee.then_some(def);
                     append_scope(&mut scope, &local);
                     let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
                     let prefix = if inlined.is_some() || memories.is_empty() {
@@ -668,7 +668,7 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        let mut expanded = expansion(graph)?;
+        let mut expanded = expansion(graph, true)?;
         by_fabric(graph, &mut expanded)?;
         self.project(graph, expanded)
     }
@@ -710,7 +710,11 @@ impl AiePartition {
 
         tasks.retain(|_, task| pl(task));
         for (name, scope) in expanded.live {
-            if name != source.top && !scope.inlined() && on_pl(name) && !tasks.contains_key(name) {
+            if name != source.top
+                && !scope.inline.callee
+                && on_pl(name)
+                && !tasks.contains_key(name)
+            {
                 let mut task = source.tasks[name].clone();
                 task.tasks.retain(|_, calls| !calls.is_empty());
                 tasks.insert(name.to_owned(), task);
@@ -1176,7 +1180,7 @@ impl AiePartition {
                 // Only a forwarded crossing or a lifted local FIFO can
                 // contribute another width request below this call.
                 let body = &expanded.live[child];
-                let local = body.lifts_fifos().then_some(def);
+                let local = body.inline.fifos.then_some(def);
                 if local.is_none() && next.is_empty() {
                     return Ok(None);
                 }
@@ -1352,17 +1356,13 @@ pub struct MemoryCrossing {
     pub write_responses: Option<String>,
 }
 
-/// Mixed scopes expand on both sides. The host also expands the top and
-/// pure AI Engine scopes with memory users.
-#[derive(Default, PartialEq, Eq)]
-enum ScopeKind {
-    #[default]
-    Retain,
-    // Internal FIFOs lift through consecutive inlined scopes.
-    Mixed {
-        lifts_fifos: bool,
-    },
-    HostOnly,
+/// A mixed scope is an inlined callee. Its caller needs rewriting even
+/// if itself retained. Local FIFOs lift through consecutive inlined scopes.
+#[derive(Default)]
+struct Inlining {
+    callee: bool,
+    caller: bool,
+    fifos: bool,
 }
 
 /// A body without work may still pass a named argument across fabrics.
@@ -1379,23 +1379,15 @@ struct Leaves {
     pl: bool,
     aie: bool,
     memory: bool,
-    kind: ScopeKind,
+    inline: Inlining,
     body: Body,
     // Independent counts per invocation. One retained host call can
     // represent many kernels. Saturation exceeds any allocatable vector.
     slots: Saturating<u64>,
     kernels: Saturating<usize>,
+    // One entry is a retained host call. A mixed scope or an AI Engine
+    // upper with memory adds at least one child entry to its own.
     host_entries: Saturating<usize>,
-}
-
-impl Leaves {
-    fn inlined(&self) -> bool {
-        matches!(self.kind, ScopeKind::Mixed { .. })
-    }
-
-    fn lifts_fifos(&self) -> bool {
-        matches!(self.kind, ScopeKind::Mixed { lifts_fifos: true })
-    }
 }
 
 #[derive(Default)]
@@ -1403,6 +1395,7 @@ struct Expansion<'g> {
     live: BTreeMap<&'g str, Leaves>,
     // Only owners with calls to inline differ from their source task.
     owners: BTreeMap<String, Task>,
+    last_caller: BTreeMap<&'g str, &'g str>,
     run_forever: bool,
 }
 
@@ -1412,11 +1405,21 @@ impl Expansion<'_> {
     }
 }
 
-fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
+fn expansion<'g>(graph: &'g TaskGraph, cache_mixed: bool) -> Result<Expansion<'g>, AieError> {
     task(graph, &graph.top)?;
     let mut wide = Vec::new();
     let mut movers = BTreeSet::new();
     let mut expanded = Expansion::default();
+    // Rewriting visits owners in name order. Cache a mixed body only
+    // if a later caller can reuse it. The host visits the source instead.
+    let mut mixed = |name: &'g str, key: &'g str, child: &Leaves| {
+        let lift = child.inline.callee;
+        if cache_mixed && lift && key < name && child.inline.caller && child.body != Body::Empty {
+            let last = expanded.last_caller.entry(key).or_insert(name);
+            *last = (*last).max(name);
+        }
+        lift
+    };
     expanded.live = graph
         .summarize_over(
             [graph.top.as_str()],
@@ -1440,33 +1443,30 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                             && fifo.consumed_by.is_none()
                     });
                 let mut lifts_fifos = false;
-                if upper {
-                    for (child, calls) in task.call_groups() {
-                        let Some(child) = descendants.get(child.as_str()) else {
-                            empty = false;
-                            continue;
-                        };
-                        // Inlining propagates detach to every lifted child.
-                        // Only a call reaching the array affects its lifetime.
-                        expanded.run_forever |=
-                            child.aie && calls.iter().any(TaskInstance::is_autorun);
-                        empty = empty
-                            && child.body != Body::Active
-                            && calls.iter().all(|c| c.step <= 0);
-                        below.pl |= child.pl;
-                        below.aie |= child.aie;
-                        below.memory |= child.memory;
-                        lifts_fifos |= child.lifts_fifos();
-                        let copies = Saturating(calls.len());
-                        below.kernels += child.kernels * copies;
-                        below.host_entries += child.host_entries * copies;
-                        below.slots += child.slots * Saturating(calls.len() as u64);
-                    }
-                    // Check oversized totals per child after the entire hierarchy
-                    // is known. Each child has its own 32-bit index space.
-                    if below.slots.0 > EndpointRef::MAX_INSTANCES {
-                        wide.push(name);
-                    }
+                for (key, calls) in task.call_groups() {
+                    let Some(child) = descendants.get(key.as_str()) else {
+                        empty = false;
+                        continue;
+                    };
+                    below.inline.caller |= mixed(name, key, child);
+                    // Inlining propagates detach to every lifted child.
+                    // Only a call reaching the array affects its lifetime.
+                    expanded.run_forever |= child.aie && calls.iter().any(TaskInstance::is_autorun);
+                    empty =
+                        empty && child.body != Body::Active && calls.iter().all(|c| c.step <= 0);
+                    below.pl |= child.pl;
+                    below.aie |= child.aie;
+                    below.memory |= child.memory;
+                    lifts_fifos |= child.inline.fifos;
+                    let copies = Saturating(calls.len());
+                    below.kernels += child.kernels * copies;
+                    below.host_entries += child.host_entries * copies;
+                    below.slots += child.slots * Saturating(calls.len() as u64);
+                }
+                // Check oversized totals per child after the entire hierarchy
+                // is known. Each child has its own 32-bit index space.
+                if below.slots.0 > EndpointRef::MAX_INSTANCES {
+                    wide.push(name);
                 }
                 // An empty scope still carries its invocation policy.
                 if !below.aie && !below.pl {
@@ -1488,15 +1488,14 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                         Body::Empty
                     };
                 }
-                let mixed = (aie && below.pl) || (!aie && below.aie);
-                if name != graph.top && mixed {
-                    lifts_fifos |= task.fifos.values().any(|f| f.depth.is_some());
-                    below.kind = ScopeKind::Mixed { lifts_fifos };
+                let opposite = if aie { below.pl } else { below.aie };
+                below.inline.callee = name != graph.top && opposite;
+                if below.inline.callee {
+                    below.inline.fifos =
+                        lifts_fifos || task.fifos.values().any(|f| f.depth.is_some());
                 } else {
                     below.slots = Saturating(1);
-                    if name == graph.top || (aie && upper && below.memory) {
-                        below.kind = ScopeKind::HostOnly;
-                    } else {
+                    if name != graph.top && !(aie && upper && below.memory) {
                         below.host_entries = Saturating(1);
                     }
                 }
@@ -1506,10 +1505,16 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
         .map_err(|error| AieError(error.to_string()))?;
     // Generated movers stay live even before PL projection instantiates them.
     for name in movers {
-        expanded.live.entry(name).or_default();
+        let mut rewrite = false;
+        for key in graph.tasks[name].children() {
+            if let Some(child) = expanded.live.get(key.as_str()) {
+                rewrite |= mixed(name, key, child);
+            }
+        }
+        expanded.live.entry(name).or_default().inline.caller = rewrite;
     }
     for owner in wide {
-        expansion_counts(graph, owner, |child, _| expanded.live[child].inlined())
+        expansion_counts(graph, owner, |child, _| expanded.live[child].inline.callee)
             .map_err(|error| AieError(error.to_string()))?;
     }
     Ok(expanded)
@@ -1519,33 +1524,18 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
 /// every interface remain in the source graph.
 fn by_fabric(graph: &TaskGraph, expanded: &mut Expansion<'_>) -> Result<(), AieError> {
     let live = &expanded.live;
-    if !live.values().any(Leaves::inlined) {
-        return Ok(());
-    }
-    // Only cache a mixed body if a later caller can use its expanded
-    // children. Bodies with no mixed children already have their final form.
+    let last_caller = std::mem::take(&mut expanded.last_caller);
     let selected = |name: &String| {
         let (&key, body) = live.get_key_value(name.as_str())?;
-        body.inlined().then_some(key)
+        body.inline.callee.then_some(key)
     };
-    let mut last_caller = BTreeMap::new();
-    for &parent in live.keys() {
-        for child in graph.tasks[parent].children().filter_map(selected) {
-            if child < parent {
-                last_caller.insert(child, parent);
-            }
-        }
-    }
     let tasks = &mut expanded.owners;
     for (&name, scope) in live {
-        if scope.inlined() && (scope.body == Body::Empty || !last_caller.contains_key(name)) {
+        if !scope.inline.caller || (scope.inline.callee && !last_caller.contains_key(name)) {
             continue;
         }
         let source = &graph.tasks[name];
         let mut pending = BTreeSet::from_iter(source.children().filter_map(selected));
-        if pending.is_empty() {
-            continue;
-        }
         let mut owner = source.clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
         // Expand the first eligible child, including newly lifted children.
@@ -1568,7 +1558,7 @@ fn by_fabric(graph: &TaskGraph, expanded: &mut Expansion<'_>) -> Result<(), AieE
         backfill_endpoints(&mut owner);
         tasks.insert(name.to_owned(), owner);
     }
-    tasks.retain(|name, _| !live[name.as_str()].inlined());
+    tasks.retain(|name, _| !live[name.as_str()].inline.callee);
     Ok(())
 }
 

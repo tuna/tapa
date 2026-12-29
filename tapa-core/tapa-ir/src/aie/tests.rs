@@ -180,7 +180,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         calls_mut(&mut g, "H1", "H0")[0].step = step;
         // A detached call at the bottom must not force 2^32 visits.
         if step <= 0 {
-            assert!(expansion(&g).unwrap().live["H32"].body == Body::Empty);
+            assert!(expansion(&g, true).unwrap().live["H32"].body == Body::Empty);
         }
         derive_gmio(&g).map(Option::unwrap)
     };
@@ -197,7 +197,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
     unused.tasks.get_mut("H0").unwrap().fifos =
         serde_json::from_value(json!({"unused": {"depth": 2}})).unwrap();
     unused.validate().unwrap();
-    let plan = expansion(&unused).unwrap();
+    let plan = expansion(&unused, true).unwrap();
     assert!(plan.live["H32"].body == Body::Empty);
     assert_eq!(partition_of(&unused), detached);
 
@@ -208,7 +208,7 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         mixed.tasks.get_mut(name).unwrap().synth = SynthTarget::Hls;
     }
     mixed.validate().unwrap();
-    let mut projected = expansion(&mixed).unwrap();
+    let mut projected = expansion(&mixed, true).unwrap();
     by_fabric(&mixed, &mut projected).unwrap();
     assert!(projected.owners["H4"].tasks.is_empty());
     assert_eq!(partition_of(&mixed), detached);
@@ -230,11 +230,13 @@ fn mixed_inlining_checks_the_last_index_per_owner_and_child() {
     let mut g = graph(doubled_hierarchy("hls", &leaf(&[], "aie")));
     // Two retained owners each have 2^32 H0 calls and a distinct Other.
     // Check the same preflight used by the host and hardware, without allocating them.
-    expansion(&g).expect("the last H0 index is u32::MAX");
+    expansion(&g, true).expect("the last H0 index is u32::MAX");
     let owner = &mut g.tasks.get_mut("Owner").unwrap().tasks;
     let extra = owner.remove("Other").unwrap();
     owner.insert("H0".into(), extra);
-    let error = expansion(&g).err().expect("one more H0 would overflow");
+    let error = expansion(&g, true)
+        .err()
+        .expect("one more H0 would overflow");
     assert_eq!(
         error.0,
         "the last instance of task `H0` exceeds a 32-bit endpoint index"
@@ -924,7 +926,7 @@ fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
         });
     }
     g.validate().expect("valid repeated calls");
-    let plan = &expansion(&g).expect("no endpoint overflows").live["Top"];
+    let plan = &expansion(&g, true).expect("no endpoint overflows").live["Top"];
     assert_eq!(
         (plan.kernels.0, plan.host_entries.0),
         (usize::MAX, usize::MAX)
