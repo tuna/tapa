@@ -1,13 +1,14 @@
-use crate::context::{DpiContext, DpiStreamInner};
+use crate::context::{DpiContext, DpiStream};
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, MutexGuard};
 
-impl DpiStreamInner {
+impl DpiStream {
     /// Visit one PLIO beat, least significant first. Neither the queue's
     /// `EoT` byte nor the DPI TLAST byte belongs to the payload.
-    fn plio_beat(&mut self, width: usize) -> Option<(&mut [u8], bool)> {
+    fn plio_beat(&mut self) -> Option<(&mut [u8], bool)> {
         let offset = self.plio_offset.as_mut()?;
-        let end = *offset + (width - 1);
+        let end = *offset + (self.dpi_width_bytes - 1);
         let last = end == self.bytes.len() - 1;
         let beat = &mut self.bytes[*offset..end];
         *offset = if last { 0 } else { end };
@@ -17,21 +18,19 @@ impl DpiStreamInner {
     fn retry_later(&self, port: &str, misses: &AtomicU64) -> bool {
         misses.fetch_add(1, Ordering::Relaxed);
         maybe_report_progress(port, &self.queue);
-        if cosim_yield_enabled() {
+        if *YIELD {
             // Let the peer run. Several simulators can otherwise starve it.
             std::thread::sleep(std::time::Duration::from_micros(1));
         }
         false
     }
 
-    unsafe fn read_to_dpi(&mut self, port: &str, out: *mut u8, width: usize, pop: bool) -> bool {
-        // SAFETY: DPI provides width writable bytes, possibly uninitialized.
-        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), width) };
+    fn read(&mut self, port: &str, buf: &mut [MaybeUninit<u8>], pop: bool) -> bool {
         if pop {
             if self.plio_offset == Some(0) && !self.queue.pop_into(&mut self.bytes) {
                 return self.retry_later(port, &READ_MISS);
             }
-            if let Some((beat, last)) = self.plio_beat(width) {
+            if let Some((beat, last)) = self.plio_beat() {
                 buf[..beat.len()].write_copy_of_slice(beat);
                 buf[beat.len()].write(u8::from(last));
                 return true;
@@ -46,48 +45,36 @@ impl DpiStreamInner {
         true
     }
 
-    unsafe fn push_from_dpi(
-        &mut self,
-        data: *const u8,
-        dpi_width_bytes: usize,
-    ) -> Result<bool, &'static str> {
-        let n = self.bytes.len().min(dpi_width_bytes);
-        // SAFETY: only the DPI prefix that fits the host token is read.
-        let src = unsafe { std::slice::from_raw_parts(data, n) };
+    fn push(&mut self, src: &[u8]) -> Result<bool, &'static str> {
         // The sole producer owns the slot from the first beat through
         // the last. No partial element is visible to the host.
         if self.plio_offset == Some(0) && self.queue.is_full() {
             return Err("the queue is full");
         }
-        if let Some((beat, last)) = self.plio_beat(dpi_width_bytes) {
+        if let Some((beat, last)) = self.plio_beat() {
             beat.copy_from_slice(&src[..beat.len()]);
             if !last {
                 return Ok(false);
             }
             self.bytes[self.queue.width() - 1] = 0; // PLIO TLAST is never EoT.
-        } else if n == self.bytes.len() {
+        } else if src.len() == self.queue.width() {
             return self.queue.try_push_check_full(src);
         } else {
-            self.bytes[..n].copy_from_slice(src);
-            self.bytes[n..].fill(0);
+            self.bytes.resize(self.queue.width(), 0);
+            self.bytes[..src.len()].copy_from_slice(src);
+            self.bytes[src.len()..].fill(0);
         }
         self.queue.try_push_check_full(&self.bytes)
     }
 }
 
-pub(crate) fn stream_debug_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| frt_shm::env_bool(frt_shm::env::FRT_STREAM_DEBUG))
-}
-
-fn cosim_yield_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // Opt-out: enabled unless the variable is set to an explicit falsy value.
-    *ENABLED.get_or_init(|| match std::env::var(frt_shm::env::FRT_COSIM_YIELD) {
+pub(crate) static DEBUG: LazyLock<bool> =
+    LazyLock::new(|| frt_shm::env_bool(frt_shm::env::FRT_STREAM_DEBUG));
+static YIELD: LazyLock<bool> =
+    LazyLock::new(|| match std::env::var(frt_shm::env::FRT_COSIM_YIELD) {
         Ok(v) => !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "NO"),
         Err(_) => true,
-    })
-}
+    });
 
 static READ_OK: AtomicU64 = AtomicU64::new(0);
 static READ_MISS: AtomicU64 = AtomicU64::new(0);
@@ -128,16 +115,12 @@ fn maybe_report_progress(port: &str, q: &frt_shm::SharedMemoryQueue) {
 }
 
 /// The stream for `port` with its state locked, or None after reporting.
-fn lock_stream<'c>(
-    ctx: &'c DpiContext,
-    port: &str,
-    op: &str,
-) -> Option<(std::sync::MutexGuard<'c, DpiStreamInner>, usize)> {
+fn lock_stream<'c>(ctx: &'c DpiContext, port: &str, op: &str) -> Option<MutexGuard<'c, DpiStream>> {
     let Some(stream) = ctx.streams.get(port) else {
         eprintln!("frt-dpi: {op}: unknown port '{port}'");
         return None;
     };
-    Some((stream.inner.lock().ok()?, stream.dpi_width_bytes))
+    stream.lock().ok()
 }
 
 /// Refill the simulator's input slot. A FIFO peeks until the driver
@@ -153,15 +136,16 @@ pub unsafe fn stream_pull_impl(
     retire: bool,
     out: *mut u8,
 ) -> bool {
-    lock_stream(ctx, port, "stream_pull").is_some_and(|(mut s, width)| {
+    lock_stream(ctx, port, "stream_pull").is_some_and(|mut s| {
         if fifo && retire && s.queue.read_prefix(&mut [], true).is_some() {
             READ_OK.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: the caller supplies one writable DPI beat.
-        let have = unsafe { s.read_to_dpi(port, out, width, !fifo) };
+        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast(), s.dpi_width_bytes) };
+        let have = s.read(port, buf, !fifo);
         if have && !fifo {
             READ_OK.fetch_add(1, Ordering::Relaxed);
-            if stream_debug_enabled() {
+            if *DEBUG {
                 eprintln!(
                     "frt-dpi: stream_pull '{port}': got {} bytes",
                     s.queue.width()
@@ -178,22 +162,23 @@ pub unsafe fn stream_pull_impl(
 ///
 /// # Safety
 /// For the call, `data` must point to a separate, initialized buffer
-/// readable for at least `min(dpi_width_bytes, inner.bytes.len())` bytes.
+/// readable for at least `min(dpi_width_bytes, queue.width())` bytes.
 pub unsafe fn stream_push_impl(
     ctx: &DpiContext,
     port: &str,
     data: *const u8,
     stall_if_full: bool,
 ) -> i32 {
-    let Some((mut s, width)) = lock_stream(ctx, port, "stream_push") else {
+    let Some(mut s) = lock_stream(ctx, port, "stream_push") else {
         return -1;
     };
     // SAFETY: the caller provides the readable prefix of this beat.
-    let Ok(full) = (unsafe { s.push_from_dpi(data, width) }) else {
+    let src = unsafe { std::slice::from_raw_parts(data, s.dpi_width_bytes.min(s.queue.width())) };
+    let Ok(full) = s.push(src) else {
         return -1;
     };
     WRITE_OK.fetch_add(1, Ordering::Relaxed);
-    if stream_debug_enabled() {
+    if *DEBUG {
         let (h, t) = s.queue.head_tail();
         eprintln!(
             "frt-dpi: stream_push '{port}': wrote {} bytes (h={h} t={t})",
@@ -208,7 +193,7 @@ pub unsafe fn stream_push_impl(
 
 pub fn stream_can_write_impl(ctx: &DpiContext, port: &str) -> bool {
     lock_stream(ctx, port, "stream_can_write")
-        .is_some_and(|(s, _)| !s.queue.is_full() || s.retry_later(port, &WRITE_FULL))
+        .is_some_and(|s| !s.queue.is_full() || s.retry_later(port, &WRITE_FULL))
 }
 
 #[cfg(test)]
@@ -254,7 +239,7 @@ mod tests {
         }
 
         fn width(&self) -> usize {
-            self.ctx.streams[self.port].dpi_width_bytes
+            self.ctx.streams[self.port].lock().unwrap().dpi_width_bytes
         }
 
         fn can_write(&self) -> bool {

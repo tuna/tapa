@@ -1193,7 +1193,8 @@ host and kernel objects linked into the executable and relink it.
   the driver retires the token and peeks the next one in one DPI call.
   AXIS transfers the token into the slot on refill.
   Ordinary reads copy the visible prefix directly to
-  the simulator. Only PLIO transfers and padded writes need token scratch.
+  the simulator. DPI allocates token scratch for each PLIO and on the
+  first padded write to an ordinary stream.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the
   artifact path and tracks buffer transfer, execution, completion, and

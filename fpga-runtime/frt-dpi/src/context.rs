@@ -4,11 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub struct DpiStream {
-    pub inner: Mutex<DpiStreamInner>,
     pub dpi_width_bytes: usize,
-}
-
-pub struct DpiStreamInner {
     pub queue: SharedMemoryQueue,
     /// Scratch space for one full token during PLIO assembly, splitting
     /// and padded writes. Direct transfers bypass this buffer.
@@ -19,7 +15,7 @@ pub struct DpiStreamInner {
 
 pub struct DpiContext {
     pub buffers: HashMap<String, BufferEntry<MmapSegment>>,
-    pub streams: HashMap<String, DpiStream>,
+    pub streams: HashMap<String, Mutex<DpiStream>>,
     /// The host's control-register requests and the replies to them.
     pub control: Option<(SharedMemoryQueue, SharedMemoryQueue)>,
 }
@@ -66,6 +62,7 @@ impl DpiContext {
             let q = roles.open(name, entry)?;
             // Every PLIO maps TLAST to a beat boundary, even when a
             // whole element fits in one beat. Ordinary streams carry EoT.
+            let mut bytes = Vec::new();
             if entry.plio {
                 let element = q.width() - 1;
                 let beat = entry.dpi_width_bytes.saturating_sub(1);
@@ -76,8 +73,9 @@ impl DpiContext {
                         beat,
                     });
                 }
+                bytes.resize(q.width(), 0);
             }
-            if crate::stream::stream_debug_enabled() {
+            if *crate::stream::DEBUG {
                 eprintln!(
                     "frt-dpi: stream '{name}' path={} depth={} width={} dpi_width={}",
                     entry.path,
@@ -88,14 +86,12 @@ impl DpiContext {
             }
             streams.insert(
                 name.clone(),
-                DpiStream {
-                    inner: Mutex::new(DpiStreamInner {
-                        bytes: vec![0; q.width()],
-                        plio_offset: entry.plio.then_some(0),
-                        queue: q,
-                    }),
+                Mutex::new(DpiStream {
+                    bytes,
+                    plio_offset: entry.plio.then_some(0),
+                    queue: q,
                     dpi_width_bytes: entry.dpi_width_bytes,
-                },
+                }),
             );
         }
 

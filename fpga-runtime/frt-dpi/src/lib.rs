@@ -15,7 +15,7 @@ pub fn get_or_init() -> &'static DpiContext {
             #[allow(clippy::exit, reason = "fatal: no recovery path inside a DPI callback")]
             std::process::exit(1);
         });
-        if stream::stream_debug_enabled() {
+        if *stream::DEBUG {
             eprintln!(
                 "frt-dpi: init with {} buffers, {} streams",
                 ctx.buffers.len(),
