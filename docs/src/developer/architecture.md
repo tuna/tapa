@@ -746,6 +746,13 @@ When a frame changes a template task's signature, `tapacc` records the
 qualified symbol of its concrete entry in `aie_entry`. An explicit
 specialization defines that entry directly. An implicit instantiation uses
 its wrapper so other specializations still see the original declaration.
+
+For other templates, `tapacc` can record a call in `aie_entry` with global
+qualifiers on type arguments. Target selection and placement still use
+`readable_name`. If qualification would also expose a default argument
+or change a member pointer declarator, the original spelling must be
+unambiguous at the generated call site.
+
 Kernels without an `aie_entry` call `readable_name` directly. The wrapper
 looks up either entry from global scope with `::`. Its function, parameter
 and frame counter names avoid hiding the task or the names in its

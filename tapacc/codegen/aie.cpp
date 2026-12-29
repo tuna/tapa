@@ -66,7 +66,7 @@ void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
 }  // namespace
 
 void Backend::RewriteAieTask(EditSink& edits) const {
-  if (!task_.signature.aie_entry.empty() &&
+  if (task_.signature.IsFramedKernel() &&
       task_.def->getTemplateSpecializationKind() ==
           clang::TSK_ExplicitSpecialization)
     DefineFrameEntry(task_, edits);

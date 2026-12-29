@@ -120,7 +120,7 @@ std::string Wrapper(const TaskSignature& task,
   std::string code;
   llvm::raw_string_ostream out(code);
   out << "\n\n";
-  if (!task.aie_entry.empty()) out << "TAPA_AIE_INLINE ";
+  if (task.IsFramedKernel()) out << "TAPA_AIE_INLINE ";
   out << "void " << task.name << '(';
   llvm::interleaveComma(params, out);
   out << ") {\n";
@@ -202,7 +202,7 @@ std::string Backend::GenerateWrapper() const {
 
   // A helper or parameter at the insertion site can shadow the task.
   return Wrapper(task, params, sink,
-                 task_.IsUpper() ? "" : "::" + task.readable_name);
+                 task_.IsUpper() ? "" : "::" + task.call_name);
 }
 
 std::string GenerateMover(const TaskModel& mover, bool writes,

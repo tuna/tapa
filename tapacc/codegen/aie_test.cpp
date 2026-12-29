@@ -187,6 +187,72 @@ TEST(AieTest, FramedTemplateAndWrapperShareTheStreamType) {
   EXPECT_THAT(code, HasSubstr("In<T> in) ;"));
 }
 
+// A name imported by an anonymous namespace can hide a template argument
+// even when the call itself starts with ::.
+TEST(AieTest, TemplateCallsQualifyTypesWithoutChangingDeclarators) {
+  const auto run = Analyze("lookup", R"cpp(
+    struct Tag {};
+    namespace {
+    struct Tag {};
+    }  // namespace
+    struct Item {};
+    struct Slot {
+      Item item;
+    };
+    struct Owner {
+     private:
+      struct Secret {};
+
+     public:
+      template <class T, class U = Secret>
+      struct Pair {};
+    };
+    namespace device {
+    template <class T, int N>
+    struct Box {};
+    template <class... Ts>
+    [[tapa::target("aie")]]
+    void Read(tapa::istream<int>& in) {
+      in.read();
+    }
+    template <>
+    [[tapa::target("aie")]]
+    void Read<::Tag>(tapa::istream<int>& in) {
+      in.read();
+    }
+    }  // namespace device
+    void Feed(tapa::istream<int>& src, tapa::ostream<int>& dst) {
+      dst.write(src.read());
+    }
+    void Top(tapa::istreams<int, 4>& input) {
+      tapa::streams<int, 4, 2> src;
+      tapa::task()
+          .invoke<0, 4>(Feed, input, src)
+          .invoke(device::Read<::Tag>, src)
+          .invoke(device::Read<int, device::Box<::Tag, 2>>, src)
+          .invoke(device::Read<Item Slot::*>, src)
+          .invoke(device::Read<Owner::Pair<int>>, src);
+    }
+  )cpp");
+  ASSERT_TRUE(run.ok);
+  nlohmann::json calls;
+  for (const auto& task : run.GraphTasks()) {
+    if (task.contains("aie_entry"))
+      calls[task.at("readable_name").get<std::string>()] = task.at("aie_entry");
+  }
+  EXPECT_EQ(calls, nlohmann::json({
+                       {"device::Read<Tag>", "device::Read< ::Tag>"},
+                       {"device::Read<int, device::Box<Tag, 2>>",
+                        "device::Read<int, ::device::Box< ::Tag, 2>>"},
+                   }));
+  const auto& code = run.files.at("lookup.cpp");
+  EXPECT_THAT(code, HasSubstr("void Read<::Tag>"));
+  EXPECT_THAT(code,
+              HasSubstr("::device::Read<int, ::device::Box< ::Tag, 2>>(in);"));
+  EXPECT_THAT(code, HasSubstr("::device::Read<Item Slot::*>(in);"));
+  EXPECT_THAT(code, HasSubstr("::device::Read<Owner::Pair<int>>(in);"));
+}
+
 TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
   const TreePipelineRun run = Analyze("memory", R"cpp(
     [[tapa::target("aie")]]

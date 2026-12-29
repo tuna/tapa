@@ -363,7 +363,7 @@ void ProgramBuilder::FillAieTask(Function& task,
       // TUs, HLS must compile just one copy of the generated top function.
       const auto& owner = task.MoverOwner();
       by_name_.emplace(mover.name,
-                       Entry{mover, owner.shared ? owner.tu : nullptr});
+                       Entry{mover, owner.shared ? &owner : nullptr});
     }
   }
 }

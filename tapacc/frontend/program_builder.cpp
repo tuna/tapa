@@ -750,9 +750,7 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     }
     task.tu->owned.push_back(&task);
     const auto* entry = task.IsAieKernel() ? task.EntryOwner() : nullptr;
-    by_name_.emplace(task.name, Entry{task, entry ? entry->tu : nullptr});
-    if (entry && task.is_template_spec && task.HasFrame())
-      task.aie_entry = entry->entry_scope + task.name;
+    by_name_.emplace(task.name, Entry{task, entry});
     BindGuards(task);
     // Which directions the body actually uses is known in pass 2. Reserve
     // both now so that the input file order cannot decide a collision.
@@ -858,8 +856,8 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
       }
       const auto& spec = *task.variants->signature;
       source.primary = std::make_unique<TaskSignature>(
-          TaskSignature{spec.name, spec.readable_name, spec.aie_entry,
-                        spec.level, spec.target, IndexPorts(def)});
+          TaskSignature{spec.name, spec.readable_name, "", spec.level,
+                        spec.target, IndexPorts(def)});
       auto& ports = source.primary->ports;
       for (unsigned i = 0; i < ports.size(); ++i) {
         const auto frame = frame_sizes_.find({task, i});
@@ -887,11 +885,13 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
       tu.ordinary.insert({task, def});
       continue;
     }
+    if (task.level == TaskLevel::kLower && task.call_name.empty())
+      task.call_name = task.TemplateCallName(def);
     // The mangled wrapper is spliced after its invoker's definition; a TU
     // holding only the invoker's declaration must not splice anything into
     // it, or the header holding that declaration would render differently
     // than in the TU that owns the definition.
-    if (!task.aie_entry.empty() && task.EntryOwner() != task.invoker) continue;
+    if (task.IsFramedKernel() && task.EntryOwner() != task.invoker) continue;
     if (const auto* invoker = tu.Definition(*task.invoker))
       tu.wrappers.insert({task, def, invoker->decl});
   }
@@ -1093,8 +1093,14 @@ std::string ProgramBuilder::EmitJson() const {
     // header. An AI Engine kernel includes just the TU
     // that provides its entry point. An implicit instantiation uses its
     // invoker's template wrapper. An explicit specialization owns its body.
-    if (entry.tu) {
-      const auto& file = entry.tu->file;
+    if (entry.owner) {
+      if (!model.call_name.empty()) {
+        if (model.HasFrame())
+          t["aie_entry"] = entry.owner->entry_scope + model.name;
+        else if (model.call_name != model.readable_name)
+          t["aie_entry"] = model.call_name;
+      }
+      const auto& file = entry.owner->tu->file;
       t["srcs"] = json::array({tree_writer_.MainFileKey(CanonicalPath(file))});
     } else {
       t["srcs"] = tree_srcs;
@@ -1107,7 +1113,6 @@ std::string ProgramBuilder::EmitJson() const {
     t["level"] = LevelStr(model.level);
     t["synth"] = clang::TapaTargetAttr::ConvertTargetTypeToStr(model.target);
     t["readable_name"] = model.readable_name;
-    if (!model.aie_entry.empty()) t["aie_entry"] = model.aie_entry;
     auto& ports = t["ports"] = json::array();
     for (const auto& port : model.ports)
       for (uint32_t i = 0; i < port.GraphPortCount(); ++i)

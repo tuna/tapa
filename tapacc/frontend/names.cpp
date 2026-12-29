@@ -2,8 +2,11 @@
 
 #include <utility>
 
+#include "clang/AST/DeclTemplate.h"
+#include "clang/AST/QualTypeNames.h"
 #include "clang/UnifiedSymbolResolution/USRGeneration.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "build_program.h"
@@ -28,6 +31,45 @@ std::string ProgramBuilder::CanonicalSignature(
     type.print(out, policy);
   }
   return signature;
+}
+
+// Unlike a diagnostic, a generated call can resolve names in another
+// namespace. Qualify type arguments while preserving non-type values.
+std::string ProgramBuilder::Function::TemplateCallName(
+    const clang::FunctionDecl* def) const {
+  using Arg = clang::TemplateArgument;
+  auto& ctx = def->getASTContext();
+  const auto& policy = ctx.getPrintingPolicy();
+  llvm::SmallVector<Arg> args;
+  for (const auto& arg : def->getTemplateSpecializationArgs()->asArray()) {
+    const auto elements =
+        arg.getKind() == Arg::Pack ? arg.pack_elements() : llvm::ArrayRef(arg);
+    for (const auto& a : elements) {
+      if (a.getKind() == Arg::Type)
+        args.emplace_back(clang::TypeName::getFullyQualifiedType(
+            a.getAsType(), ctx, /*WithGlobalNsPrefix=*/true));
+      else
+        args.push_back(a);
+    }
+  }
+  std::string name;
+  llvm::raw_string_ostream out(name);
+  def->NamedDecl::getNameForDiagnostic(out, policy, /*Qualified=*/true);
+  clang::printTemplateArgumentList(out, args, policy);
+  // Accept only new global qualifiers at argument starts. Clang may also
+  // expose private defaults or change a pointer-to-member declarator.
+  llvm::StringRef original(readable_name), rest(name);
+  while (!original.empty()) {
+    const char c = original.front();
+    original = original.drop_front();
+    if (!rest.consume_front(c)) return readable_name;
+    if (c != '<' && c != ',') continue;
+    for (llvm::StringRef prefix : {" ", "const ", "volatile "})
+      if (original.consume_front(prefix) && !rest.consume_front(prefix))
+        return readable_name;
+    if (!rest.consume_front(" ::")) rest.consume_front("::");
+  }
+  return rest.empty() ? std::move(name) : readable_name;
 }
 
 ProgramBuilder::TuIndex::Symbol& ProgramBuilder::TuIndex::Get(

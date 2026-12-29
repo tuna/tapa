@@ -171,6 +171,7 @@ class ProgramBuilder {
     // A wrapper follows the declaration containing the first selected invoke.
     const Function* invoker = nullptr;
     const Function* EntryOwner() const { return primary ? invoker : this; }
+    std::string TemplateCallName(const clang::FunctionDecl* def) const;
     // A shared template can be visible without its specialization.
     // Splice the concrete movers with the wrapper in that case.
     const Function& MoverOwner() const {
@@ -309,10 +310,10 @@ class ProgramBuilder {
   // Only generated movers have no declaration.
   std::vector<std::reference_wrapper<Function>> tasks_;
   std::deque<AieMemory> memories_;
-  // A null entry TU builds the whole tree.
+  // A null owner builds the whole tree.
   struct Entry {
     const TaskModel& model;
-    const TranslationUnit* tu = nullptr;
+    const Function* owner = nullptr;
   };
   std::map<std::string_view, Entry> by_name_;
   // One selection for all shared headers. An empty define list is the

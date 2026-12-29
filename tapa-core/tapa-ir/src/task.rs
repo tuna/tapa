@@ -66,8 +66,8 @@ pub struct Task {
     pub pl_kernel_defines: Vec<String>,
     /// Qualified C++ spelling emitted by `tapacc`, including template arguments.
     pub readable_name: String,
-    /// Concrete AI Engine entry when frame lowering changes the signature
-    /// of a template task and the source spelling no longer selects it.
+    /// AI Engine call spelling when frame lowering creates a concrete entry
+    /// or template argument types need global qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aie_entry: Option<String>,
     /// Per-task synthesis policy (`"hls"` / `"ignore"` / `"aie"`).

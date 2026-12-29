@@ -147,9 +147,7 @@ struct StreamDecl {
 struct TaskSignature {
   std::string name;           // task key (mangled for template specializations)
   std::string readable_name;  // Qualified C++ spelling.
-  // Framed templates use a concrete entry so their original declarations
-  // remain available to other specializations.
-  std::string aie_entry;
+  std::string call_name;      // C++ callee for a template leaf wrapper.
   TaskLevel level = TaskLevel::kLower;
   SynthTarget target = SynthTarget::HLS;
 
@@ -168,6 +166,8 @@ struct TaskSignature {
       return p.FrameAttribute().has_value();
     });
   }
+
+  bool IsFramedKernel() const { return IsAieKernel() && HasFrame(); }
 
   bool HasPlKernelVariant() const {
     return host_kernel && target == SynthTarget::Aie;
