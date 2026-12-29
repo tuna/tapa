@@ -77,7 +77,7 @@ T peek(bool& success, bool& eot) const {
 #endif
   if (!success) {
     eot = false;
-    return Slot{};
+    return internal::initial_slot<T, Slot>();
   }
 #if defined(TAPA_HOST_STREAM_)
   auto elem = this->get_queue().front();
@@ -100,7 +100,7 @@ bool eot(bool& is_success) const {
 /// Returns next token value and sets @p is_success (non-blocking, non-EoT).
 T peek(bool& is_success) const {
   TAPA_PRAGMA(HLS inline)
-  Slot val{};
+  auto val = internal::initial_slot<T, Slot>();
   is_success = try_data(val, /*consume=*/false);
   return val;
 }
@@ -115,7 +115,7 @@ T peek(std::nullptr_t) const {
 /// Reads without blocking and reports success in @p is_success.
 T read(bool& is_success) {
   TAPA_PRAGMA(HLS inline)
-  Slot val{};
+  auto val = internal::initial_slot<T, Slot>();
   is_success = try_data(val, /*consume=*/true);
   return val;
 }

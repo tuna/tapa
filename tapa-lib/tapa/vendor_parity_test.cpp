@@ -174,6 +174,33 @@ TEST(VendorParity, StreamFrames) {
   CheckStreamFrame<ufixed<80, 32>, ap_ufixed<80, 32> >();
 }
 
+// A vendor lane can mask the old contents of its storage before the
+// stream has supplied a value. Exercise a second word and a partial byte.
+TEST(VendorParity, HostStreamMarkersAndMissesUseFreshVectorLanes) {
+  using Lane = ap_uint<65>;
+  using Word = vec_t<Lane, 2>;
+  stream<Word> words;
+  for (bool blocking : {false, true}) {
+    words.write(Word(std::array<Lane, 2>{-1, 3}));
+    words.read();
+    if (blocking) {
+      words.close();
+    } else {
+      ASSERT_TRUE(words.try_close());
+    }
+    bool ok, eot;
+    const auto marker = words.peek(ok, eot);
+    ASSERT_TRUE(ok && eot);
+    words.open();
+    const auto miss = words.read(ok);
+    ASSERT_FALSE(ok);
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_EQ(marker[i], 0);
+      EXPECT_EQ(miss[i], 0);
+    }
+  }
+}
+
 void CheckSignedRegister(ap_int<33> scalar) {
   EXPECT_EQ((scalar / 2).to_int64(), -2147483647);
 }

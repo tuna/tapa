@@ -196,7 +196,7 @@ class istream : virtual public internal::basic_stream<T> {
 
   /// Blocking read; returns the next non-EoT token value.
   T read() {
-    Slot val;
+    auto val = internal::initial_slot<T>();
     while (!try_data(val, /*consume=*/true))
       this->get_queue().check_wait(/*reads=*/true);
     return val;
@@ -252,7 +252,7 @@ class ostream : virtual public internal::basic_stream<T> {
   /// Non-blocking write of an EoT token; returns true on success.
   bool try_close() {
     if (full()) return false;
-    this->get_queue().push({internal::stream_slot<T>{}, true});
+    this->get_queue().push({internal::initial_slot<T>(), true});
     return true;
   }
 

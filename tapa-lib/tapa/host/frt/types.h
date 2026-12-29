@@ -80,12 +80,7 @@ struct StreamCodec {
   template <typename Bytes>
   static T Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
-    // The vendor default constructor masks a word it has not initialized.
-    // Start integer storage at zero before copying a partial word.
-    T val = [] {
-      if constexpr (IntegerWidth<T>::value) return T(0);
-      return T{};
-    }();
+    T val = internal::initial_slot<T, T>();
     transfer<false>(std::addressof(val), bytes.data());
     if constexpr (kBits) frt::RestoreSign(val);
     return val;
@@ -113,15 +108,14 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
     CHECK_EQ(bytes.size(), kBytes);
     const bool eot = bytes[kBytes - 1] != 0;
     if constexpr (immutable_vector<T>) {
-      LanePayload<T> payload{};
+      auto payload = internal::initial_slot<T>();
       Payload::template transfer<false>(payload.lanes.data(), bytes.data());
       for (auto& lane : payload.lanes) frt::RestoreSign(lane);
       return {payload, eot};
     } else {
-      elem_t<T> val{};
+      elem_t<T> val{internal::initial_slot<T>(), eot};
       Payload::template transfer<false>(std::addressof(val.val), bytes.data());
       frt::RestoreSign(val.val);
-      val.eot = eot;
       return val;
     }
   }

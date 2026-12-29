@@ -217,6 +217,22 @@ struct StreamLayout {
 };
 #endif
 
+template <typename T, typename Slot = stream_slot<T>>
+Slot initial_slot() {
+  TAPA_PRAGMA(HLS inline)
+#if __cplusplus >= 201703L && !defined(TAPA_TARGET_DEVICE_)
+  // Vendor integers and fixed-point lanes mask a word in their default
+  // constructors. Static storage starts at zero before those constructors run.
+  using Lane = std::remove_cv_t<typename StreamLanes<T>::Lane>;
+  if constexpr (StreamWidth<Lane>::value &&
+                !std::is_trivially_copyable_v<Lane>) {
+    static const Slot zero{};
+    return zero;
+  }
+#endif
+  return Slot{};
+}
+
 // HLS consumes a packed FIFO word. Host and analysis queues keep T
 // aligned even in an array of tokens. StreamCodec packs transport bytes.
 template <typename T>
