@@ -46,45 +46,27 @@ fn ensure_verilator() -> bool {
     found
 }
 
-fn dpi_library_name(package: &str) -> String {
-    #[cfg(target_os = "macos")]
-    {
-        format!("lib{}.dylib", package.replace('-', "_"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        format!("lib{}.so", package.replace('-', "_"))
-    }
-}
-
-fn ensure_dpi_lib_built(package: &str) -> PathBuf {
-    // The runtime searches for the library starting from this test
-    // executable, so build into the target dir the executable actually
-    // runs from (`<target-root>/debug/deps/<test>`). Deriving it from
-    // the env or a default breaks under harnesses that relocate the
-    // target dir by flag, e.g. `cargo llvm-cov --target-dir`.
+fn ensure_dpi_lib_built(variant: &str) -> PathBuf {
+    use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+    // Cargo tests build test executables, which can leave an older cdylib
+    // beside them. Ask Cargo to check the library in the running test's
+    // target directory, including when --target-dir relocates it.
     let exe = std::env::current_exe().expect("test executable path");
-    let target_root = exe
-        .ancestors()
-        .nth(3)
-        .expect("test executable under <target-root>/debug/deps");
-    let target_lib = target_root.join("debug").join(dpi_library_name(package));
-    if target_lib.exists() {
-        return target_lib;
+    let profile = exe.ancestors().nth(2).expect("test under <profile>/deps");
+    let mut build = Command::new("cargo");
+    let package = format!("frt-dpi-{variant}");
+    build
+        .args(["build", "-p", &package, "--target-dir"])
+        .arg(profile.parent().expect("Cargo target directory"))
+        .current_dir(workspace_root());
+    if !profile.ends_with("debug") {
+        build.arg("--profile").arg(profile.file_name().unwrap());
     }
-    let status = Command::new("cargo")
-        .args(["build", "-p", package, "--target-dir"])
-        .arg(target_root)
-        .current_dir(workspace_root())
-        .status()
-        .expect("spawn cargo build for DPI library");
+    let status = build.status().expect("spawn cargo build for DPI library");
     assert!(status.success(), "failed to build {package}");
-    assert!(
-        target_lib.exists(),
-        "{package} built but {} is missing",
-        target_lib.display()
-    );
-    target_lib
+    let library = profile.join(format!("{DLL_PREFIX}frt_dpi_{variant}{DLL_SUFFIX}"));
+    assert!(library.is_file(), "missing {}", library.display());
+    library
 }
 
 fn manual_kernel(ext: &str, entries: &[(&str, &str)]) -> PathBuf {
@@ -200,7 +182,7 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
     if !ensure_verilator() {
         return;
     }
-    ensure_dpi_lib_built("frt-dpi-verilator");
+    ensure_dpi_lib_built("verilator");
 
     let zip_path = make_manual_zip();
     let loopback = manual_loopback();
@@ -296,7 +278,7 @@ fn libcxx_archive(dist: &Path, name: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> Result<(), String> {
-    let dpi_lib = ensure_dpi_lib_built("frt-dpi-xsim");
+    let dpi_lib = ensure_dpi_lib_built("xsim");
     let mut tb = frt_cosim::tb::xsim::render_tb(spec, ctx).expect("render Xsim testbench");
     let end = tb.rfind("endmodule").expect("testbench module end");
     // Ring simulations wait for the host to signal shutdown. Bound those
@@ -470,7 +452,7 @@ fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<()
         return run_xsim_testbench(spec, ctx, "");
     }
     let runner = VerilatorRunner {
-        dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
+        dpi_lib: ensure_dpi_lib_built("verilator"),
     };
     let dir = tempfile::tempdir().expect("testbench directory");
     // Even an empty executable with a newer timestamp can satisfy make.
@@ -588,7 +570,7 @@ fn open_cosim_verilator_xo_mmap_axis_roundtrip() {
     if !ensure_verilator() {
         return;
     }
-    ensure_dpi_lib_built("frt-dpi-verilator");
+    ensure_dpi_lib_built("verilator");
 
     let xo_path = make_manual_xo();
     let stream_name = format!("manual_axis_{}_{}", std::process::id(), INITIAL_WORD);
@@ -612,7 +594,7 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
     if !ensure_verilator() {
         return;
     }
-    ensure_dpi_lib_built("frt-dpi-verilator");
+    ensure_dpi_lib_built("verilator");
 
     let tmp = tempfile::tempdir().expect("archive directory");
     let xo_path = tmp.path().join("axis_handshake.xo");
