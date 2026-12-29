@@ -9,7 +9,7 @@
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
 use std::borrow::Cow;
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -636,19 +636,29 @@ impl TaskGraph {
                 continue;
             };
             for (i, call) in calls.iter().enumerate() {
-                let missing = |(n, ..): &Forwarding| !call.args.contains_key(*n);
-                let source = match inputs.get(child.as_str()) {
-                    Some(ports) => ports.iter().copied().find(missing),
-                    None => task.forwarded_names().find(missing),
-                };
-                if let Some((port, target, dest)) = source {
-                    return Err(ParseError::Schema {
+                let check = |(port, cat, target, dest): Forwarding| {
+                    let problem = match call.args.get(port) {
+                        Some(arg) if cat.matches_parent_port(arg.cat) => return None,
+                        Some(arg) => format!(
+                            "cannot forward an incoming `{}` binding as `{}`",
+                            arg.cat.as_str(),
+                            cat.as_str()
+                        ),
+                        None => "has no incoming binding".into(),
+                    };
+                    Some(ParseError::Schema {
                         path: format!("tasks.{owner}.tasks.{child}[{i}].args.{port}"),
                         message: format!(
-                            "`{port}` bound to `{target}.{dest}` in `{child}` \
-                             has no incoming binding"
+                            "`{port}` bound to `{target}.{dest}` in `{child}` {problem}"
                         ),
-                    });
+                    })
+                };
+                let error = match inputs.get(child.as_str()) {
+                    Some(ports) => ports.iter().copied().find_map(check),
+                    None => task.forwarded_arguments().find_map(check),
+                };
+                if let Some(error) = error {
+                    return Err(error);
                 }
             }
         }
@@ -695,9 +705,9 @@ impl TaskGraph {
                     .is_some_and(|(_, caller, ..)| done || caller.tasks[name].len() > 1)
             {
                 inputs.entry(name).or_insert_with(|| {
-                    let mut seen = BTreeSet::new();
-                    task.forwarded_names()
-                        .filter(|(n, ..)| seen.insert(*n))
+                    let mut seen = HashSet::new();
+                    task.forwarded_arguments()
+                        .filter(|(n, cat, ..)| seen.insert((*n, *cat)))
                         .collect::<Vec<_>>()
                 });
             }
@@ -730,7 +740,7 @@ impl TaskGraph {
     }
 }
 
-type Forwarding<'g> = (&'g str, &'g str, &'g str);
+type Forwarding<'g> = (&'g str, ArgCategory, &'g str, &'g str);
 
 impl<'g> PortDeclarations<'g> {
     /// Check the logical declarations available before connecting RTL pins.
@@ -929,14 +939,14 @@ impl<'g> PortBinding<'g> {
 }
 
 impl Task {
-    /// A nested call must supply every name its body forwards. A local
+    /// A nested call must supply the name and kind its body forwards. A local
     /// queue owns its stream bindings, and unused lanes need no binding.
-    fn forwarded_names(&self) -> impl Iterator<Item = Forwarding<'_>> {
+    fn forwarded_arguments(&self) -> impl Iterator<Item = Forwarding<'_>> {
         self.arguments().filter_map(|((child, ..), port, arg)| {
             let name = arg.name()?;
             let local =
                 arg.cat.is_stream() && self.fifos.get(name).is_some_and(|f| f.depth.is_some());
-            (!local).then_some((name, child, port))
+            (!local).then_some((name, arg.cat, child, port))
         })
     }
 

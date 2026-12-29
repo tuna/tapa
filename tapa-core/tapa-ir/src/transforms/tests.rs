@@ -48,6 +48,26 @@ fn flatten_collapses_two_level_hierarchy() {
 }
 
 #[test]
+fn a_partial_graph_cannot_forward_two_stream_directions_through_one_argument() {
+    let mut tasks = vadd_two_level_graph()["tasks"].take();
+    tasks["VecAdd"]["fifos"] = json!({});
+    // An RTL header can supply independent fifo_din and fifo_dout ports.
+    let root = serde_json::from_value(hls("VecAdd", tasks.clone())).unwrap();
+    flatten(&root).unwrap();
+
+    // A caller binds only one direction. Check both uses even when
+    // multiple invocations share an index of forwarded names.
+    let call = |q| json!({"args": {"fifo": arg(q, "ostream"), "n": arg("n", "scalar")}});
+    tasks["Top"] = json!({"level": "upper", "tasks": {"VecAdd": [call("x"), call("y")]}});
+    let nested = serde_json::from_value(hls("Top", tasks)).unwrap();
+    let error = flatten(&nested).unwrap_err().to_string();
+    assert!(
+        error.contains("B.in") && error.contains("ostream") && error.contains("istream"),
+        "{error}"
+    );
+}
+
+#[test]
 fn flat_endpoint_indices_include_the_entire_u32_range() {
     let mut tasks = json!({"T0": {"level": "lower"}});
     for level in 1..=32 {

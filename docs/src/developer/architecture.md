@@ -799,6 +799,10 @@ Before generating its pins, the compiler checks every invocation for a
 binding to each port and each lane of a stream array.
 
 Every call to a nested task must bind each name that its body forwards.
+Even when a port declaration is absent, every use must agree with the
+incoming binding. For example, a top-level RTL header can expose both
+`q_din` and `q_dout` bundles. A nested `istream` argument supplies only
+the read side.
 Unused ports and lanes can remain unbound. A local FIFO with storage
 supplies only stream connections. Scalars and memories with the same
 name keep their incoming bindings. The hierarchy walk checks bindings
