@@ -2,8 +2,7 @@
 //!
 //! The per-part tables are checked-in JSON, embedded with `include_str!` so
 //! selection never depends on the source tree being present at runtime. Adding
-//! a device is a new `*.json` plus one `TABLES` entry. The V80 file is the
-//! exception, holding one table per SLASH shell.
+//! a device is a new `*.json` plus one `TABLES` entry.
 
 use std::sync::OnceLock;
 
@@ -20,15 +19,10 @@ const TABLES: &[(&str, &str)] = &[
     ("u280", include_str!("tables/u280.json")),
     ("u55c", include_str!("tables/u55c.json")),
     ("vck190", include_str!("tables/vck190.json")),
-    ("v80", include_str!("tables/v80.json")),
+    // Part-only selection picks the first matching family.
+    ("v80_service", include_str!("tables/v80_service.json")),
+    ("v80_compute", include_str!("tables/v80_compute.json")),
 ];
-
-/// The V80 table file: one device per SLASH shell, keyed `service`/`compute`.
-#[derive(serde::Deserialize)]
-struct V80Shells {
-    service: Device,
-    compute: Device,
-}
 
 /// Why [`select_device`] could not return a device.
 #[derive(Debug, thiserror::Error)]
@@ -73,27 +67,20 @@ fn all_devices() -> Result<&'static [Device], SelectError> {
     if let Some(devices) = DEVICES.get() {
         return Ok(devices);
     }
-    let mut devices = Vec::new();
-    for (key, json) in TABLES {
-        let parsed = if *key == "v80" {
-            serde_json::from_str::<V80Shells>(json)
-                .map(|shells| vec![shells.service, shells.compute])
-        } else {
-            serde_json::from_str::<Device>(json).map(|device| vec![device])
-        }
-        .map_err(|source| SelectError::MalformedTable {
-            key: (*key).to_string(),
-            source,
-        })?;
-        for device in parsed {
-            device
-                .validate()
-                .map_err(|source| SelectError::InvalidTable {
-                    key: device.key.clone(),
-                    source,
-                })?;
-            devices.push(device);
-        }
+    let mut devices = Vec::with_capacity(TABLES.len());
+    for &(key, json) in TABLES {
+        let device: Device =
+            serde_json::from_str(json).map_err(|source| SelectError::MalformedTable {
+                key: key.to_owned(),
+                source,
+            })?;
+        device
+            .validate()
+            .map_err(|source| SelectError::InvalidTable {
+                key: device.key.clone(),
+                source,
+            })?;
+        devices.push(device);
     }
     Ok(DEVICES.get_or_init(|| devices))
 }
