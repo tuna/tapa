@@ -56,7 +56,7 @@ pub(super) fn frame_pin(module: &ModulePorts<'_>, formal: &str, suffix: &str) ->
 /// The copy stream and both memory ports share a single payload width.
 pub(super) fn frame_channel(
     modules: &Interfaces<'_>,
-    views: &tapa_ir::graph::ForwardedPorts<'_>,
+    views: &tapa_ir::graph::ForwardedPorts<'_, '_>,
     wires: &super::WireNames<'_>,
     fifo_name: &str,
     fifo: &FifoBindings<'_>,
@@ -82,7 +82,7 @@ pub(super) fn frame_channel(
     let minimum = (u64::from(shape.banks) * u64::from(shape.frame) - 1).bit_width();
     let mut address = None;
     for end in frame_views(fifo, shape).into_iter().flatten() {
-        let Some((task, port)) = views.frame_view(end) else {
+        let Some((task, port)) = views.frame_view(end.invocation.0, end.port_name) else {
             continue;
         };
         let Some(module) = modules.get(task) else {

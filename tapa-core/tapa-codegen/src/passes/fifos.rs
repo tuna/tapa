@@ -201,7 +201,7 @@ pub(super) fn instantiate_fifos(
     modules: &Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
     (task_name, aliases): (&str, &super::WireNames<'_>),
-    views: &tapa_ir::graph::ForwardedPorts<'_>,
+    views: &tapa_ir::graph::ForwardedPorts<'_, '_>,
 ) -> Result<(), CodegenError> {
     let floorplanned = modules.floorplan.is_some();
     let mut adapters = Vec::new();

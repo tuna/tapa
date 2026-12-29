@@ -2,10 +2,9 @@
 
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use crate::graph::ForwardedPorts;
 use crate::interconnect::EndpointRole;
 use crate::task::{Invocation, PortDeclarations};
-use crate::{Arg, FrameChannel, InterconnectDefinition, ParseError, Port, Task, TaskGraph};
+use crate::{Arg, FrameChannel, InterconnectDefinition, Port, Task, TaskGraph};
 
 /// A child's bound argument and its declaration, when metadata is available.
 #[derive(Debug, Clone, Copy)]
@@ -105,28 +104,7 @@ impl<'g> PortDeclarations<'g> {
         })
     }
 
-    /// Use the checked physical endpoints, including frame formals
-    /// supplied by a flat projection when the source graph is sparse.
-    ///
-    /// # Errors
-    /// Reports a projected binding incompatible with the source interface.
-    pub fn fifo_bindings_with_views(
-        &self,
-        owner: &str,
-        parent: &'g Task,
-        views: &ForwardedPorts<'g>,
-    ) -> Result<BTreeMap<&'g str, FifoBindings<'g>>, ParseError> {
-        if views.projected {
-            self.check_wiring(owner, parent, None, &mut ForwardedPorts::default())?;
-        }
-        Ok(self.bound_fifos(owner, parent, |binding| {
-            let (_, port) = views.frame_view(*binding)?;
-            binding.port.get_or_insert(port);
-            port.frame
-        }))
-    }
-
-    fn bound_fifos(
+    pub(crate) fn bound_fifos(
         &self,
         owner: &str,
         parent: &'g Task,

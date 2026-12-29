@@ -18,7 +18,7 @@ use crate::instance::{Arg, ArgSource, WireValue};
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
-use crate::{InterconnectDefinition, PortBinding};
+use crate::{FifoBindings, InterconnectDefinition, PortBinding};
 
 /// The PL storage of a stream with an end that moves frames by view: one
 /// memory of `banks` frames, handed between the ends in order.
@@ -220,15 +220,30 @@ const fn default_schema_version() -> u32 {
 // cannot forward its physical memory pins.
 type Origin<'g> = (Option<&'g str>, &'g Port);
 
-/// Declaring task and port for an argument forwarded through a physical
-/// hierarchy. Only frame views and missing relay declarations need rows.
-#[derive(Default)]
-pub struct ForwardedPorts<'g> {
+/// Wiring for one checked hierarchy and its source interfaces. Entries
+/// mark the callers visited from the requested roots. Only frame lanes
+/// and omitted relay declarations need individual records.
+pub struct ForwardedPorts<'g, 'd> {
+    source: Option<&'d PortDeclarations<'g>>,
+    graph: &'g TaskGraph,
     rows: HashMap<&'g str, Box<[(&'g String, Origin<'g>)]>>,
-    pub(crate) projected: bool,
 }
 
-impl<'g> ForwardedPorts<'g> {
+impl<'g, 'd> ForwardedPorts<'g, 'd> {
+    fn new(graph: &'g TaskGraph, source: Option<&'d PortDeclarations<'g>>) -> Self {
+        Self {
+            source,
+            graph,
+            rows: HashMap::new(),
+        }
+    }
+
+    fn index(&self) -> Option<&'d PortDeclarations<'g>> {
+        let tasks = &self.graph.tasks;
+        self.source
+            .filter(|d| d.tasks.is_some_and(|t| std::ptr::eq(t, tasks)))
+    }
+
     fn endpoint(&self, task: &str, name: &str) -> Option<Origin<'g>> {
         let rows = self.rows.get(task)?;
         let i = rows
@@ -249,9 +264,57 @@ impl<'g> ForwardedPorts<'g> {
 
     /// The physical memory interface behind a view. An ordinary stream
     /// with a frame-size annotation still carries element pins.
-    pub fn frame_view(&self, binding: PortBinding<'g>) -> Option<(&'g str, &'g Port)> {
-        let (owner, port) = self.origin(binding)?;
+    pub fn frame_view(&self, task: &'g str, name: &str) -> Option<(&'g str, &'g Port)> {
+        let source = self.source?;
+        // An omitted physical task can still have a source interface.
+        if !self.rows.contains_key(task) && self.graph.tasks.contains_key(task) {
+            return None;
+        }
+        let (owner, port) = self
+            .endpoint(task, name)
+            .or_else(|| Some((Some(task), source.port(task, name)?)))?;
         port.cat.is_frames().then_some((owner?, port))
+    }
+
+    /// The top's rings, including leaf streams with a frame-size annotation.
+    #[must_use]
+    pub fn rings(&self) -> Vec<Ring> {
+        if self.source.is_none() || !self.rows.contains_key(self.graph.top.as_str()) {
+            return Vec::new();
+        }
+        self.graph.rings_using(|task, lane, _| {
+            let (owner, port) = self.endpoint(task, lane)?;
+            owner.and(port.frame)
+        })
+    }
+
+    /// Resolve one checked caller using this hierarchy's source interface.
+    ///
+    /// # Errors
+    /// Reports a caller outside the checked roots or a binding incompatible
+    /// with the source declarations.
+    pub fn fifo_bindings(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<&'g str, FifoBindings<'g>>, ParseError> {
+        let Some((source, _)) = self.source.zip(self.rows.get(owner)) else {
+            return Err(ParseError::Schema {
+                path: format!("tasks.{owner}"),
+                message: "no checked wiring for this task".into(),
+            });
+        };
+        let task = &self.graph.tasks[owner];
+        if self.index().is_none() {
+            source.check_wiring(owner, task, None, &mut Self::new(self.graph, None))?;
+        }
+        Ok(source.bound_fifos(owner, task, |b| {
+            let (owner, port) = self.origin(*b)?;
+            if owner.is_none() || !port.cat.is_frames() {
+                return None;
+            }
+            b.port.get_or_insert(port);
+            port.frame
+        }))
     }
 }
 
@@ -303,7 +366,7 @@ impl TaskGraph {
             });
         };
         let mut ports = PortDeclarations::default();
-        let mut forwarded = ForwardedPorts::default();
+        let mut forwarded = ForwardedPorts::new(self, None);
         self.walk_hierarchy(
             self.tasks.keys().map(String::as_str),
             |task| task.tasks.keys(),
@@ -325,7 +388,7 @@ impl TaskGraph {
         name: &'g str,
         task: &'g Task,
         ports: &mut PortDeclarations<'g>,
-        forwarded: &mut ForwardedPorts<'g>,
+        forwarded: &mut ForwardedPorts<'g, '_>,
     ) -> Result<(), ParseError> {
         if SUPPORT_MODULES.contains(&name) {
             return Err(ParseError::Schema {
@@ -534,6 +597,13 @@ impl TaskGraph {
     /// [`Ring`]), in port order.
     #[must_use]
     pub fn rings(&self) -> Vec<Ring> {
+        self.rings_using(self.frame_lookup(true))
+    }
+
+    fn rings_using(
+        &self,
+        mut frame: impl FnMut(&str, &str, Option<&Port>) -> Option<u32>,
+    ) -> Vec<Ring> {
         let Some(top) = self.tasks.get(&self.top) else {
             return Vec::new();
         };
@@ -550,7 +620,6 @@ impl TaskGraph {
             }
             lanes
         });
-        let mut frame = self.frame_lookup(true);
         let mut rings = Vec::new();
         for port in &top.ports {
             let Some(slots) = port.ring else { continue };
@@ -611,31 +680,27 @@ impl TaskGraph {
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
     /// invoking a child, inconsistent arguments or stream endpoints, a missing
     /// forwarded argument or a binding without its internal FIFO reference.
-    pub fn try_summarize_hierarchy<'g, T, E: From<ParseError>>(
+    pub fn try_summarize_hierarchy<'g, 'd, T, E: From<ParseError>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
-        declarations: Option<&PortDeclarations<'g>>,
+        declarations: Option<&'d PortDeclarations<'g>>,
         summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g>), E> {
+    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g, 'd>), E> {
         self.summarize_over(roots, |task| task.tasks.keys(), declarations, summarize)
     }
 
     /// Validation follows every declared group. Physical passes only
     /// follow children with instances, including zero-argument calls.
-    pub(crate) fn summarize_over<'g, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
+    pub(crate) fn summarize_over<'g, 'd, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
         &'g self,
         roots: impl IntoIterator<Item = &'g str>,
         edges: impl Fn(&'g Task) -> I,
-        declarations: Option<&PortDeclarations<'g>>,
+        declarations: Option<&'d PortDeclarations<'g>>,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g>), E> {
+    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g, 'd>), E> {
         let definitions = &self.tasks;
-        let indexed =
-            declarations.filter(|d| d.tasks.is_some_and(|map| std::ptr::eq(map, definitions)));
-        let mut forwarded = ForwardedPorts {
-            projected: declarations.is_some() && indexed.is_none(),
-            ..ForwardedPorts::default()
-        };
+        let mut forwarded = ForwardedPorts::new(self, declarations);
+        let indexed = forwarded.index();
         let tasks = self.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
@@ -659,6 +724,9 @@ impl TaskGraph {
                         .flat_map(|(_, t)| &t.ports)
                         .all(|p| p.cat.is_scalar())
                 {
+                    if declarations.is_some() {
+                        forwarded.rows.insert(name, Box::default());
+                    }
                     return Ok(result);
                 }
                 if indexed.is_none() {
@@ -793,12 +861,12 @@ impl TaskGraph {
 type Forwarding<'g> = (&'g str, ArgCategory, &'g str, &'g str);
 
 impl<'g> PortDeclarations<'g> {
-    pub(crate) fn check_wiring(
+    fn check_wiring(
         &self,
         owner: &'g str,
         task: &'g Task,
         source: Option<&TaskGraph>,
-        forwarded: &mut ForwardedPorts<'g>,
+        forwarded: &mut ForwardedPorts<'g, '_>,
     ) -> Result<(), ParseError> {
         let require = |child: &str| {
             if source.is_some_and(|g| !g.tasks.contains_key(child)) {
@@ -812,7 +880,7 @@ impl<'g> PortDeclarations<'g> {
         // A flat projection can change a direct formal independently
         // of its source. Record the actual view used in this hierarchy.
         let mut rows = Vec::new();
-        if forwarded.projected {
+        if forwarded.source.is_some_and(|src| !std::ptr::eq(src, self)) {
             rows.extend(
                 task.ports
                     .iter()
@@ -862,7 +930,7 @@ impl<'g> PortDeclarations<'g> {
             }
             Ok(Some((port.width, port.frame)))
         })?;
-        if !rows.is_empty() {
+        if !rows.is_empty() || forwarded.source.is_some() {
             rows.sort_unstable_by_key(|&(key, _)| key);
             forwarded.rows.insert(owner, rows.into_boxed_slice());
         }
@@ -2001,6 +2069,19 @@ mod tests {
             fixtures::ring_shapes(&graph.rings()),
             [("rows", true, 64, 4), ("cols", false, 64, 8)]
         );
+        let source = PortDeclarations::of_tasks(&graph.tasks);
+        let wiring = |root| {
+            graph
+                .try_summarize_hierarchy([root], Some(&source), |_, _, _| Ok::<_, ParseError>(()))
+                .expect("checked subgraph")
+                .1
+        };
+        assert_eq!(wiring("Top").rings(), graph.rings());
+        let mid = wiring("Mid");
+        assert!(mid.rings().is_empty());
+        mid.fifo_bindings("Top")
+            .expect_err("Top is outside the checked subgraph");
+        assert_eq!(mid.fifo_bindings("Mid").expect("checked caller").len(), 2);
     }
 
     #[test]

@@ -40,7 +40,7 @@ type StreamBindings<'a> = BTreeMap<&'a str, FifoBindings<'a>>;
 fn plan_children<'a>(
     interfaces: &'a Interfaces<'_>,
     task_name: &str,
-    views: &tapa_ir::graph::ForwardedPorts<'a>,
+    views: &tapa_ir::graph::ForwardedPorts<'a, '_>,
 ) -> Result<WireNames<'a>, CodegenError> {
     let graph = interfaces.graph;
     let task = &graph.tasks[task_name];
@@ -60,9 +60,7 @@ fn plan_children<'a>(
         }
     }
 
-    let bindings = interfaces
-        .declarations
-        .fifo_bindings_with_views(task_name, task, views)?;
+    let bindings = views.fifo_bindings(task_name)?;
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in projection.occurrences.iter().skip(1) {
             if scope.flat_index.is_none() {
@@ -84,7 +82,7 @@ fn plan_children<'a>(
         axis: crate::task_target(graph, task_name) != tapa_ir::Target::XilinxHls,
         ..WireNames::default()
     };
-    assign_wires(&mut wires, interfaces, task, source, &instances)?;
+    assign_wires(&mut wires, interfaces, task, source, &instances, views)?;
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
     if wires.floorplan.is_none() {
@@ -152,13 +150,10 @@ fn assign_wires<'a>(
     task: &'a Task,
     source: Option<&ModulePorts<'_>>,
     instances: &HashMap<Cow<'_, str>, &str>,
+    views: &tapa_ir::graph::ForwardedPorts<'_, '_>,
 ) -> Result<(), CodegenError> {
     let bindings = &wires.bindings;
-    let rings = if wires.top {
-        interfaces.graph.rings()
-    } else {
-        Vec::new()
-    };
+    let rings = if wires.top { views.rings() } else { Vec::new() };
     let fixed = || {
         source
             .map(|s| s.module)
@@ -272,7 +267,7 @@ pub fn instrument_task<'g>(
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
     mut connections: Connections<'g>,
-    views: &tapa_ir::graph::ForwardedPorts<'g>,
+    views: &tapa_ir::graph::ForwardedPorts<'g, '_>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
     let mut wires = plan_children(interfaces, name, views)?;

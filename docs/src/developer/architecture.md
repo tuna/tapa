@@ -239,12 +239,23 @@ skip its last candidate.
 
 ### Wire frames and asynchronous memory
 
-`TaskGraph::try_summarize_hierarchy` returns the task summaries and
-`ForwardedPorts`. Upper ports, child connections and FIFO storage use
-the same terminal frame port for each forwarded lane. A flat projection's
-frame declaration takes precedence. Either graph can supply a missing
-declaration. An ambiguous or cyclic path in an unchecked graph gives
-no frame. A large channel count alone allocates no edges.
+`TaskGraph::try_summarize_hierarchy` returns `(summaries, ports)`.
+The first item maps task names to callback results. The second is a
+`ForwardedPorts` table for the selected roots and their descendants.
+Pass `None` for summaries alone. With `Some(&declarations)`, call
+`ports.fifo_bindings(owner)` to resolve a checked caller. The table
+borrows the source index and the physical graph together. A flat
+projection's frame declaration takes precedence. Either graph can
+supply a missing declaration.
+
+Upper ports, child connections and FIFO storage use the same terminal
+port for each forwarded lane. `ports.rings()` uses those records when
+the checked tasks include the top. Rings also accept a frame size on
+an ordinary leaf stream. `PortDeclarations::fifo_bindings` and
+`TaskGraph::rings` support independent queries on unchecked graphs.
+An ambiguous or cyclic path gives no frame. A large channel count alone
+allocates no edges.
+
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of
 another obsolete FIFO pin regardless of argument order.

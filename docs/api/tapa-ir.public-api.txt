@@ -2044,34 +2044,34 @@ pub fn tapa_ir::floorplan::scope_controller_instance_name(&str) -> alloc::string
 pub fn tapa_ir::floorplan::slot_tag(tapa_ir::floorplan::Slot) -> alloc::string::String
 pub type tapa_ir::floorplan::Slot = (u32, u32)
 pub mod tapa_ir::graph
-pub struct tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> tapa_ir::graph::ForwardedPorts<'g>
-pub fn tapa_ir::graph::ForwardedPorts<'g>::frame_view(&self, tapa_ir::bindings::PortBinding<'g>) -> core::option::Option<(&'g str, &'g tapa_ir::port::Port)>
-impl<'g> core::default::Default for tapa_ir::graph::ForwardedPorts<'g>
-pub fn tapa_ir::graph::ForwardedPorts<'g>::default() -> tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::marker::Freeze for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::marker::Send for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::marker::Sync for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::marker::Unpin for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::marker::UnsafeUnpin for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::ForwardedPorts<'g>
-impl<'g> core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::ForwardedPorts<'g>
-impl<T, U> core::convert::Into<U> for tapa_ir::graph::ForwardedPorts<'g> where U: core::convert::From<T>
-pub fn tapa_ir::graph::ForwardedPorts<'g>::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::ForwardedPorts<'g> where U: core::convert::Into<T>
-pub type tapa_ir::graph::ForwardedPorts<'g>::Error = core::convert::Infallible
-pub fn tapa_ir::graph::ForwardedPorts<'g>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::graph::ForwardedPorts<'g> where U: core::convert::TryFrom<T>
-pub type tapa_ir::graph::ForwardedPorts<'g>::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::graph::ForwardedPorts<'g>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> core::any::Any for tapa_ir::graph::ForwardedPorts<'g> where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::graph::ForwardedPorts<'g>::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::graph::ForwardedPorts<'g> where T: ?core::marker::Sized
-pub fn tapa_ir::graph::ForwardedPorts<'g>::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::graph::ForwardedPorts<'g> where T: ?core::marker::Sized
-pub fn tapa_ir::graph::ForwardedPorts<'g>::borrow_mut(&mut self) -> &mut T
-impl<T> core::convert::From<T> for tapa_ir::graph::ForwardedPorts<'g>
-pub fn tapa_ir::graph::ForwardedPorts<'g>::from(T) -> T
+pub struct tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> tapa_ir::graph::ForwardedPorts<'g, 'd>
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::fifo_bindings(&self, &str) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>, tapa_ir::ParseError>
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::frame_view(&self, &'g str, &str) -> core::option::Option<(&'g str, &'g tapa_ir::port::Port)>
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
+impl<'g, 'd> core::marker::Freeze for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::marker::Send for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::marker::Sync for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::marker::Unpin for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::marker::UnsafeUnpin for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<'g, 'd> core::panic::unwind_safe::UnwindSafe for tapa_ir::graph::ForwardedPorts<'g, 'd>
+impl<T, U> core::convert::Into<U> for tapa_ir::graph::ForwardedPorts<'g, 'd> where U: core::convert::From<T>
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::graph::ForwardedPorts<'g, 'd> where U: core::convert::Into<T>
+pub type tapa_ir::graph::ForwardedPorts<'g, 'd>::Error = core::convert::Infallible
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::graph::ForwardedPorts<'g, 'd> where U: core::convert::TryFrom<T>
+pub type tapa_ir::graph::ForwardedPorts<'g, 'd>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::graph::ForwardedPorts<'g, 'd> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::graph::ForwardedPorts<'g, 'd> where T: ?core::marker::Sized
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::graph::ForwardedPorts<'g, 'd> where T: ?core::marker::Sized
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::graph::ForwardedPorts<'g, 'd>
+pub fn tapa_ir::graph::ForwardedPorts<'g, 'd>::from(T) -> T
 pub struct tapa_ir::graph::FrameChannel
 pub tapa_ir::graph::FrameChannel::banks: u32
 pub tapa_ir::graph::FrameChannel::consumer_view: bool
@@ -2212,7 +2212,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
-pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g>), E>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, 'd, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&'d tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g, 'd>), E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -3213,7 +3213,6 @@ impl<'g> tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::binding(&self, &str, (tapa_ir::task::Invocation<'g>, &'g str, &'g tapa_ir::instance::Arg)) -> tapa_ir::bindings::PortBinding<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::bindings<'a>(&'a self, &'a str, &'g tapa_ir::task::Task) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::bindings::PortBinding<'g>> + 'a
 pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings(&self, &'g tapa_ir::graph::TaskGraph, &str, &'g tapa_ir::task::Task) -> alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>
-pub fn tapa_ir::task::PortDeclarations<'g>::fifo_bindings_with_views(&self, &str, &'g tapa_ir::task::Task, &tapa_ir::graph::ForwardedPorts<'g>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<&'g str, tapa_ir::bindings::FifoBindings<'g>>, tapa_ir::ParseError>
 impl<'g> tapa_ir::task::PortDeclarations<'g>
 pub fn tapa_ir::task::PortDeclarations<'g>::exact(&self, &str, &str) -> core::option::Option<&'g tapa_ir::port::Port>
 pub fn tapa_ir::task::PortDeclarations<'g>::of_tasks(&'g alloc::collections::btree::map::BTreeMap<alloc::string::String, tapa_ir::task::Task>) -> Self
@@ -5309,7 +5308,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
-pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g>), E>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, 'd, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&'d tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g, 'd>), E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -5648,7 +5647,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
-pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g>), E>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, 'd, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&'d tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g, 'd>), E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph
@@ -6308,7 +6307,7 @@ impl tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::indexed_view_frames(&self) -> impl core::ops::function::FnMut(&str, &str) -> core::option::Option<u32> + '_
 pub fn tapa_ir::graph::TaskGraph::rings(&self) -> alloc::vec::Vec<tapa_ir::graph::Ring>
-pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g>), E>
+pub fn tapa_ir::graph::TaskGraph::try_summarize_hierarchy<'g, 'd, T, E: core::convert::From<tapa_ir::ParseError>>(&'g self, impl core::iter::traits::collect::IntoIterator<Item = &'g str>, core::option::Option<&'d tapa_ir::task::PortDeclarations<'g>>, impl core::ops::function::FnMut(&'g str, &'g tapa_ir::task::Task, &alloc::collections::btree::map::BTreeMap<&'g str, T>) -> core::result::Result<T, E>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<&'g str, T>, tapa_ir::graph::ForwardedPorts<'g, 'd>), E>
 pub fn tapa_ir::graph::TaskGraph::validate(&self) -> core::result::Result<(), tapa_ir::ParseError>
 pub fn tapa_ir::graph::TaskGraph::view_frame(&self, &str, &str) -> core::option::Option<u32>
 impl core::clone::Clone for tapa_ir::graph::TaskGraph

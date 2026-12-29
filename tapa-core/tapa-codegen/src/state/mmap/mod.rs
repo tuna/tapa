@@ -242,7 +242,7 @@ impl<'g> crate::state::Interfaces<'g> {
     pub(crate) fn plan_mmaps(
         &self,
         roots: impl IntoIterator<Item = &'g str>,
-    ) -> Result<(MmapPlans<'g>, tapa_ir::graph::ForwardedPorts<'g>), CodegenError> {
+    ) -> Result<(MmapPlans<'g>, tapa_ir::graph::ForwardedPorts<'g, '_>), CodegenError> {
         // A child's physical port and nested fanout are the same for
         // every instance, even when several different parents invoke it.
         let mut summaries = BTreeMap::new();
