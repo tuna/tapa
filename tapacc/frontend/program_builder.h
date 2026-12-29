@@ -16,6 +16,7 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Mangle.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include "build_program.h"
@@ -182,26 +183,27 @@ class ProgramBuilder {
             const std::set<clang::FileID>& files, bool index, CallCheck check);
 
     struct Binding : SourceFunction {
+      Binding(Function& task, size_t length)
+          : task(task), name_length(length) {}
       // Only a primary template needs an unexpanded local parameter list.
       std::unique_ptr<TaskSignature> primary;
-      Function* task = nullptr;
+      Function& task;
       bool changed_graph = false;
-      size_t name_length = 0;  // Before the internal linkage suffix.
+      size_t name_length;  // Before the internal linkage suffix.
       bool IsOrdinaryTask() const {
-        return task && task->selected && !task->is_template_spec;
+        return task.selected && !task.is_template_spec;
       }
     };
-    using Table = std::map<std::string, Binding, std::less<>>;
-    const Binding& Lookup(const clang::FunctionDecl* func) {
-      return Get(func).second;
-    }
+    // Both stages refer to the same program-owned keys. A declaration
+    // absent from the index has no task to rewrite in the second pass.
+    Binding* Lookup(const clang::FunctionDecl* func, bool optional = false);
     bool BindInterface(const Binding& source, const clang::FunctionDecl* def);
-    Function& Bind(const clang::FunctionDecl* func);
     // Only the exact redeclaration chain of a bound task owns its edits.
     const Binding* Source(const clang::FunctionDecl* decl) const {
       const auto* canonical = decl->getCanonicalDecl();
-      const auto& source = names_.at(canonical)->second;
-      return source.decl->getCanonicalDecl() == canonical ? &source : nullptr;
+      const auto* source = names_.lookup(canonical);
+      if (!source || !source->decl) return nullptr;
+      return source->decl->getCanonicalDecl() == canonical ? source : nullptr;
     }
     const Binding* Definition(const Function& fn) const {
       const auto it = visible.find(fn.key);
@@ -213,7 +215,7 @@ class ProgramBuilder {
 
     clang::ASTContext& ctx;
     TranslationUnit& unit;
-    Table visible;
+    std::map<std::string_view, Binding> visible;
     // One canonical spelling per expansion file for the lifetime of this AST.
     std::map<clang::FileID, const std::string*> paths;
 
@@ -225,13 +227,11 @@ class ProgramBuilder {
     std::vector<PortDecl> mover_sites;
 
    private:
-    using Symbol = Table::value_type;
-    Symbol& Get(const clang::FunctionDecl* func);
-    void CheckAnnotations(const clang::FunctionDecl* func);
+    void CheckAnnotations(const clang::FunctionDecl* func, Function& task);
     std::unique_ptr<clang::MangleContext> mangler_;
     ProgramBuilder& builder_;
     const bool index_;
-    std::map<const clang::FunctionDecl*, Symbol*> names_;
+    llvm::DenseMap<const clang::FunctionDecl*, Binding*> names_;
   };
 
   using Callees = std::vector<std::string_view>;

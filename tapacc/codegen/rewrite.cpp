@@ -692,7 +692,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   for (const auto* func : tu.file_funcs) {
     const auto* source = tu.Source(func);
     if (source && source->IsOrdinaryTask()) continue;
-    auto* task = source ? source->task : nullptr;
+    auto* task = source ? &source->task : nullptr;
     const auto* variants =
         task && task->variants ? &task->variants->guards : nullptr;
     if (variants ||

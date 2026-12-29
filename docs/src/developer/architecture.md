@@ -1050,12 +1050,12 @@ when changing a schema field or invocation. `tapacc` tracks one port
 per C++ parameter position, so a forward declaration can rename a
 parameter or omit its name. The first definition supplies the port
 names and owns body analysis. Each later definition and its calls must
-agree with that owner. Matching sightings need no
-retained copy. Differences stay in input order until task targets
-determine which checks apply. Each syntax tree maps canonical Clang
-declarations to one local entry per function identity. Calls and
-annotations link to the same merged function, even if a later file
-supplies the definition.
+agree with that owner. Matching definitions share one record.
+Differences stay in input order until task targets determine which
+checks apply. Each syntax tree links canonical
+Clang declarations to the same program-wide keys. An unannotated forward
+declaration alone needs no task record. An invoke or annotation binds
+the task even if a later file supplies its definition.
 
 For a single Clang command, the rewrite reuses the syntax tree and the
 index of declarations, ports and invokes. The vendor scan and macro

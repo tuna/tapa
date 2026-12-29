@@ -72,10 +72,18 @@ std::string ProgramBuilder::Function::TemplateCallName(
   return rest.empty() ? std::move(name) : readable_name;
 }
 
-ProgramBuilder::TuIndex::Symbol& ProgramBuilder::TuIndex::Get(
-    const clang::FunctionDecl* func) {
+ProgramBuilder::TuIndex::Binding* ProgramBuilder::TuIndex::Lookup(
+    const clang::FunctionDecl* func, bool optional) {
   auto [it, inserted] = names_.try_emplace(func->getCanonicalDecl());
-  if (!inserted) return *it->second;
+  if (!inserted && (it->second || !index_ || optional)) return it->second;
+  // A bare declaration adds no task. An invoke or a later definition
+  // can still claim it. Retain annotations from the entire chain.
+  if (optional && llvm::none_of(func->redecls(), [](const auto* decl) {
+        return decl->hasAttrs() ||
+               llvm::any_of(decl->parameters(),
+                            [](const auto* p) { return p->hasAttrs(); });
+      }))
+    return nullptr;
   if (const auto* def = func->getDefinition()) func = def;
   const bool internal = !IsExternalFreeFunction(func);
   std::string key;
@@ -102,28 +110,14 @@ ProgramBuilder::TuIndex::Symbol& ProgramBuilder::TuIndex::Get(
   // A local helper may share a task's name and signature in another TU.
   const auto length = key.size();
   if (internal) key += "@" + unit.file;
-  auto [entry, fresh] = visible.try_emplace(std::move(key));
-  it->second = &*entry;
-  if (!fresh) return *it->second;
-  auto& source = entry->second;
-  source.name_length = length;
-  if (!index_) {
-    const auto found = builder_.functions_.find(entry->first);
-    if (found != builder_.functions_.end()) source.task = &found->second;
-  }
-  return *it->second;
-}
-
-ProgramBuilder::Function& ProgramBuilder::TuIndex::Bind(
-    const clang::FunctionDecl* func) {
-  auto& [key, source] = Get(func);
-  if (!source.task) {
-    if (const auto* def = func->getDefinition()) func = def;
-    auto [entry, fresh] = builder_.functions_.try_emplace(key, func);
-    source.task = &entry->second;
-    if (fresh) source.task->key = entry->first;
-  }
-  return *source.task;
+  auto& functions = builder_.functions_;
+  auto symbol = index_ ? functions.try_emplace(std::move(key), func).first
+                       : functions.find(key);
+  if (symbol == functions.end()) return nullptr;
+  auto& [name, task] = *symbol;
+  if (task.key.empty()) task.key = name;
+  it->second = &visible.try_emplace(task.key, task, length).first->second;
+  return it->second;
 }
 
 }  // namespace tapa::cc

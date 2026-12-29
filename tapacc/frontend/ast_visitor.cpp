@@ -334,7 +334,7 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
 
 bool ProgramBuilder::TuIndex::BindInterface(const Binding& source,
                                             const clang::FunctionDecl* def) {
-  auto& task = *source.task;
+  auto& task = source.task;
   const bool owner = task.tu == &unit;
   // A combined parse already indexed these exact AST nodes.
   if (!index_ && !task.CheckInterface(def, owner)) return false;

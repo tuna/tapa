@@ -773,7 +773,7 @@ void DiagnoseTaskBody(const SourceFunction& function) {
 }
 
 bool ProgramBuilder::ParseTaskBody(const TuIndex::Binding& source) {
-  auto& task = *source.task;
+  auto& task = source.task;
   if (!source.chain) return !task.body && task.invokes.empty();
   if (!task.body || source.changed_graph || source.invalid_chain.isValid())
     return false;

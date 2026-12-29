@@ -93,7 +93,7 @@ ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
 void ProgramBuilder::IndexDefinition(TuIndex& tu,
                                      const TuIndex::Binding& source) {
   const auto* def = source.decl;
-  auto& owner = *source.task;
+  auto& owner = source.task;
   const bool first = !owner.tu;
   auto loc = PresumedLocString(tu.ctx, def->getLocation());
   // Compare the physical expansion site, independent of #line or the
@@ -154,7 +154,7 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
       auto& names = callees.emplace();
       names.reserve(source.calls.size());
       for (const auto& call : source.DirectCalls())
-        names.push_back(tu.Lookup(call.callee).task->plain_name);
+        names.push_back(tu.Lookup(call.callee)->task.plain_name);
     }
     if (changed_signature || changed_level || changed_site || callees)
       differences_.emplace(
@@ -183,11 +183,11 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   }
   if (specialization)
     if (const auto* pattern = def->getTemplateInstantiationPattern())
-      owner.primary = &tu.Bind(pattern);
+      owner.primary = &tu.Lookup(pattern)->task;
 }
 
-void ProgramBuilder::TuIndex::CheckAnnotations(
-    const clang::FunctionDecl* func) {
+void ProgramBuilder::TuIndex::CheckAnnotations(const clang::FunctionDecl* func,
+                                               Function& task) {
   const auto record = [&](auto& table, const auto& key, const auto* attr,
                           auto value, const char* name) {
     const auto it = table.find(key);
@@ -210,10 +210,10 @@ void ProgramBuilder::TuIndex::CheckAnnotations(
   };
   for (const auto* decl : func->redecls()) {
     for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
-      record(builder_.targets_, &Bind(func), attr, attr->getTarget(), "target");
+      record(builder_.targets_, &task, attr, attr->getTarget(), "target");
     for (const auto* param : decl->parameters()) {
       if (!param->hasAttrs()) continue;
-      const ParameterKey port{Bind(func), param->getFunctionScopeIndex()};
+      const ParameterKey port{task, param->getFunctionScopeIndex()};
       for (const auto* attr : param->specific_attrs<clang::TapaFrameAttr>())
         record(builder_.frame_sizes_, port, attr, attr->getSize(), "frame");
       for (const auto* attr : param->specific_attrs<clang::TapaRingAttr>())
@@ -242,32 +242,31 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   const auto written = file_funcs.size();
   for (size_t i = 0; i < file_funcs.size(); ++i) {
     const auto* func = file_funcs[i];
-    auto& source = Get(func).second;
-    if (!source.decl && (index_ || source.task)) CheckAnnotations(func);
-    if (!source.Bind(func)) continue;
-    // A target override can re-enable a source-ignored upper. Discover
-    // every callee before binding the caller, even if they share a symbol.
-    for (const auto& [invoke, callee, scope] : source.DirectCalls()) {
+    auto* source =
+        Lookup(func, index_ && !func->isThisDeclarationADefinition());
+    if (!source) continue;
+    auto& owner = source->task;
+    if (!source->decl) CheckAnnotations(func, owner);
+    if (!source->Bind(func)) continue;
+    // A target override can re-enable a source-ignored upper. Keep every
+    // callee visible even when this definition adds no edges.
+    for (const auto& [invoke, callee, scope] : source->DirectCalls()) {
       if (callee->isThisDeclarationADefinition() ||
           callee->isFunctionTemplateSpecialization())
         file_funcs.push_back(callee);
-      if (index_) Bind(callee);
     }
     // Bind every definition once. Replay only the owning upper, with
     // the same cursor and argument checks as a duplicate definition.
-    if (index_)
-      Bind(func);
-    else if (!source.task || !source.task->body || source.task->tu != &unit)
-      continue;
-    auto& owner = *source.task;
+    if (!index_ && (!owner.body || owner.tu != &unit)) continue;
     auto& edges = owner.invokes;
-    if (!owner.tu) edges.reserve(source.calls.size());
+    if (!owner.tu) edges.reserve(source->calls.size());
     InvokeArguments::Positions positions;
     size_t ordinal = 0;
-    for (const auto& site : source.calls) {
+    for (const auto& site : source->calls) {
       if (!positions.Visit(site)) continue;
       const auto& [invoke, callee, scope] = site;
-      auto* child = Lookup(callee).task;
+      auto* target = Lookup(callee);
+      auto* child = target ? &target->task : nullptr;
       InvokeArguments args(invoke, func, callee, positions,
                            builder_.spellings_);
       if (single && args.step < 0 && args.Count()) detached.insert(child);
@@ -278,13 +277,13 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
       } else if (ordinal >= edges.size() ||
                  (!index_ && edges[ordinal].arity != invoke->getNumArgs()) ||
                  !edges[ordinal].Merge(child, args)) {
-        source.changed_graph = true;
+        source->changed_graph = true;
         break;
       }
       ++ordinal;
     }
-    source.changed_graph |= ordinal != edges.size();
-    if (index_) builder_.IndexDefinition(*this, source);
+    source->changed_graph |= ordinal != edges.size();
+    if (index_) builder_.IndexDefinition(*this, *source);
   }
   file_funcs.resize(written);
 
@@ -293,8 +292,8 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   if (!index_ || (single && detached.empty())) return;
   ReturnCache returns;
   for (const auto& [key, source] : visible) {
-    auto* task = source.task;
-    if (task && task->tu == &unit && task->level == TaskLevel::kLower &&
+    auto* task = &source.task;
+    if (task->tu == &unit && task->level == TaskLevel::kLower &&
         !task->internal && !task->pattern &&
         (!single || detached.contains(task)))
       task->returns = CanReturn(source.decl, returns);
@@ -863,17 +862,17 @@ bool ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
 bool ProgramBuilder::BindTasks(TuIndex& tu) {
   bool compatible = true;
   for (auto& [key, source] : tu.visible) {
-    if (!source.decl || !source.task) continue;
-    auto& task = *source.task;
+    if (!source.decl) continue;
+    auto& task = source.task;
     const auto* def = source.decl;
     if (task.variants && def->getDescribedFunctionTemplate()) {
       // A specialization may be instantiated here without a local invoke.
       if (units_.size() > 1) {
         for (const auto* local :
              def->getDescribedFunctionTemplate()->specializations()) {
-          const auto& sighting = tu.Lookup(local);
-          if (!sighting.decl && sighting.task && sighting.task->selected)
-            compatible &= tu.BindInterface(sighting, local);
+          const auto* sighting = tu.Lookup(local);
+          if (sighting && !sighting->decl && sighting->task.selected)
+            compatible &= tu.BindInterface(*sighting, local);
         }
       }
       const auto& spec = *task.variants->signature;
