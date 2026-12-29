@@ -22,8 +22,8 @@ pub const POLL: Duration = Duration::from_micros(100);
 enum Binding {
     Unbound,
     Pending(String),
-    // The slot starts clear and retains the last pop's end flag until rebind.
-    Open(SharedMemoryQueue, Box<[u8]>),
+    // Retain the last end flag until rebind.
+    Open(SharedMemoryQueue, bool),
 }
 
 /// One stream argument the device moves frames of.
@@ -86,11 +86,11 @@ impl FrameQueue {
         Ok(false)
     }
 
-    /// Keep the binding and its slot together for a transfer.
+    /// Keep each transmission on its own queue.
     /// Release the lock before waiting so the next run can rebind the port.
     fn transfer(
         &self,
-        mut step: impl FnMut(&SharedMemoryQueue, &mut [u8], bool) -> bool,
+        mut step: impl FnMut(&SharedMemoryQueue, &mut bool, bool) -> bool,
     ) -> Result<bool> {
         self.until(|| {
             let mut bound = self.bound.lock().expect("bound queue");
@@ -102,39 +102,36 @@ impl FrameQueue {
                         self.name, queue.width(), self.element_bytes
                     )));
                 }
-                let slot = vec![0; queue.width()].into_boxed_slice();
-                *bound = Binding::Open(queue, slot);
+                *bound = Binding::Open(queue, false);
                 true
             } else {
                 false
             };
-            let Binding::Open(queue, slot) = &mut *bound else {
+            let Binding::Open(queue, closed) = &mut *bound else {
                 return Err(FrtError::Xrt(format!(
                     "the stream argument `{}` was never bound",
                     self.name
                 )));
             };
-            Ok(step(queue, slot, fresh))
+            Ok(step(queue, closed, fresh))
         })
     }
 
     /// Zero-pad the last frame if the host closes the stream part way.
     pub fn fill(&self, frame: &mut [u8]) -> Result<bool> {
         let mut filled = 0;
-        self.transfer(|queue, slot, fresh| {
+        self.transfer(|queue, closed, fresh| {
             // A persistent pump may be waiting partway through a frame.
             // Never complete it with elements from a new transmission.
             if fresh {
                 filled = 0;
             }
-            while filled < frame.len() && slot[self.element_bytes] == 0 {
-                if !queue.pop_into(slot) {
-                    return false;
-                }
-                if slot[self.element_bytes] == 0 {
-                    let end = filled + self.element_bytes;
-                    frame[filled..end].copy_from_slice(&slot[..self.element_bytes]);
-                    filled = end;
+            while filled < frame.len() && !*closed {
+                let next = filled + self.element_bytes;
+                match queue.pop_element(&mut frame[filled..next]) {
+                    None => return false,
+                    Some(true) => filled = next,
+                    Some(false) => *closed = true,
                 }
             }
             if filled == 0 {
@@ -148,11 +145,10 @@ impl FrameQueue {
     /// Output slots have a clear flag and padding.
     pub fn drain(&self, frame: &[u8]) -> Result<bool> {
         let mut left = frame;
-        self.transfer(|queue, slot, _| {
+        self.transfer(|queue, _, _| {
             while !left.is_empty() {
                 let (value, rest) = left.split_at(self.element_bytes);
-                slot[..self.element_bytes].copy_from_slice(value);
-                if queue.try_push(slot).is_err() {
+                if queue.push_prefix(value).is_err() {
                     return false;
                 }
                 left = rest;

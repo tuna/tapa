@@ -103,7 +103,7 @@ fn read(handle: *const c_void, out: *mut u8, len: usize, consume: bool) -> c_int
         // SAFETY: The caller supplies one writable element of the checked
         // width. The C++ stream passes uninitialized storage.
         let buf = unsafe { std::slice::from_raw_parts_mut(out.cast::<MaybeUninit<u8>>(), len) };
-        if queue.read_into_uninit(buf, consume).is_some() {
+        if queue.read_prefix(buf, consume).is_some() {
             Ok(0)
         } else {
             let operation = if consume { "pop" } else { "front" };

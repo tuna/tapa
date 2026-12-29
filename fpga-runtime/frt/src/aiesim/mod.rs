@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
+use std::num::NonZeroU32;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -173,7 +174,8 @@ impl AieSimDevice {
                 StreamDir::Out
             };
             let queue = roles.open(&plio.name, dir, path)?;
-            if queue.width() <= eot_offset(plio) {
+            // A host slot carries the words followed by its end flag and padding.
+            if queue.width() <= plio.element_words.get() as usize * 4 {
                 return Err(FrtError::AieSim(format!(
                     "the host stream `{}` has {}-byte slots, too narrow for {}-word elements",
                     plio.name,
@@ -461,9 +463,9 @@ impl Device for AieSimDevice {
             AieSimulation::Replay => {
                 let mut copies = Workers::default();
                 for ((port, _), queue) in self.streams().zip(queues) {
-                    let end = eot_offset(port);
+                    let words = port.element_words;
                     copies.start(&port.name, move |stop| {
-                        Ok(queue_words(&queue, end, stop).collect())
+                        Ok(queue_words(&queue, words, stop).collect())
                     })?;
                 }
                 State::Recording { dir, copies }
@@ -495,41 +497,27 @@ impl Device for AieSimDevice {
     }
 }
 
-/// A host queue slot holds one `elem_t<T>`: the element's data, then its
-/// end-of-transmission flag byte, then any padding to the slot width. Both
-/// of the host's encodings put the flag right after the data, which for an
-/// AI Engine stream element is a whole number of 32-bit words.
-const fn eot_offset(plio: &Plio) -> usize {
-    plio.element_words.get() as usize * 4
-}
-
 /// The same little-endian word stream feeds the live pipe and replay.
-/// A queue slot belongs to one element, followed by its end-of-transmission flag.
 fn queue_words<'a>(
     queue: &'a SharedMemoryQueue,
-    end: usize,
+    words: NonZeroU32,
     stop: &'a AtomicBool,
 ) -> impl Iterator<Item = u32> + 'a {
-    let mut pos = end;
-    let mut slot = vec![0; queue.width()];
+    let mut slot = vec![[0; 4]; words.get() as usize];
+    let mut pos = slot.len();
     std::iter::from_fn(move || {
-        if pos == end {
-            loop {
-                if stop.load(Ordering::Acquire) {
-                    return None;
-                }
-                if queue.pop_into(&mut slot) {
-                    break;
-                }
-                std::thread::sleep(POLL);
-            }
-            if slot[end] != 0 {
+        while pos == slot.len() {
+            if stop.load(Ordering::Acquire) {
                 return None;
             }
-            pos = 0;
+            match queue.pop_element(slot.as_flattened_mut()) {
+                Some(true) => pos = 0,
+                Some(false) => return None,
+                None => std::thread::sleep(POLL),
+            }
         }
-        let word = slot.as_chunks::<4>().0[pos / 4];
-        pos += 4;
+        let word = slot[pos];
+        pos += 1;
         Some(u32::from_le_bytes(word))
     })
 }
@@ -562,7 +550,7 @@ fn relay_input(
     let flags = fcntl(&pipe, F_GETFL).map_err(std::io::Error::from)?;
     let flags = OFlag::from_bits_retain(flags) - OFlag::O_NONBLOCK;
     fcntl(&pipe, F_SETFL(flags)).map_err(std::io::Error::from)?;
-    match plio::write_beats(pipe, plio, queue_words(queue, eot_offset(plio), exited)) {
+    match plio::write_beats(pipe, plio, queue_words(queue, plio.element_words, exited)) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => Ok(result?),
     }
@@ -579,18 +567,17 @@ fn relay_output(
     exited: &AtomicBool,
     killed: &AtomicBool,
 ) -> Result<()> {
-    let mut element = vec![0; queue.width()];
+    let mut element = vec![[0; 4]; plio.element_words.get() as usize];
     let mut pos = 0;
     plio::read_output(
         file,
         || exited.load(Ordering::Acquire),
         |word| {
-            // The flag byte and padding stay zero for the entire run.
-            element[pos..pos + 4].copy_from_slice(&word.to_le_bytes());
-            pos += 4;
-            if pos == eot_offset(plio) {
+            element[pos] = word.to_le_bytes();
+            pos += 1;
+            if pos == element.len() {
                 pos = 0;
-                while queue.try_push(&element).is_err() {
+                while queue.push_prefix(element.as_flattened()).is_err() {
                     if killed.load(Ordering::Acquire) {
                         return false;
                     }

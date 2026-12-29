@@ -63,15 +63,11 @@ impl DpiStream {
             if !last {
                 return Ok(false);
             }
-            self.bytes[self.queue.width() - 1] = 0; // PLIO TLAST is never EoT.
-        } else if src.len() == self.queue.width() {
-            return self.queue.try_push_check_full(src);
+            // PLIO TLAST is never EoT.
+            self.queue.push_prefix(&self.bytes[..self.bytes.len() - 1])
         } else {
-            self.bytes.resize(self.queue.width(), 0);
-            self.bytes[..src.len()].copy_from_slice(src);
-            self.bytes[src.len()..].fill(0);
+            self.queue.push_prefix(src)
         }
-        self.queue.try_push_check_full(&self.bytes)
     }
 }
 

@@ -6,9 +6,8 @@ use std::sync::Mutex;
 pub struct DpiStream {
     pub dpi_width_bytes: usize,
     pub queue: SharedMemoryQueue,
-    /// Scratch space for one full token during PLIO assembly, splitting
-    /// and padded writes. Direct transfers bypass this buffer.
-    pub bytes: Vec<u8>,
+    /// One host token during PLIO assembly or splitting.
+    pub bytes: Box<[u8]>,
     /// Next payload byte on a PLIO, including one-beat elements.
     pub plio_offset: Option<usize>,
 }
@@ -62,8 +61,7 @@ impl DpiContext {
             let q = roles.open(name, entry.dir, &entry.path)?;
             // Every PLIO maps TLAST to a beat boundary, even when a
             // whole element fits in one beat. Ordinary streams carry EoT.
-            let mut bytes = Vec::new();
-            if entry.plio {
+            let bytes = if entry.plio {
                 let element = q.width() - 1;
                 let beat = entry.dpi_width_bytes.saturating_sub(1);
                 if beat == 0 || element == 0 || !element.is_multiple_of(beat) {
@@ -73,8 +71,10 @@ impl DpiContext {
                         beat,
                     });
                 }
-                bytes.resize(q.width(), 0);
-            }
+                vec![0; q.width()].into_boxed_slice()
+            } else {
+                Box::default()
+            };
             if *crate::stream::DEBUG {
                 eprintln!(
                     "frt-dpi: stream '{name}' path={} depth={} width={} dpi_width={}",

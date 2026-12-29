@@ -1205,9 +1205,9 @@ host and kernel objects linked into the executable and relink it.
   holds a peeked HLS FIFO token until the DUT accepts it. On that edge
   the driver retires the token and peeks the next one in one DPI call.
   AXIS transfers the token into the slot on refill.
-  Ordinary reads copy the visible prefix directly to
-  the simulator. DPI allocates token scratch for each PLIO and on the
-  first padded write to an ordinary stream.
+  Ordinary DPI reads and writes copy the common prefix directly and
+  clear any remaining destination bytes. Only PLIOs need a temporary
+  token to assemble or split beats.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the
   artifact path and tracks buffer transfer, execution, completion, and

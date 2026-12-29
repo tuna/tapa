@@ -152,13 +152,18 @@ impl SharedMemoryQueue {
         tail - head >= self.depth()
     }
 
+    /// Push one exact-width queue slot.
     pub fn try_push(&self, data: &[u8]) -> Result<(), &'static str> {
-        self.try_push_check_full(data).map(|_| ())
+        self.push::<true>(data).map(|_| ())
     }
 
-    /// Push `data` and return whether the queue is full after the push.
-    /// Returns `Err` if the queue was already full or `data` has wrong length.
-    pub fn try_push_check_full(&self, data: &[u8]) -> Result<bool, &'static str> {
+    /// Push a prefix with the remaining bytes (host end flags and padding)
+    /// set to zero. Report whether this push filled the queue.
+    pub fn push_prefix(&self, data: &[u8]) -> Result<bool, &'static str> {
+        self.push::<false>(data)
+    }
+
+    fn push<const EXACT: bool>(&self, data: &[u8]) -> Result<bool, &'static str> {
         let _writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let h = self.hdr();
         let tail = h.tail.load(Ordering::Relaxed);
@@ -166,15 +171,34 @@ impl SharedMemoryQueue {
         if tail - head >= self.depth() {
             return Err("the queue is full");
         }
-        if data.len() != self.width() {
+        if data.len() > self.width() || (EXACT && data.len() < self.width()) {
             return Err("the input size does not match the queue width");
         }
         // SAFETY: The validated layout holds a complete slot. The acquired
         // head gives the sole producer this slot until it publishes tail.
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.slot(tail), data.len()) };
+        let slot = unsafe { std::slice::from_raw_parts_mut(self.slot(tail), self.width()) };
+        let (prefix, padding) = slot.split_at_mut(data.len());
+        prefix.copy_from_slice(data);
+        padding.fill(0);
         let new_tail = tail + 1;
         h.tail.store(new_tail, Ordering::Release);
         Ok(new_tail - head >= self.depth())
+    }
+
+    /// Return true for data or false for the end marker immediately after
+    /// it. An empty queue or a slot too narrow for the marker returns
+    /// None without consuming. Only data changes the destination.
+    pub fn pop_element(&self, data: &mut [u8]) -> Option<bool> {
+        if data.len() >= self.width() {
+            return None;
+        }
+        self.with_front(true, |slot| {
+            if slot[data.len()] != 0 {
+                return false;
+            }
+            data.copy_from_slice(&slot[..data.len()]);
+            true
+        })
     }
 
     /// Pop the front element directly into `buf`, returning `true` on success.
@@ -196,17 +220,6 @@ impl SharedMemoryQueue {
             self.with_front(consume, |slot| dst.copy_from_slice(slot))
                 .is_some()
         })
-    }
-
-    /// Copy the front slot into `buf` and return the initialized prefix.
-    /// Advance the head only on a successful read with `consume` set.
-    /// An empty queue or a short buffer leaves the output untouched.
-    pub fn read_into_uninit<'a>(
-        &self,
-        buf: &'a mut [MaybeUninit<u8>],
-        consume: bool,
-    ) -> Option<&'a mut [u8]> {
-        self.read_prefix(buf.get_mut(..self.width())?, consume)
     }
 
     /// Copy as much of the front slot as fits, returning the initialized
@@ -321,7 +334,7 @@ mod tests {
         assert!(!q.is_empty());
 
         let mut uninit = [MaybeUninit::uninit(); 6];
-        let front = q.read_into_uninit(&mut uninit, false).expect("peek");
+        let front = q.read_prefix(&mut uninit, false).expect("peek");
         assert_eq!(front, b"abcd");
 
         let mut long = [0xee; 6];
