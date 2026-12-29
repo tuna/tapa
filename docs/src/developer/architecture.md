@@ -607,8 +607,11 @@ A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
 the flattened top's FIFO declarations and bound frame views to
 constrain `q_0_Top` and `q_0_Top_fifo` separately. This includes frame
-banks for external lanes without a FIFO entry. A saved floorplan alone
-identifies routed streams but lacks that distinction for co-located storage.
+banks for external lanes without a FIFO entry. When a sparse plan places
+only one of those cells, the other keeps its placement freedom. A route
+identifies a split FIFO even without a separate placement key. Standalone
+XDC rendering rejects a shared stem when the saved plan cannot distinguish
+the owners. Pass the flattened top to identify local storage.
 
 ### Route shared memory through a crossbar
 

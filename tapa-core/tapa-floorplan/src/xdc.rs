@@ -65,13 +65,13 @@ pub enum XdcError {
     /// A persisted route conflicts with the physical plan.
     #[error("invalid pipeline route: {0}")]
     InvalidRoute(String),
-    /// One region key is another key plus the `_fifo` suffix, so the first
-    /// key's cell pattern would also claim the second key's hierarchy.
+    /// Two names claim the same RTL hierarchy, including the optional
+    /// `_fifo` suffix used when the storage role is unknown.
     #[error("region keys `{first}` and `{second}` collide under the optional `_fifo` cell-pattern suffix")]
     AmbiguousFifoSuffix {
         /// The base key.
         first: String,
-        /// The key equal to `{first}_fifo` after sanitization.
+        /// The conflicting placement or routed stream key.
         second: String,
     },
 }
@@ -124,15 +124,13 @@ impl CellMatch<'_> {
     }
 }
 
-fn region_matches<'a>(
+fn placement_cells<'a>(
     result: &'a FloorplanResult,
-    device: &Device,
     flat_top: Option<&tapa_ir::Task>,
+    routed_streams: &BTreeMap<&str, &PipelineRoute>,
 ) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
-    let routed_streams = validate_result(result, device, flat_top)?;
-    // A task and a FIFO can share a sanitized stem, e.g. q_0_Top and
-    // q[0]_Top. Only the FIFO owns the suffixed hierarchy. Routes identify
-    // split FIFOs even when rendering a persisted result without the graph.
+    // Only a task and a FIFO can share a stem. Split FIFOs are known
+    // even when the flattened top is unavailable.
     let streams = std::cell::LazyCell::new(|| {
         flat_top
             .into_iter()
@@ -140,50 +138,94 @@ fn region_matches<'a>(
             .collect::<HashSet<_>>()
     });
     let is_fifo = |key: &str| routed_streams.contains_key(key) || streams.contains(key);
-    // Keep stems in placement order. The collision index borrows those same names.
-    let names = result.regions.keys().map(String::as_str);
-    let stems: Vec<_> = names.map(rtl_identifier).collect();
+    // Routes can own a FIFO even without a separate placement key.
+    let absent = result.routes.iter().filter_map(|route| {
+        let RoutedChannel::Stream { fifo } = &route.channel else {
+            return None;
+        };
+        (!result.regions.contains_key(fifo)).then(|| (fifo, rtl_array_name(fifo)))
+    });
+    let placed = result.regions.keys().map(|key| (key, rtl_identifier(key)));
+    let stems: Vec<_> = absent.chain(placed).collect();
+    let placed_start = stems.len() - result.regions.len();
+    let collision = |first: usize, second: usize| XdcError::AmbiguousFifoSuffix {
+        first: stems[first].0.clone(),
+        second: stems[second].0.clone(),
+    };
     let mut owners = HashMap::with_capacity(stems.len());
-    let mut exact_fifo = HashMap::new();
-    for (key, stem) in result.regions.keys().zip(&stems) {
-        if let Some(previous) = owners.insert(stem.as_ref(), key) {
-            let (prior, current) = (is_fifo(previous), is_fifo(key));
-            if prior != current {
-                exact_fifo.extend([(previous, prior), (key, current)]);
+    let mut exact = vec![None; stems.len()];
+    for (i, (key, stem)) in stems.iter().enumerate() {
+        if let Some(j) = owners.insert(stem.as_ref(), i) {
+            let (prior, current) = (is_fifo(stems[j].0), is_fifo(key));
+            if prior == current || exact[j].is_some() {
+                return Err(collision(j, i));
             }
+            exact[j] = Some(prior);
+            exact[i] = Some(current);
         }
     }
-    // Conflicts are ordered by stem. The suffixed names can sort differently.
+    // A route for q reserves q_fifo. A placed stream named q_fifo can
+    // coexist by selecting its exact q_fifo_fifo storage.
     let conflicts = owners.iter().filter_map(|(&name, &second)| {
         let stem = name.strip_suffix("_fifo")?;
-        Some((stem, *owners.get(stem)?, second))
+        let first = *owners.get(stem)?;
+        if first < placed_start && exact[second].is_none() && is_fifo(stems[second].0) {
+            exact[second] = Some(true);
+            return None;
+        }
+        (second >= placed_start).then_some((stem, first, second))
     });
     if let Some((_, first, second)) = conflicts.min() {
-        return Err(XdcError::AmbiguousFifoSuffix {
-            first: first.clone(),
-            second: second.clone(),
-        });
+        return Err(collision(first, second));
+    }
+    // A sparse plan can omit the task or the FIFO. An omitted sibling
+    // must not be pulled into the placed cell's region.
+    if let Some(top) = flat_top {
+        let mut sibling = |name: &str, fifo: bool| {
+            let index = owners.get(name).or_else(|| {
+                if result.regions.contains_key(name) {
+                    None
+                } else {
+                    owners.get(rtl_identifier(name).as_ref())
+                }
+            });
+            if let Some(&i) = index {
+                if stems[i].0 != name && fifo != is_fifo(stems[i].0) {
+                    exact[i] = Some(!fifo);
+                }
+            }
+        };
+        for key in crate::graph::stream_keys(top) {
+            sibling(key, true);
+        }
+        for (def, index, call) in top.invocations() {
+            sibling(&call.canonical_name(def, index), false);
+        }
     }
     drop(owners);
-
-    // Group cell matches by physical region so each placement constraint is emitted once.
-    let mut by_region: BTreeMap<Coor, Vec<_>> = BTreeMap::new();
-    let mut add = |region, cell| by_region.entry(region).or_default().push(cell);
-    for ((instance, region), stem) in result.regions.iter().zip(stems) {
-        if routed_streams.contains_key(instance.as_str()) {
-            continue;
+    let mut groups = BTreeMap::<Coor, Vec<_>>::new();
+    let names = stems.into_iter().zip(exact).skip(placed_start);
+    for (((key, stem), fifo), &region) in names.zip(result.regions.values()) {
+        if !routed_streams.contains_key(key.as_str()) {
+            let cell = CellMatch::Instance(key, stem, fifo);
+            groups.entry(region).or_default().push(cell);
         }
-        add(
-            *region,
-            CellMatch::Instance(instance, stem, exact_fifo.remove(instance)),
-        );
     }
+    Ok(groups)
+}
 
+fn region_matches<'a>(
+    result: &'a FloorplanResult,
+    device: &Device,
+    flat_top: Option<&tapa_ir::Task>,
+) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
+    let routed_streams = validate_result(result, device, flat_top)?;
+    let mut by_region = placement_cells(result, flat_top, &routed_streams)?;
     // Pipeline instances use memory bases only, before any AXIS expansion.
     let controls = flat_top
-        .map(|task| task.control_names(tapa_ir::Target::XilinxHls))
+        .map(|t| t.control_names(tapa_ir::Target::XilinxHls))
         .unwrap_or_default();
-    let mut stage = |&(x, y), cell| add(Coor::slot(x, y), cell);
+    let mut stage = |&(x, y), cell| by_region.entry(Coor::slot(x, y)).or_default().push(cell);
     let mut escaped = String::new();
     let mut pipeline_path = |stem: &str, fifo| {
         escaped.clear();
@@ -981,7 +1023,8 @@ if {[llength $tapa_reset_nets]} {
                 ..PlanInputs::default()
             };
             let mut result = plan_with_inputs(&state, &PlanOptions::default(), &inputs).unwrap();
-            let xdc = render_xdc(&result, Some(&flat.flat.tasks["Top"])).unwrap();
+            let top = &flat.flat.tasks["Top"];
+            let xdc = render_xdc(&result, Some(top)).unwrap();
             let cells = |key: &str| pblock_section(&xdc, &result.regions[key].to_string());
             assert_ne!(result.regions[task], result.regions["B_0"]);
             assert!(!xdc.contains("q_0_1_Top(_fifo)?"));
@@ -993,6 +1036,9 @@ if {[llength $tapa_reset_nets]} {
                     render_xdc(&result, None).unwrap(),
                     "the route identifies the FIFO"
                 );
+                let mut sparse = result.clone();
+                sparse.regions.remove(&format!("{fifo}_Top")).unwrap();
+                assert_eq!(xdc, render_xdc(&sparse, None).unwrap());
                 // A later valid occurrence must not mask a reversed route
                 // for the named producer, even with the same RTL stem.
                 let mut reversed = result
@@ -1009,6 +1055,19 @@ if {[llength $tapa_reset_nets]} {
                     .contains("conflicts with producer placement"));
             } else {
                 assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo(/.*)?$"));
+                let error = render_xdc(&result, None).unwrap_err().to_string();
+                assert!(error.contains(task) && error.contains(fifo), "{error}");
+                for name in [task, &format!("{fifo}_Top")] {
+                    let mut sparse = result.clone();
+                    sparse.regions.remove(name).unwrap();
+                    let output = render_xdc(&sparse, Some(top)).unwrap();
+                    assert!(!output.contains("q_0_1_Top(_fifo)?"));
+                    assert!(output.contains(if name == task {
+                        "q_0_1_Top_fifo(/.*)?$"
+                    } else {
+                        "q_0_1_Top(/.*)?$"
+                    }));
+                }
             }
         }
     }
