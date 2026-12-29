@@ -9,8 +9,8 @@ use tapa_ir::port::{rtl_array_name, rtl_identifier, ControlNames};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
-    global_controller_instance_name, local_controller_instance_name,
-    scope_controller_instance_name, AxiChannel, AxiEndpoint, ControlChannel, PortBinding,
+    global_controller_instance_name, local_controller_instance_name, AxiChannel, AxiEndpoint,
+    ControlChannel, PortBinding,
 };
 
 use crate::graph::floor_graph::{
@@ -85,14 +85,11 @@ pub(super) fn generated_aliases(
             )?;
         }
     }
-    for scope in occurrences
-        .iter()
-        .filter(|o| o.source.is_some() && o.flat_index.is_none())
-    {
-        for name in [
-            scope_controller_instance_name(&scope.global_name),
-            local_controller_instance_name(&scope.global_name),
-        ] {
+    for scope in occurrences {
+        let Some(controllers) = scope.scope_controllers() else {
+            continue;
+        };
+        for name in controllers {
             occupied.claim(name.clone(), NameOwner::Upper(&scope.global_name))?;
             alias(name, global);
         }

@@ -1829,6 +1829,7 @@ pub tapa_ir::floorplan::Coor::ur_x: u32
 pub tapa_ir::floorplan::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
+pub fn tapa_ir::floorplan::Coor::disjoint(self, Self) -> bool
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>
@@ -3418,6 +3419,7 @@ pub tapa_ir::transforms::TaskOccurrence::global_name: alloc::string::String
 pub tapa_ir::transforms::TaskOccurrence::source: core::option::Option<(tapa_ir::transforms::OccurrenceId, tapa_ir::interconnect::EndpointRef)>
 impl tapa_ir::transforms::TaskOccurrence
 pub fn tapa_ir::transforms::TaskOccurrence::definition(&self) -> &str
+pub fn tapa_ir::transforms::TaskOccurrence::scope_controllers(&self) -> core::option::Option<[alloc::string::String; 2]>
 impl core::clone::Clone for tapa_ir::transforms::TaskOccurrence
 pub fn tapa_ir::transforms::TaskOccurrence::clone(&self) -> tapa_ir::transforms::TaskOccurrence
 impl core::cmp::Eq for tapa_ir::transforms::TaskOccurrence
@@ -5196,6 +5198,7 @@ pub tapa_ir::Coor::ur_x: u32
 pub tapa_ir::Coor::ur_y: u32
 impl tapa_ir::floorplan::Coor
 pub fn tapa_ir::floorplan::Coor::atomic_slot(self) -> core::option::Option<tapa_ir::floorplan::Slot>
+pub fn tapa_ir::floorplan::Coor::disjoint(self, Self) -> bool
 pub fn tapa_ir::floorplan::Coor::from_region_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_region_or_slot_name(&str) -> core::option::Option<Self>
 pub fn tapa_ir::floorplan::Coor::from_slot_name(&str) -> core::option::Option<Self>

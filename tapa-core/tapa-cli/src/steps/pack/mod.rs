@@ -244,23 +244,30 @@ fn check_routes(design: &tapa_ir::Graph, plan: Option<&tapa_ir::FloorplanResult>
     };
     // A published RTL package need not have a flattenable source graph.
     // Check all path shapes even when task endpoints cannot be inferred.
-    let known = !plan.regions.is_empty()
-        && design.tasks[&design.top].level != tapa_ir::TaskLevel::Lower
-        && (plan
-            .regions
-            .contains_key(tapa_ir::global_controller_instance_name())
-            || design
-                .tasks
-                .values()
-                .any(|t| t.fifos.values().any(|f| f.depth.is_some())));
-    let flat = if known {
-        tapa_ir::transforms::flatten(design)
+    let known = design.tasks[&design.top].level != tapa_ir::TaskLevel::Lower
+        && (!plan.regions.is_empty() || !plan.routes.is_empty());
+    let projection = if known {
+        tapa_ir::transforms::flatten_with_origins(design)
             .inspect_err(|error| log::debug!("cannot check saved placements: {error}"))
             .ok()
     } else {
         None
     };
-    plan.routed(flat.as_ref().map(|g| &g.tasks[&g.top]))
+    let global = plan.regions.get(tapa_ir::global_controller_instance_name());
+    if let Some((flat, root)) = projection.as_ref().zip(global) {
+        let pairs = flat
+            .occurrences
+            .iter()
+            .filter_map(tapa_ir::transforms::TaskOccurrence::scope_controllers);
+        for name in pairs.flatten() {
+            if plan.regions.get(&name).is_some_and(|r| r.disjoint(*root)) {
+                return Err(CliError::Floorplan(format!(
+                    "upper scope controller `{name}` must be placed with the global controller"
+                )));
+            }
+        }
+    }
+    plan.routed(projection.as_ref().map(|p| &p.flat.tasks[&p.flat.top]))
         .map_err(CliError::Floorplan)?;
     Ok(())
 }
@@ -513,13 +520,35 @@ mod tests {
         check(0, &plan).unwrap();
         assert!(matches!(check(-1, &plan), Err(CliError::Floorplan(message))
             if message.contains("Leaf_0") && message.contains("must not have a Completion")));
-        plan.routes.pop();
+        for name in [
+            tapa_ir::scope_controller_instance_name("Scope_0_Top"),
+            tapa_ir::local_controller_instance_name("Scope_0_Top"),
+        ] {
+            plan.regions.insert(name.clone(), tapa_ir::Coor::slot(1, 0));
+            assert!(matches!(check(0, &plan), Err(CliError::Floorplan(message))
+                if message.contains(&name) && message.contains("global controller")));
+            plan.regions.insert(name, tapa_ir::Coor::slot(0, 0));
+            check(0, &plan).unwrap();
+        }
+        let completion = plan.routes.pop().unwrap();
         plan.routes.reverse();
         check(-1, &plan).unwrap();
         assert!(matches!(check(0, &plan), Err(CliError::Floorplan(message))
             if message.contains("Leaf_0") && message.contains("missing its Completion")));
         plan.regions.remove("Leaf_0");
         check(0, &plan).unwrap();
+
+        // Removing placements cannot change who sends completion or
+        // allow a reply to originate from a different physical child.
+        plan.regions.clear();
+        plan.routes.push(completion);
+        check(0, &plan).unwrap();
+        assert!(matches!(check(-1, &plan), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_0") && message.contains("must not have a Completion")));
+        plan.grid = (2, 2);
+        plan.routes.last_mut().unwrap().route[0] = (1, 1);
+        assert!(matches!(check(0, &plan), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_0") && message.contains("conflicts with child placement")));
     }
 
     #[test]

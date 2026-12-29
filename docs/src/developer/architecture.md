@@ -808,10 +808,12 @@ index. Placements, slot usage and every pipeline stage must fit the grid
 stored in the plan. `FloorplanResult::referenced_regions` lists these
 regions for device checks. Each channel has at most one path. A crossing
 has distinct endpoint slots and each Body register sits on its path.
-Saved plans can repeat
-slots and list registers in any order. Control paths follow their known
-controller and child placements. When both Launch and Reset are present,
-their paths, schemes and register placements must agree. The reset guard
+Saved plans can repeat slots and list registers in any order. Control
+paths share the global controller slot and agree on each child's slot
+even when placements are missing. A local controller shares its child's
+slot. Both controllers for a nested upper task share the global slot.
+When both Launch and Reset are present, their paths, schemes and
+register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion
 latency and the longest stream or AXI latency.
 

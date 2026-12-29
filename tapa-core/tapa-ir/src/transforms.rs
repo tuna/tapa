@@ -38,6 +38,17 @@ pub struct TaskOccurrence {
 }
 
 impl TaskOccurrence {
+    /// The two controllers placed at the root for a nested upper task.
+    #[must_use]
+    pub fn scope_controllers(&self) -> Option<[String; 2]> {
+        (self.source.is_some() && self.flat_index.is_none()).then(|| {
+            [
+                crate::scope_controller_instance_name(&self.global_name),
+                crate::local_controller_instance_name(&self.global_name),
+            ]
+        })
+    }
+
     /// Definition shared by the original invocation and its flat endpoint.
     #[must_use]
     pub fn definition(&self) -> &str {

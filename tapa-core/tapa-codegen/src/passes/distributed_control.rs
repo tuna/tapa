@@ -7,8 +7,7 @@ use tapa_ir::port::sanitize_identifier_name;
 use tapa_ir::transforms::{FlatProjection, OccurrenceId};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
-    local_controller_instance_name, scope_controller_instance_name, ControlChannel, PipelineRoute,
-    TaskInstance,
+    local_controller_instance_name, ControlChannel, PipelineRoute, TaskInstance,
 };
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
@@ -418,15 +417,16 @@ fn validate_scope_inventory(
     let global = floorplan.and_then(|plan| plan.regions.get(global_controller_instance_name()));
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
     for occurrence in projection.occurrences.iter().skip(1) {
-        let scope = occurrence.flat_index.is_none();
-        let controller = local_controller_instance_name(&occurrence.global_name);
-        let instance = if scope {
-            scope_controller_instance_name(&occurrence.global_name)
-        } else {
-            sanitize_identifier_name(&occurrence.global_name)
-        };
-        for name in [controller, instance] {
-            if scope && floorplan.is_some_and(|plan| plan.regions.get(&name) != global) {
+        let pair = occurrence.scope_controllers().unwrap_or_else(|| {
+            [
+                sanitize_identifier_name(&occurrence.global_name),
+                local_controller_instance_name(&occurrence.global_name),
+            ]
+        });
+        for name in pair {
+            if occurrence.flat_index.is_none()
+                && floorplan.is_some_and(|plan| plan.regions.get(&name) != global)
+            {
                 return Err(invalid_floorplan(format!(
                     "upper scope controller `{name}` must be placed with the global controller"
                 )));
