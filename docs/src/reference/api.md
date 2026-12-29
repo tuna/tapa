@@ -345,6 +345,8 @@ successful operation adds data or a marker.
 `read(dst, n)` and `write(src, n)` count **buffer values of type `U`**.
 Their byte layout must line up with whole stream elements of type `T`.
 One of `sizeof(T)` and `sizeof(U)` must divide the other.
+The stream element and the source buffer of a write can contain vectors
+with `const` lanes or rows. A read needs a writable buffer.
 
 - A wider `U` spans `sizeof(U) / sizeof(T)` stream elements per value.
 - A narrower `U` uses `sizeof(T) / sizeof(U)` values per element. Make

@@ -374,9 +374,20 @@ TEST(StringifyTest, ConstRowsKeepTheirMemoryStrideAndPackOnTheStream) {
   EXPECT_TRUE(ready && eot);
   data.open();
 
+  // Either the stream or the source buffer can hold immutable rows.
+  const Bytes lanes{1, 2, 3, 4, 5, 6, 7, 8};
+  Bytes unpacked{};
+  data.write(lanes.data(), lanes.size());
+  data.read(unpacked.data(), unpacked.size());
+  EXPECT_EQ(unpacked, lanes);
+
+  const Matrix rows[1][1] = {{decoded.val}};
+  stream<Bytes> chunks;
+  chunks.write(rows, 1);
+  EXPECT_EQ(chunks.read(), lanes);
+
   // Replay zeroes padding at the original offsets. Raw copies retain it.
-  EXPECT_EQ(internal::StreamLayout<Matrix>::storage<Bytes>(value),
-            (Bytes{1, 2, 3, 4, 5, 6, 7, 8}));
+  EXPECT_EQ(internal::StreamLayout<Matrix>::storage<Bytes>(value), lanes);
   EXPECT_EQ(internal::frt::ToBinaryString(value),
             "\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8"sv);
 }

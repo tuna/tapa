@@ -127,7 +127,18 @@ struct LanePayload {
 };
 
 template <typename T>
-using stream_slot = std::conditional_t<immutable_vector<T>, LanePayload<T>, T>;
+struct StreamStorage
+    : std::conditional<immutable_vector<T>, LanePayload<T>, T> {};
+
+// A bulk buffer can be an array of immutable vectors. Keep its shape
+// so HLS can still address every bank through the original indices.
+template <typename T, size_t N>
+struct StreamStorage<T[N]> {
+  using type = typename StreamStorage<T>::type[N];
+};
+
+template <typename T>
+using stream_slot = typename StreamStorage<T>::type;
 
 // Only the host and AI Engine codecs need this C++17 matcher. This
 // header is also used by the C++14 HLS compiler.
@@ -272,7 +283,7 @@ struct bulk_layout {
 
 // Copy through array indices so HLS preserves the banks of every dimension.
 template <typename U>
-void bulk_copy(U& dst, const U& src) {
+void bulk_copy(stream_slot<U>& dst, const U& src) {
   TAPA_PRAGMA(HLS inline)
   if constexpr (std::is_array<U>::value) {
     for (size_t i = 0; i < std::extent<U>::value; ++i) {
@@ -291,7 +302,8 @@ template <bool Write, typename T, typename U, typename Stream>
 void bulk_transfer(Stream& s, std::conditional_t<Write, const U, U>* data,
                    int n) {
   TAPA_PRAGMA(HLS inline)
-  using layout = bulk_layout<T, U>;
+  using Slot = stream_slot<T>;
+  using layout = bulk_layout<Slot, U>;
   for (int i = 0; i < n; i += layout::kValues) {
     TAPA_PRAGMA(HLS pipeline II = 1)
     if constexpr (std::is_same<T, U>::value) {
@@ -301,7 +313,8 @@ void bulk_transfer(Stream& s, std::conditional_t<Write, const U, U>* data,
         data[i] = s.read();
     } else {
       // Read T into U. Reverse the grouping to write U into T.
-      using order = std::conditional_t<Write, bulk_layout<U, T>, layout>;
+      using order =
+          std::conditional_t<Write, bulk_layout<stream_slot<U>, Slot>, layout>;
       typename order::elements source;
       for (int k = 0; k < order::kElements; ++k) {
         TAPA_PRAGMA(HLS unroll)
