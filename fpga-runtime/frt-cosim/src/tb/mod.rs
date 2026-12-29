@@ -525,18 +525,6 @@ fn classify_args<'a>(
         }
         Ok(span)
     };
-    // Distinct host names can escape to the same local variable. State
-    // always has a fixed prefix. A numeric suffix cannot be a bare name.
-    let mut used = HashSet::new();
-    let mut ident = |arg: &'a ArgSpec| {
-        let name = backend.ident(&arg.name);
-        if used.insert(name.clone()) {
-            name
-        } else {
-            Cow::Owned(arg.id.to_string())
-        }
-    };
-
     for (i, arg) in spec.args.iter().enumerate() {
         match &arg.kind {
             ArgKind::Mmap {
@@ -575,8 +563,7 @@ fn classify_args<'a>(
                     String::new()
                 };
                 args.mmaps.push(MmapArg {
-                    name: &arg.name,
-                    ident: ident(arg),
+                    host: arg,
                     offset_port,
                     axi,
                     data_width: *data_width,
@@ -626,8 +613,7 @@ fn classify_args<'a>(
                     axis_ports(writes).map(|pin| backend.signal(base, pin.suffix))
                 };
                 let s = StreamArg {
-                    name: &arg.name,
-                    ident: ident(arg),
+                    host: arg,
                     data,
                     valid,
                     ready,
@@ -713,6 +699,7 @@ impl Backend<'_> {
     }
 
     fn render(self, spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
+        crate::metadata::check_arg_ids(&spec.args)?;
         // Keep only resolved pin widths while rendering the testbench.
         let args;
         let testbench = {
@@ -753,10 +740,8 @@ impl Backend<'_> {
 
 /// One mmap argument as both testbench templates see it.
 struct MmapArg<'a> {
-    /// Raw argument name, as the host runtime knows it.
-    name: &'a str,
-    /// Backend identifier used to name this argument's generated state.
-    ident: Cow<'a, str>,
+    /// DPI uses the host name. Testbench state uses the argument ID.
+    host: &'a ArgSpec,
     /// Backend spelling of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
     offset_port: String,
@@ -849,7 +834,7 @@ fn mmap_buses<'a>(
             }
         }
         let width = widths.data_width().map_err(CosimError::Metadata)?;
-        let bytes = data_bytes(port.name, width.unwrap_or(port.data_width))?;
+        let bytes = data_bytes(&port.host.name, width.unwrap_or(port.data_width))?;
         regions.sort_unstable_by_key(|arg| arg.base_addr);
         for [a, b] in regions.array_windows() {
             if (width.is_none() && a.data_width != b.data_width)
@@ -858,7 +843,7 @@ fn mmap_buses<'a>(
             {
                 return Err(CosimError::Metadata(format!(
                     "arguments {:?} and {:?} on {:?} need the same bus widths and distinct base addresses",
-                    a.name, b.name, port.axi
+                    a.host.name, b.host.name, port.axi
                 )));
             }
         }
@@ -888,10 +873,8 @@ struct ScalarArg {
 
 /// One stream argument as both testbench templates see it.
 struct StreamArg<'a> {
-    /// Raw argument name, as the host runtime knows it.
-    name: &'a str,
-    /// Backend identifier used to name this argument's generated state.
-    ident: Cow<'a, str>,
+    /// DPI uses the host name. Testbench state uses the argument ID.
+    host: &'a ArgSpec,
     data: String,
     valid: String,
     ready: String,
@@ -996,14 +979,20 @@ mod tests {
         for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins)] {
             let args = classify_args(&spec, &CosimContext::default(), &Dut::default(), backend)
                 .expect("arguments");
-            assert_eq!(args.mmaps[0].name, "data");
+            assert_eq!(args.mmaps[0].host.name, "data");
             assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
-            assert_eq!(args.inputs[0].name, "a.b");
+            assert_eq!(args.inputs[0].host.name, "a.b");
             assert_eq!(args.inputs[0].data, "rx_TDATA");
             assert_eq!(args.outputs[0].data, "sink_TDATA");
             // Both conventional escapes of a.b are themselves queue names.
-            assert_ne!(args.inputs[0].ident, args.inputs[1].ident);
-            assert_ne!(args.inputs[0].ident, args.inputs[2].ident);
+            let tb = backend.render(&spec, &CosimContext::default()).unwrap();
+            for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
+                let binding = match backend {
+                    super::Backend::Xsim => format!(r#"TAPA_COSIM_PULL({id}, 4, "{name}")"#),
+                    super::Backend::Verilator(..) => format!(r#"stream_in_{id}.drive("{name}","#),
+                };
+                assert!(tb.contains(&binding), "{binding}");
+            }
         }
         for (name, port, duplicate) in [
             ("a_b", "right", "host stream 'a_b'"),
@@ -1063,7 +1052,7 @@ mod tests {
         let args = classify(&spec, &Dut::parse(ports)).unwrap();
         assert_eq!(args.scalars[0].port, "din_s_r");
         assert_eq!(args.scalars[1].port, "din_peek_dout_r");
-        assert_eq!(args.inputs[0].name, "din_s");
+        assert_eq!(args.inputs[0].host.name, "din_s");
         assert_eq!(args.inputs[0].data, "din_s7_dout");
         assert_eq!(args.inputs[0].payload_width_bits, 32);
         assert_eq!(

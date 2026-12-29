@@ -399,22 +399,22 @@ initial begin : stall_write_response
   wait (ap_rst_n);
   @(negedge ap_clk);
   force dut.m_axi_a_BREADY = 1'b1;
-  do @(negedge ap_clk); while (!(m_axi_a_AWVALID && m_axi_a_AWREADY));
-  accepted_id = m_axi_a_AWID;
-  do @(negedge ap_clk); while (!(m_axi_a_WVALID && m_axi_a_WREADY && m_axi_a_WLAST));
-  if (m_axi_a_BVALID) $fatal(1, "write response arrived before WLAST");
+  do @(negedge ap_clk); while (!(dut.m_axi_a_AWVALID && dut.m_axi_a_AWREADY));
+  accepted_id = dut.m_axi_a_AWID;
+  do @(negedge ap_clk); while (!(dut.m_axi_a_WVALID && dut.m_axi_a_WREADY && dut.m_axi_a_WLAST));
+  if (dut.m_axi_a_BVALID) $fatal(1, "write response arrived before WLAST");
   @(negedge ap_clk);
   force dut.m_axi_a_BREADY = 1'b0;
-  if (!m_axi_a_BVALID || m_axi_a_BID != accepted_id)
+  if (!dut.m_axi_a_BVALID || dut.m_axi_a_BID != accepted_id)
     $fatal(1, "write response missing after WLAST");
   repeat (2) begin
     @(negedge ap_clk);
-    if (!m_axi_a_BVALID || m_axi_a_BID != accepted_id)
+    if (!dut.m_axi_a_BVALID || dut.m_axi_a_BID != accepted_id)
       $fatal(1, "write response withdrawn before BVALID/BREADY handshake");
   end
   force dut.m_axi_a_BREADY = 1'b1;
   @(negedge ap_clk);
-  if (m_axi_a_BVALID)
+  if (dut.m_axi_a_BVALID)
     $fatal(1, "write response duplicated after BVALID/BREADY handshake");
   // Releasing a forced register retains its last value until its next write.
   // Restore inactive readiness before the DUT starts its second transaction.

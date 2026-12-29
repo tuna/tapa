@@ -161,13 +161,13 @@ static AxiBus<T...> bind_axi(const char* port, MemRegion* const (&regions)[N], T
 {% for pin in self::axi_signals() %}  dut->BUS##{{ pin.suffix }}{% if !loop.last %}, \{% endif %}
 {% endfor %}
 {% for bus in buses %}{% let arg = bus.port %}
-{% for region in bus.regions %}static MemRegion mem_{{ region.ident }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
+{% for region in bus.regions %}static MemRegion mem_{{ region.host.id }}(0x{{ "{:016x}"|format(region.base_addr) }}ULL);
 {% endfor %}
-static auto& axi_bus_{{ arg.ident }}() {
+static auto& axi_bus_{{ arg.host.id }}() {
   static MemRegion* const regions[] = { {% for region in bus.regions -%}
-      &mem_{{ region.ident }}{% if !loop.last %}, {% endif %}
+      &mem_{{ region.host.id }}{% if !loop.last %}, {% endif %}
   {%- endfor %} };
-  static auto bus = bind_axi<{{ bus.bytes }}>({{ backend.dpi_port(arg.name) }}, regions,
+  static auto bus = bind_axi<{{ bus.bytes }}>({{ backend.dpi_port(arg.host) }}, regions,
 {% if let Some(base) = backend.axi_prefix(arg.axi) %}      TAPA_COSIM_PINS({{ base }}));
 {% else %}{% for pin in self::axi_signals() %}      dut->{{ backend.signal(arg.axi, pin.suffix) }}{% if loop.last %});{% else %},{% endif %}
 {% endfor %}{% endif %}  return bus;
@@ -178,7 +178,7 @@ static auto& axi_bus_{{ arg.ident }}() {
 
 template <typename Service>
 static void service_all_axi(Service{% if !buses.is_empty() %} service{% endif %}) {
-{% for bus in buses %}  service(axi_bus_{{ bus.port.ident }}());
+{% for bus in buses %}  service(axi_bus_{{ bus.port.host.id }}());
 {% endfor %}}
 
 static bool kernel_done = false;
@@ -221,7 +221,7 @@ struct StreamInput {
     if (have) std::memcpy(&pin, frame.data(), Bytes);
   }
 {% endif %}};
-{% for arg in args.inputs %}static StreamInput<{{ arg.width_bytes }}> stream_in_{{ arg.ident }};
+{% for arg in args.inputs %}static StreamInput<{{ arg.width_bytes }}> stream_in_{{ arg.host.id }};
 {% endfor %}
 {% endif -%}
 {% if !args.outputs.is_empty() -%}
@@ -261,11 +261,11 @@ static void tick() {
   if (dut->ap_rst_n) {
     service_all_axi([](auto& bus) { bus.capture(); });
 {% for arg in args.inputs %}
-    stream_in_{{ arg.ident }}.capture({% if !hls %}dut->{{ arg.valid }} && {% endif %}dut->{{ arg.ready }});
+    stream_in_{{ arg.host.id }}.capture({% if !hls %}dut->{{ arg.valid }} && {% endif %}dut->{{ arg.ready }});
 {% endfor %}
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
-      write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
+      write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.host) }}, dut->{{ arg.data }},
           {%- if hls %} {{ arg.payload_width_bits }}{% else %} dut->{{ arg.last }}{% endif %});
     }
 {% endfor %}
@@ -358,17 +358,17 @@ static bool serve_control() {
 
 static void service_streams() {
 {% for arg in args.inputs -%}
-{% if hls %}  stream_in_{{ arg.ident }}.refill({{ backend.dpi_port(arg.name) }});
-  stream_in_{{ arg.ident }}.drive<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, dut->{{ arg.valid }});
-{% if let Some((data, valid)) = arg.peek %}  stream_in_{{ arg.ident }}.drive<{{ arg.payload_width_bits }}>(dut->{{ data }}, dut->{{ valid }});
+{% if hls %}  stream_in_{{ arg.host.id }}.refill({{ backend.dpi_port(arg.host) }});
+  stream_in_{{ arg.host.id }}.drive<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, dut->{{ arg.valid }});
+{% if let Some((data, valid)) = arg.peek %}  stream_in_{{ arg.host.id }}.drive<{{ arg.payload_width_bits }}>(dut->{{ data }}, dut->{{ valid }});
 {% endif -%}
-{% else %}  stream_in_{{ arg.ident }}.drive({{ backend.dpi_port(arg.name) }}, dut->{{ arg.data }},
+{% else %}  stream_in_{{ arg.host.id }}.drive({{ backend.dpi_port(arg.host) }}, dut->{{ arg.data }},
           dut->{{ arg.valid }}, dut->{{ arg.last }});
 {% endif -%}
 {% endfor %}  // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
-  dut->{{ arg.ready }} = tapa_stream_can_write({{ backend.dpi_port(arg.name) }});
+  dut->{{ arg.ready }} = tapa_stream_can_write({{ backend.dpi_port(arg.host) }});
 {% endfor %}
 }
 
@@ -395,7 +395,7 @@ static void drain_output_streams() {
                 << kDrainCycleLimit << " cycles after kernel completion:";
 {% for arg in args.outputs %}
 
-      if (dut->{{ arg.valid }}) std::cerr << " " << {{ backend.dpi_port(arg.name) }};
+      if (dut->{{ arg.valid }}) std::cerr << " " << {{ backend.dpi_port(arg.host) }};
 
 {% endfor %}
       std::cerr << " (host read fewer elements than the kernel wrote)"
@@ -445,7 +445,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 5; ++i) tick();
 
 {% for arg in args.mmaps %}
-  mem_{{ arg.ident }}.attach({{ backend.dpi_port(arg.name) }});
+  mem_{{ arg.host.id }}.attach({{ backend.dpi_port(arg.host) }});
 {% endfor %}
 
 {% if hls %}

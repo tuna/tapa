@@ -195,7 +195,7 @@ fn hls_memory_signals_follow_the_top_task_level() {
         let tb = verilator::render_tb(&spec, &ctx).unwrap();
         assert_eq!(tb.matches(&format!("TAPA_COSIM_PINS({bus})")).count(), 1);
         assert!(tb.contains(&format!("dut->{address} = 0x0000000000001234ULL;")));
-        assert!(tb.contains(r#"mem_MEM.attach("MEM")"#));
+        assert!(tb.contains(r#"mem_2.attach("MEM")"#));
     }
 }
 
@@ -625,13 +625,14 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         std::fs::write(rtl.path(), src).unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
         let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
-        assert!(tb.contains(&format!(".{first}_read(stream_read_q_0)")));
-        assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_q_0)")));
-        assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_q_peek_0)")));
+        let (q, q_peek) = if order[0] == "q" { (0, 2) } else { (2, 0) };
+        assert!(tb.contains(&format!(".{first}_read(stream_read_{q})")));
+        assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_{q})")));
+        assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_{q_peek})")));
         assert_eq!(tb.matches(".q_peek_0_dout(").count(), 1);
-        assert!(tb.contains(".row_peek_empty_n(stream_in_have_row_0)"));
-        assert!(tb.contains(".row_0_peek_empty_n(stream_in_have_row_0_s)"));
-        assert!(tb.contains(".tail_s_write(stream_out_write_tail_0)"));
+        assert!(tb.contains(".row_peek_empty_n(stream_in_have_4)"));
+        assert!(tb.contains(".row_0_peek_empty_n(stream_in_have_5)"));
+        assert!(tb.contains(".tail_s_write(stream_out_write_6)"));
     }
 }
 

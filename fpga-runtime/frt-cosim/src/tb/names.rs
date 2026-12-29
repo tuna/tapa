@@ -1,4 +1,4 @@
-use super::Backend;
+use super::{ArgSpec, Backend};
 use std::borrow::Cow;
 use tapa_ir::port::is_ascii_identifier;
 
@@ -6,7 +6,8 @@ impl Backend<'_> {
     /// Render the host's UTF-8 lookup key independently of the physical pin.
     /// `XSim` sign-extends high bytes in string literals, even with escapes.
     /// In C++ a three-digit octal escape ends before any following digit.
-    pub(super) fn dpi_port(self, name: &str) -> impl std::fmt::Display + '_ {
+    pub(super) fn dpi_port(self, arg: &ArgSpec) -> impl std::fmt::Display + '_ {
+        let name = &arg.name;
         let xsim = matches!(self, Self::Xsim);
         std::fmt::from_fn(move |f| {
             if name
@@ -31,19 +32,24 @@ impl Backend<'_> {
         })
     }
 
-    /// Testbench state needs a bare identifier, even for escaped Verilog pins.
-    pub(super) fn ident<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
-        use std::fmt::Write;
+    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
         let name = name.into();
+        if let Self::Verilator(pins) = self {
+            if let Some(pin) = pins.renamed.get(name.as_ref()) {
+                return Cow::Owned((*pin).to_owned());
+            }
+        }
         if is_ascii_identifier(&name) {
             return name;
         }
+        if matches!(self, Self::Xsim) {
+            return Cow::Owned(format!("\\{name} "));
+        }
+        // Conventional C++ member spelling before a header is available.
         let mut out = String::with_capacity(name.len());
         for ch in name.chars() {
             if ch.is_ascii_alphanumeric() || ch == '_' {
                 out.push(ch);
-            } else if matches!(self, Self::Xsim) {
-                let _ = write!(out, "__{:03x}", ch as u32);
             } else if ch != ']' {
                 out.push('_');
             }
@@ -52,18 +58,6 @@ impl Backend<'_> {
             out.insert(0, '_');
         }
         Cow::Owned(out)
-    }
-
-    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
-        let name = name.into();
-        match self {
-            Self::Verilator(pins) => pins
-                .renamed
-                .get(name.as_ref())
-                .map_or_else(|| self.ident(name), |pin| Cow::Owned((*pin).to_owned())),
-            Self::Xsim if is_ascii_identifier(&name) => name,
-            Self::Xsim => Cow::Owned(format!("\\{name} ")),
-        }
     }
 
     // A Verilator header can escape a whole bus uniformly, or rename
@@ -115,21 +109,13 @@ mod tests {
     }
 
     #[test]
-    fn xsim_keeps_internal_identifiers_bare() {
-        assert_eq!(Backend::Xsim.ident("plain_name"), "plain_name");
-        assert_eq!(Backend::Xsim.ident("chan[0]"), "chan__05b0__05d");
-        assert_eq!(Backend::Xsim.ident("a.b"), "a__02eb");
-        assert_eq!(Backend::Xsim.ident("foo-bar"), "foo__02dbar");
-    }
-
-    #[test]
     fn conventional_cpp_spelling_without_a_verilated_header() {
         let members = crate::tb::verilator::Header::default();
         let backend = Backend::Verilator(&members);
-        assert_eq!(backend.ident("plain_name"), "plain_name");
-        assert_eq!(backend.ident("chan[0]"), "chan_0");
-        assert_eq!(backend.ident("a.b"), "a_b");
-        assert_eq!(backend.ident("foo-bar"), "foo_bar");
+        assert_eq!(backend.port("plain_name"), "plain_name");
+        assert_eq!(backend.port("chan[0]"), "chan_0");
+        assert_eq!(backend.port("a.b"), "a_b");
+        assert_eq!(backend.port("foo-bar"), "foo_bar");
     }
 
     fn infer_peek_name(name: &str) -> String {

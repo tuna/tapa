@@ -26,7 +26,7 @@ interface {{ memory }} #(int N, R, W) (
 {% for bus in buses %}
       {{ loop.index0 }}: begin
 {% for region in bus.regions.iter().rev() %}        base = 64'h{{ "{:016x}"|format(region.base_addr) }};
-        {% if !loop.last %}if (addr >= base) {% endif %}return {{ backend.dpi_port(region.name) }};
+        {% if !loop.last %}if (addr >= base) {% endif %}return {{ backend.dpi_port(region.host) }};
 {% endfor %}      end
 {% endfor %}
     endcase
@@ -210,12 +210,12 @@ bit control_finished = 1'b0;
 `define TAPA_COSIM_MASTERS \
 {% for bus in buses %}{% let arg = bus.port -%}
 {% if let Some(pins) = bus.explicit -%}
-{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.ident }}) \
+{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.host.id }}) \
 {% endif -%}
-{% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.ident }}{% endlet -%}
+{% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.host.id }}{% endlet -%}
 {% for pin in pins %}  `TAPA_COSIM_PIN({{ backend.signal(arg.axi, pin.suffix) }}, {{ master_net(pin, prefix) }}) \
 {% endfor -%}
-{% else %}  `TAPA_COSIM_PINS({{ arg.axi }}, {{ arg.ident }}) \
+{% else %}  `TAPA_COSIM_PINS({{ arg.axi }}, {{ arg.host.id }}) \
 {% endif -%}
 {% endfor %}
 `define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) KIND [$bits(dut.PORT )-1:0] NET INIT;
@@ -227,10 +227,10 @@ bit control_finished = 1'b0;
 {% for pin in self::axi_signals() %}    .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %} \
 {% endfor %}  );
 {% for bus in buses -%}
-{% let base %}{{ tapa_protocol::M_AXI_PREFIX }}{{ bus.port.ident }}{% endlet -%}
+{% let base %}{{ tapa_protocol::M_AXI_PREFIX }}{{ bus.port.host.id }}{% endlet -%}
 {% let read %}{% if let Some(r) = bus.read_id %}{{ r }}{% else %}$bits({{ base }}_ARID){% endif %}{% endlet -%}
 {% let write %}{% if let Some(w) = bus.write_id %}{{ w }}{% else %}$bits({{ base }}_AWID){% endif %}{% endlet -%}
-`TAPA_COSIM_AXI({{ bus.port.ident }}, {{ bus.bytes }}, {{ read }}, {{ write }})
+`TAPA_COSIM_AXI({{ bus.port.host.id }}, {{ bus.bytes }}, {{ read }}, {{ write }})
 {% endfor -%}
 `undef TAPA_COSIM_AXI
 {% endif %}
@@ -247,7 +247,7 @@ bit control_finished = 1'b0;
   byte unsigned stream_in_bytes_``ARG[0:N]; \
   reg stream_in_{{ marker }}_``ARG = 0;
 {% for arg in args.inputs -%}
-`TAPA_COSIM_INPUT({{ arg.ident }}, {{ arg.width_bytes * 8 - 1 }}, {{ arg.width_bytes }})
+`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes * 8 - 1 }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_INPUT
 {% endif %}
@@ -259,7 +259,7 @@ bit control_finished = 1'b0;
   byte unsigned stream_out_bytes_``ARG[0:N]; \
   wire stream_out_{{ marker }}_``ARG;
 {% for arg in args.outputs -%}
-`TAPA_COSIM_OUTPUT({{ arg.ident }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }})
+`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_OUTPUT
 {% endif %}
@@ -281,28 +281,28 @@ bit control_finished = 1'b0;
 {% endif %}
 {% for arg in args.inputs %}
 {% if hls %}
-{%- let packet %}{stream_in_eos_{{ arg.ident }}, stream_in_data_{{ arg.ident }}[{{ arg.payload_width_bits - 1 }}:0]}{% endlet %}
+{%- let packet %}{stream_in_eos_{{ arg.host.id }}, stream_in_data_{{ arg.host.id }}[{{ arg.payload_width_bits - 1 }}:0]}{% endlet %}
   .{{ arg.data }}({{ packet }}),
 {% if let Some((peek_data, peek_valid)) = arg.peek %}
   .{{ peek_data }}({{ packet }}),
-  .{{ peek_valid }}(stream_in_have_{{ arg.ident }}),
+  .{{ peek_valid }}(stream_in_have_{{ arg.host.id }}),
 {% endif %}
 {% else %}
-  .{{ arg.data }}(stream_in_data_{{ arg.ident }}),
-  .{{ arg.last }}(stream_in_tlast_{{ arg.ident }}),
+  .{{ arg.data }}(stream_in_data_{{ arg.host.id }}),
+  .{{ arg.last }}(stream_in_tlast_{{ arg.host.id }}),
 {% endif %}
-  .{{ arg.valid }}(stream_in_have_{{ arg.ident }}),
-  .{{ arg.ready }}(stream_{{ take }}_{{ arg.ident }}),
+  .{{ arg.valid }}(stream_in_have_{{ arg.host.id }}),
+  .{{ arg.ready }}(stream_{{ take }}_{{ arg.host.id }}),
 {% endfor %}
 {% for arg in args.outputs %}
 {% if hls %}
-  .{{ arg.data }}({stream_out_eos_{{ arg.ident }}, stream_out_data_{{ arg.ident }}}),
+  .{{ arg.data }}({stream_out_eos_{{ arg.host.id }}, stream_out_data_{{ arg.host.id }}}),
 {% else %}
-  .{{ arg.data }}(stream_out_data_{{ arg.ident }}),
-  .{{ arg.last }}(stream_out_tlast_{{ arg.ident }}),
+  .{{ arg.data }}(stream_out_data_{{ arg.host.id }}),
+  .{{ arg.last }}(stream_out_tlast_{{ arg.host.id }}),
 {% endif %}
-  .{{ arg.ready }}(stream_out_{{ ready }}_{{ arg.ident }}),
-  .{{ arg.valid }}(stream_out_{{ valid }}_{{ arg.ident }}),
+  .{{ arg.ready }}(stream_out_{{ ready }}_{{ arg.host.id }}),
+  .{{ arg.valid }}(stream_out_{{ valid }}_{{ arg.host.id }}),
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}
@@ -386,7 +386,7 @@ end
 {% if !buses.is_empty() %}
 // Keep reads and writes in bus order at each rising edge.
 always @(posedge ap_clk) begin
-{% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.ident }}_bus.step({{ loop.index0 }}, {{ backend.dpi_port(arg.name) }});
+{% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.host.id }}_bus.step({{ loop.index0 }}, {{ backend.dpi_port(arg.host) }});
 {% endfor %}end
 {% endif %}
 
@@ -472,7 +472,7 @@ always @(posedge ap_clk) begin
         stream_{{ take }}_``ARG, {% if !hls %}ap_rst_n, {% endif %}stream_in_bytes_``ARG); \
     {{ slot }} <= next_slot; \
   end
-{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.ident }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.name) }})
+{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_PULL
 {%- endif %}
@@ -482,8 +482,8 @@ always @(posedge ap_clk) begin
       PORT, stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG, \
       BITS'(stream_out_data_``ARG), \
       stream_out_{{ marker }}_``ARG, stream_out_bytes_``ARG);
-{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.ident }}, {{ arg.width_bytes }}, {{
-      backend.dpi_port(arg.name) }}, {{ arg.width_bytes * 8 }})
+{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes }}, {{
+      backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
 {%- endif %}
@@ -500,7 +500,7 @@ initial begin
       @(posedge ap_clk);
       idle = 1'b1;
 {% for arg in args.outputs %}
-      if (stream_out_write_{{ arg.ident }}) idle = 1'b0;
+      if (stream_out_write_{{ arg.host.id }}) idle = 1'b0;
 {% endfor %}
     end while (!idle);
   end
@@ -526,12 +526,12 @@ initial begin
       if (drain_cycle_count > 10000000) begin
         $write("cosim: output stream still has unread beats 10M cycles after kernel completion:");
 {% for arg in args.outputs %}
-        if (stream_out_valid_{{ arg.ident }}) $write(" %s", {{ backend.dpi_port(arg.name) }});
+        if (stream_out_valid_{{ arg.host.id }}) $write(" %s", {{ backend.dpi_port(arg.host) }});
 {% endfor %}
         $fatal(1, " (host read fewer elements than the kernel wrote)");
       end
 {% for arg in args.outputs %}
-      if (stream_out_valid_{{ arg.ident }}) idle_cycles = 0;
+      if (stream_out_valid_{{ arg.host.id }}) idle_cycles = 0;
 {% endfor %}
     end
   end

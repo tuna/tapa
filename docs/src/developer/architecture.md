@@ -1461,6 +1461,12 @@ values to the same testbench renderer. Verilator writes `tb.cpp`.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
 The testbench escapes the DUT module name and direct HLS scalar pin
 names so SystemVerilog keywords can identify Verilog modules and ports.
+Generated state uses the kernel argument ID. Both renderers require
+strictly increasing IDs and accept gaps. For input 7, XSim holds the
+payload in `stream_in_data_7` and Verilator uses `stream_in_7`. A shared
+AXI master uses its first argument's ID. DUT pins and host queue names
+keep their package spellings.
+
 The Tcl script carries the target part, DPI library and XSim options.
 It adds the RTL, headers and data to Vivado as one list in archive order.
 It sources the package's Tcl scripts in order before adding the XCI files

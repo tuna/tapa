@@ -113,6 +113,22 @@ impl ArgSpec {
     }
 }
 
+/// IDs key both host bindings and generated testbench state.
+pub(crate) fn check_arg_ids(args: &[ArgSpec]) -> Result<()> {
+    if let Some([a, b]) = args.array_windows().find(|[a, b]| a.id >= b.id) {
+        let issue = if a.id == b.id {
+            format!("share id {}", a.id)
+        } else {
+            format!("are out of ID order ({} before {})", a.id, b.id)
+        };
+        return Err(CosimError::Metadata(format!(
+            "kernel arguments {:?} and {:?} {issue}",
+            a.name, b.name
+        )));
+    }
+    Ok(())
+}
+
 /// Resolve the XML names referenced by generated ports and registers.
 /// Preserve the first argument in ID order when a name is repeated.
 pub fn args_by_name<'a>(
@@ -167,6 +183,7 @@ pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
 pub struct KernelSpec {
     pub top_name: String,
     pub mode: Mode,
+    /// Strictly increasing argument IDs. Gaps are allowed.
     pub args: Vec<ArgSpec>,
     pub part_num: Option<String>,
     pub verilog_files: Vec<PathBuf>,

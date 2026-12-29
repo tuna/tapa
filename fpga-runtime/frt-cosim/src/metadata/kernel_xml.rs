@@ -243,12 +243,7 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .map(|arg| resolve_arg(ports.get(arg.port.as_str()).copied(), arg))
         .collect::<Result<Vec<_>>>()?;
     args.sort_unstable_by_key(|arg| arg.id);
-    if let Some([a, b]) = args.array_windows().find(|[a, b]| a.id == b.id) {
-        return Err(CosimError::Metadata(format!(
-            "kernel arguments {:?} and {:?} share id {}",
-            a.name, b.name, a.id
-        )));
-    }
+    super::check_arg_ids(&args)?;
     Ok(KernelXml {
         top_name: kernel.name,
         platform,
