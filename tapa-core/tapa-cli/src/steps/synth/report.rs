@@ -14,7 +14,7 @@
 //!   critical_path:        # only when top is upper
 //!     <child_task_name>: { ...child performance dict... }
 //! area:
-//!   source: hls            # "synth" when total_area has non-zero utilization
+//!   source: hls            # "synth" when total_area is measured
 //!   total: { ...resource dict... }
 //!   breakdown:             # only when top is upper
 //!     <child_task_name>: { count: <n>, area: { ... } }

@@ -148,9 +148,15 @@ tapa -w work.out pack -o copy.xo
 cmp vecadd.xo copy.xo
 ```
 
-Both `tapa compile` and `tapa pack` omit an all-zero `self_area` or
-`total_area` from the packaged `tapa.json`. An all-zero entry in the work
-directory represents a missing measurement.
+The work directory and packaged `tapa.json` both retain measured zeros
+in `self_area` (HLS estimate) and `total_area` (post-synthesis usage).
+An absent field or an empty object means the measurement is unavailable.
+The report uses `total_area` when available. Otherwise, it adds the task's
+`self_area` to the available child totals, counting every instance. Without
+either field the report shows `{}` for `area.total`. Once a report provides
+at least one recognized count, omitted resource classes count as zero.
+With `--enable-synth-util`, a utilization table without any recognized
+resource columns is an error.
 
 `tapa pack` removes timestamps, absolute paths, and random IDs from the `.xo`
 and `.zip` packages it writes. Given the same sources, compiler options, and

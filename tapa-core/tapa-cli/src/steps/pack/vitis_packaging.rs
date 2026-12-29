@@ -421,7 +421,6 @@ fn collect_hls_report_paths(
     }
     let state_path = crate::state::work::path_in(work_dir);
     super::require_file(&state_path, "typed flow state for the link package")?;
-    // Resume normalizes missing measurements. Keep the original checkpoint intact.
     crate::state::work::store(&staged_root, state)?;
     let mut reports = vec![(
         crate::util::utf8(crate::state::work::path_in(&staged_root)),
@@ -948,14 +947,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         write_prepared_rtl(dir.path());
         fs_err::write(dir.path().join("report.yaml"), "normal: report\n").expect("write report");
-        // The work directory can carry zero placeholders. Link packages
-        // always contain the resumed, measured state.
         let mut state = packaging_state();
         let top = state.graph.tasks.get_mut("Top").unwrap();
         top.self_area = Some(tapa_ir::Area::default());
         top.total_area = Some(tapa_ir::Area::default());
         crate::state::work::store(dir.path(), &state).unwrap();
-        let state = crate::state::work::load(dir.path()).unwrap();
+        assert_eq!(crate::state::work::load(dir.path()).unwrap(), state);
         let xo_path = dir.path().join("normal.xo");
         let runner = mock_pack_runner();
         let old_graph = xo_path.with_extension("libadf.a");

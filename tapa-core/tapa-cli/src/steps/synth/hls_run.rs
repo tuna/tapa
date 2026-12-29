@@ -61,7 +61,7 @@ pub(super) fn apply_hls_report(
             ))
         })?;
     task.clock_period = Some(clock);
-    task.self_area = Some(report.area);
+    task.self_area = report.area;
     // A previous post-synthesis measurement predates this HLS run.
     task.total_area = None;
     Ok(())

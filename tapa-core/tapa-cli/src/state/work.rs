@@ -32,7 +32,7 @@ pub fn path_in(work_dir: &Path) -> PathBuf {
 
 /// A standalone step reads the same checkpoint its predecessor returned.
 pub(crate) fn resume(work_dir: &Path, published: Option<WorkState>) -> Result<WorkState> {
-    published.map_or_else(|| load(work_dir), |state| Ok(state.into_checkpoint()))
+    published.map_or_else(|| load(work_dir), Ok)
 }
 
 /// Load `<work_dir>/tapa.json`.
@@ -140,8 +140,7 @@ mod tests {
         );
 
         let loaded = load(dir.path()).expect("reload");
-        assert_eq!(loaded.graph.tasks["Top"].self_area, None);
-        assert_eq!(loaded.graph.tasks["Top"].total_area.unwrap().lut, 1);
+        assert_eq!(loaded, state);
         fs_err::remove_file(path_in(dir.path())).unwrap();
         assert_eq!(resume(dir.path(), Some(state)).unwrap(), loaded);
     }

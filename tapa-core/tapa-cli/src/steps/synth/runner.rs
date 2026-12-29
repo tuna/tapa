@@ -758,7 +758,7 @@ mod tests {
             part: "xcvu37p".to_string(),
             target_clock_period_ns: "3.33".to_string(),
             estimated_clock_period_ns: "1.25".to_string(),
-            area: area(42, 21),
+            area: Some(area(42, 21)),
         };
 
         apply_hls_report(&mut task, "Add", &report).expect("read metrics");

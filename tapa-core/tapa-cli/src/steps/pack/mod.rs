@@ -402,8 +402,6 @@ mod tests {
         assert!(output_path.exists(), "expected {output_str} to be written");
 
         let zip_bytes = fs_err::read(&output_path).expect("read zip");
-        // Compare bytes before parsing. The reader would hide a raw
-        // all-zero area in the archive made from the in-memory state.
         run_from(&args, &ctx, Some(published)).expect("repack nested output");
         assert_eq!(fs_err::read(&output_path).unwrap(), zip_bytes);
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect("open zip");
@@ -423,7 +421,6 @@ mod tests {
         // Keep the entire state except for the missing measurement and
         // the two cosimulation port defaults. The runtime parses these bytes.
         let top = expected.graph.tasks.get_mut("Top").unwrap();
-        top.self_area = None;
         top.ports[0].mmap_addr_width = Some(64);
         top.ports[1].stream_depth = Some(16);
         let mut read_entry =

@@ -32,7 +32,7 @@ pub const FILE_NAME: &str = "tapa.json";
 /// confusing field-level parse failure. Purely *additive* fields carried with
 /// `#[serde(default, skip_serializing_if = "Option::is_none")]` are
 /// backward-compatible and do not require a bump.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Everything the pipeline persists between steps.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -114,17 +114,6 @@ impl WorkState {
             flow: FlowSettings::default(),
             floorplan: None,
         }
-    }
-
-    /// Pass an already validated state to the next step with the same
-    /// area annotations it would get by reading the published checkpoint.
-    #[must_use]
-    pub fn into_checkpoint(mut self) -> Self {
-        for task in self.graph.tasks.values_mut() {
-            task.self_area = crate::task::measured_area(task.self_area);
-            task.total_area = crate::task::measured_area(task.total_area);
-        }
-        self
     }
 
     /// Parse one JSON state document with field-path error diagnostics.

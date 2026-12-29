@@ -234,8 +234,8 @@ pub struct CsynthReport {
     pub part: String,
     pub target_clock_period_ns: String,
     pub estimated_clock_period_ns: String,
-    #[serde(default)]
-    pub area: Area,
+    /// Present when HLS reports at least one resource count, even zero.
+    pub area: Option<Area>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,16 +300,21 @@ struct Resources {
 }
 
 impl Resources {
-    fn count(&self, resource: Resource) -> Result<u64> {
-        let raw = match resource {
-            Resource::Bram18k => &self.bram_18k,
-            Resource::Dsp => &self.dsp,
-            Resource::Ff => &self.ff,
-            Resource::Lut => &self.lut,
-            Resource::Uram => &self.uram,
-        };
-        let raw = raw.as_deref().map_or("0", str::trim);
-        area_count("csynth.xml", resource.name(), raw)
+    fn area(&self) -> Result<Option<Area>> {
+        let mut present = false;
+        let area = Area::try_from_amounts(|resource| {
+            let raw = match resource {
+                Resource::Bram18k => &self.bram_18k,
+                Resource::Dsp => &self.dsp,
+                Resource::Ff => &self.ff,
+                Resource::Lut => &self.lut,
+                Resource::Uram => &self.uram,
+            };
+            let Some(raw) = raw else { return Ok(0) };
+            present = true;
+            area_count("csynth.xml", resource.name(), raw.trim())
+        })?;
+        Ok(present.then_some(area))
     }
 }
 
@@ -376,7 +381,7 @@ pub fn parse_csynth_xml(bytes: &[u8]) -> Result<CsynthReport> {
         part: user.part.trim().to_owned(),
         target_clock_period_ns: target.to_owned(),
         estimated_clock_period_ns: timing.estimated_clock_period.trim().to_owned(),
-        area: Area::try_from_amounts(|resource| parsed.area_estimates.resources.count(resource))?,
+        area: parsed.area_estimates.resources.area()?,
     })
 }
 
@@ -430,6 +435,11 @@ impl<'a> UtilizationRow<'a> {
                     "utilization.rpt: duplicate `{key}` column"
                 )));
             }
+        }
+        if seen.is_empty() {
+            return Err(XilinxError::HlsReportParse(
+                "utilization.rpt: no recognized resource columns".into(),
+            ));
         }
         area.bram_18k = bram.unsigned_abs().try_into().map_err(|_| {
             XilinxError::HlsReportParse("utilization.rpt: BRAM_18K area overflow".into())
@@ -526,7 +536,7 @@ mod tests {
         assert_eq!(r.part, "xcu250-figd2104-2L-e");
         assert_eq!(r.target_clock_period_ns, "3.333");
         assert_eq!(r.estimated_clock_period_ns, "2.871");
-        assert_eq!(r.area, Area::default(), "fixture has no AreaEstimates");
+        assert_eq!(r.area, None, "fixture has no AreaEstimates");
     }
 
     #[test]
@@ -578,13 +588,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             r.area,
-            Area {
+            Some(Area {
                 bram_18k: 1,
                 dsp: 2,
                 ff: 3,
                 lut: 4,
                 uram: 5,
-            },
+            }),
+        );
+        assert_eq!(
+            report_with_resources("<LUT>0</LUT>").unwrap().area,
+            Some(Area::default())
+        );
+        assert_eq!(
+            report_with_resources("<Other>12</Other>").unwrap().area,
+            None
         );
     }
 
@@ -621,6 +639,10 @@ mod tests {
         assert_eq!(root.device, "xcu250");
         assert_eq!(root.instance(), "top");
         assert_eq!(root.metrics()["LUT"], "100");
+        assert!(matches!(
+            root.area(),
+            Err(XilinxError::HlsReportParse(detail)) if detail.contains("no recognized resource columns")
+        ));
         let sub = descendants.next().unwrap();
         assert_eq!((sub.depth, sub.instance()), (root.depth + 1, "sub"));
         assert_eq!(sub.metrics()["REG"], "40");

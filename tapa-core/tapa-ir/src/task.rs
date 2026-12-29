@@ -101,7 +101,7 @@ pub struct Task {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_zero_area_as_none"
+        deserialize_with = "measured_area"
     )]
     pub self_area: Option<Area>,
     /// This task's area including every instantiated descendant. Post-
@@ -110,7 +110,7 @@ pub struct Task {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_zero_area_as_none"
+        deserialize_with = "measured_area"
     )]
     pub total_area: Option<Area>,
 }
@@ -320,15 +320,16 @@ fn resolve_binding<'g, T>(
     (index < port.stream_channels()?).then_some((key, port, index))
 }
 
-/// All-zero area is the persisted placeholder for missing data. Treating
-/// it as a measurement would suppress derivation from child tasks.
-pub(crate) fn measured_area(area: Option<Area>) -> Option<Area> {
-    area.filter(|area| *area != Area::default())
-}
+/// An empty object has no measurements. Once a count is present, including
+/// an explicit zero, apply the same field and default rules as every Area.
+fn measured_area<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Area>, D::Error> {
+    #[derive(Deserialize)]
+    struct Counts(#[serde(deserialize_with = "crate::error::named_map")] BTreeMap<String, u64>);
 
-fn deserialize_zero_area_as_none<'de, D>(deserializer: D) -> Result<Option<Area>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(measured_area(Option::deserialize(deserializer)?))
+    match Option::<Counts>::deserialize(de)? {
+        Some(Counts(fields)) if !fields.is_empty() => {
+            Area::deserialize(serde::de::value::MapDeserializer::new(fields.into_iter())).map(Some)
+        }
+        _ => Ok(None),
+    }
 }

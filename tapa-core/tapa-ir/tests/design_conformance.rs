@@ -114,9 +114,7 @@ fn vadd_rtl_annotations_preserved() {
     );
 }
 
-/// An all-default area object (`"self_area": {}`) is a stale spelling of
-/// "unannotated", not a measured zero: it must parse as `None` so reports
-/// and floorplanning derive from the children instead of trusting a zero.
+/// An empty area lacks counts. A single measured zero supplies one.
 #[test]
 fn empty_area_annotation_reads_as_unannotated() {
     let d = design(VADD_DESIGN);
@@ -124,6 +122,13 @@ fn empty_area_annotation_reads_as_unannotated() {
     assert_eq!(stream2mmap.self_area, None, "empty self_area is no data");
     let top = &d.tasks["VecAdd"];
     assert_eq!(top.total_area, None, "empty total_area is no data");
+    let mut doc = serde_json::to_value(d).unwrap();
+    doc["tasks"]["VecAdd"]["total_area"] = json!({"lut": 0});
+    let graph = TaskGraph::from_json(&doc.to_string()).unwrap();
+    assert_eq!(
+        graph.tasks["VecAdd"].total_area,
+        Some(tapa_ir::Area::default())
+    );
 }
 
 #[test]

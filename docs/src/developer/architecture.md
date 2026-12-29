@@ -818,8 +818,9 @@ emitted RTL, check [hierarchy lowering](#preserve-the-logical-hierarchy).
 Start from `<work-dir>/tapa.json` when a step cannot resume. It is the
 single JSON file that passes graph and flow state between steps. Check
 both the version stamp on `WorkState` and the frontend schema version on
-its nested `TaskGraph`. Checkpoint version 6 stores the original hierarchy
-as the source of execution order. Readers reject unsupported versions.
+its nested `TaskGraph`. Checkpoint version 7 keeps the original hierarchy
+as the source of execution order and distinguishes absent resource counts
+from measured zeros. Readers reject unsupported versions.
 Reanalyze and rebuild packaged kernels and hosts together.
 
 Use strings for task levels and synthesis policies, route channels
