@@ -162,62 +162,11 @@ pub enum PlacementStyle {
     SlrAssignment,
 }
 
-/// The resource classes a device table budgets in its placement capacity.
-///
-/// The wire form is the list of lowercase class names (`lut`, `ff`, `dsp`,
-/// `bram_18k`, `uram`); an omitted field plans all five. [`Resource`] itself
-/// has no serde form, so this wrapper owns the table naming.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedResources(Vec<Resource>);
-
-impl PlannedResources {
-    // Device table order differs from the ILP's iteration order.
-    const ORDER: [Resource; Resource::ALL.len()] = [
-        Resource::Lut,
-        Resource::Ff,
-        Resource::Dsp,
-        Resource::Bram18k,
-        Resource::Uram,
-    ];
-
-    /// Whether this table budgets `resource` for placement.
-    #[must_use]
-    pub fn contains(&self, resource: Resource) -> bool {
-        self.0.contains(&resource)
-    }
-}
-
-impl Default for PlannedResources {
-    fn default() -> Self {
-        Self(Self::ORDER.to_vec())
-    }
-}
-
-impl Serialize for PlannedResources {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().copied().map(table_name))
-    }
-}
-
-fn table_name(resource: Resource) -> String {
-    resource.name().to_ascii_lowercase()
-}
-
-impl<'de> Deserialize<'de> for PlannedResources {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let names = Self::ORDER.map(table_name);
-        let mut resources = Vec::new();
-        for name in Vec::<String>::deserialize(deserializer)? {
-            let Some(index) = names.iter().position(|wire| wire == &name) else {
-                return Err(serde::de::Error::invalid_value(
-                    serde::de::Unexpected::Str(&name),
-                    &format!("a planned resource name: {}", names.join(", ")).as_str(),
-                ));
-            };
-            resources.push(Self::ORDER[index]);
-        }
-        Ok(Self(resources))
-    }
+/// Table order differs from the solver's capacity constraint order.
+#[must_use]
+pub fn default_resources() -> Vec<Resource> {
+    use Resource::{Bram18k, Dsp, Ff, Lut, Uram};
+    vec![Lut, Ff, Dsp, Bram18k, Uram]
 }
 
 /// A precollected FPGA device: its grid, per-slot resources, and geometry.
@@ -242,8 +191,8 @@ pub struct Device {
     #[serde(default)]
     pub placement: PlacementStyle,
     /// The resource classes this table budgets for placement.
-    #[serde(default)]
-    pub planned_resources: PlannedResources,
+    #[serde(default = "default_resources")]
+    pub planned_resources: Vec<Resource>,
     /// Per-slot utilization ceiling the planner retries up to, in place of
     /// the caller-derived cap. Absent keeps the caller's ladder.
     ///
@@ -380,7 +329,7 @@ impl Device {
     /// placement constraint on that platform. V80 budgets all five classes.
     #[must_use]
     pub fn plans_resource(&self, resource: Resource) -> bool {
-        self.planned_resources.contains(resource)
+        self.planned_resources.contains(&resource)
     }
 
     /// Enforce each selected resource once in the IR's solver order,
@@ -690,7 +639,7 @@ pub(crate) fn test_grid(key: &str, rows: u32, cols: u32) -> Device {
         rows,
         cols,
         placement: PlacementStyle::default(),
-        planned_resources: PlannedResources::default(),
+        planned_resources: default_resources(),
         usage_ceiling: None,
         noc_memory: Vec::new(),
         user_pblock_name: None,

@@ -6,7 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tapa_floorplan::device::model::{
-    Device, DeviceAnchor, DirCaps, PlacementStyle, PlannedResources, Slot, UNIT_DIST_X, UNIT_DIST_Y,
+    default_resources, Device, DeviceAnchor, DirCaps, PlacementStyle, Slot, UNIT_DIST_X,
+    UNIT_DIST_Y,
 };
 use tapa_ir::Area;
 use tapa_xilinx::SlashPlatform;
@@ -255,7 +256,7 @@ impl Census {
             rows: u32::try_from(slots.len())?,
             cols: 1,
             placement: PlacementStyle::SlrAssignment,
-            planned_resources: PlannedResources::default(),
+            planned_resources: default_resources(),
             usage_ceiling: None,
             noc_memory: Vec::new(),
             user_pblock_name: Some(pblock.to_owned()),

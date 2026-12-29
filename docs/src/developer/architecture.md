@@ -152,6 +152,11 @@ Packaging adds master aliases in every branch and preserves its logic.
 `parse_top` prefers a named module and falls back to the first one for
 advisory checks on custom files.
 
+A device table's `planned_resources` lists the resource classes that
+constrain placement. The planner checks the selected classes in solver
+order, regardless of their order in the table. Omitting the field selects
+all five classes (`lut`, `ff`, `dsp`, `bram_18k` and `uram`).
+
 Device tables give each slot a grid column and row. The planner derives
 a region's center from its opposite corners using 100 units per column
 and 150 per row. `device::model::centroid_quarters` returns the center in

@@ -14,6 +14,7 @@ use std::convert::Infallible;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use strum::{EnumString, IntoStaticStr};
 
 use crate::connectivity::MemoryBank;
 use crate::error::WireText;
@@ -119,14 +120,31 @@ impl Area {
 ///
 /// This is the single naming and iteration authority for the classes an
 /// [`Area`] counts: HLS report parsing, the floorplan ILP, and the published
-/// synthesis report all name them through here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// synthesis report use uppercase names. Device tables use lowercase.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, IntoStaticStr, EnumString, Serialize,
+)]
+#[strum(serialize_all = "lowercase")]
+#[serde(into = "&'static str")]
 pub enum Resource {
     Ff,
     Lut,
+    #[strum(serialize = "bram_18k")]
     Bram18k,
     Dsp,
     Uram,
+}
+
+impl<'de> Deserialize<'de> for Resource {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let WireText(name) = WireText::deserialize(de)?;
+        name.parse().map_err(|_| {
+            serde::de::Error::invalid_value(
+                serde::de::Unexpected::Str(&name),
+                &"a planned resource name: lut, ff, dsp, bram_18k, uram",
+            )
+        })
+    }
 }
 
 impl Resource {
