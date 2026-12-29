@@ -1453,6 +1453,8 @@ cannot resolve uses `$bits` on the local request wire in XSim. Verilator
 Both runners pass the kernel specification, buffer addresses and scalar
 values to the same testbench renderer. Verilator writes `tb.cpp`.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
+The testbench escapes the DUT module name and direct HLS scalar pin
+names so SystemVerilog keywords can identify Verilog modules and ports.
 The Tcl script carries the target part, DPI library and XSim options.
 It adds the RTL, headers and data to Vivado as one list in archive order.
 It sources the package's Tcl scripts in order before adding the XCI files

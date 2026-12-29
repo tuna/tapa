@@ -943,9 +943,12 @@ mod tests {
     /// HLS-mode testbenches drive ports directly and never consult the
     /// register file, so an empty map stays fine there.
     #[test]
-    fn missing_register_offset_is_fine_in_hls_mode() {
-        let spec = scalar_spec(Mode::Hls);
+    fn hls_drives_scalar_pins_directly_even_for_systemverilog_keywords() {
+        let spec = KernelSpec::new("wire".into(), Mode::Hls, vec![scalar(0, "logic", 32)]);
         assert_eq!(scalar_offset(&spec).expect("classify"), 0);
+        let tb = super::xsim::render_tb(&spec, &CosimContext::default()).unwrap();
+        assert!(tb.contains(r"\wire dut ("));
+        assert!(tb.contains(r".\logic (32'h00000000)"));
     }
 
     #[test]

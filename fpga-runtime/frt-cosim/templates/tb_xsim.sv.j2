@@ -264,7 +264,7 @@ bit control_finished = 1'b0;
 `undef TAPA_COSIM_OUTPUT
 {% endif %}
 
-{{ spec.top_name }} dut (
+\{{ spec.top_name }} dut (
 
 {% if !buses.is_empty() -%}
 `define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) .PORT (NET),
@@ -306,7 +306,7 @@ bit control_finished = 1'b0;
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}
-  .{{ backend.port(arg.port.as_str()) }}({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
+  .\{{ arg.port }} ({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
 {% endfor %}
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
