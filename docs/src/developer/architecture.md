@@ -143,11 +143,16 @@ and the source declarations used for RTL pins.
 ### Plan with the physical widths
 
 Synthesis owns its design in `TopologyWithRtl`. Its `attach_module` method
-uses the declared Verilog module name as the task name. Floorplanning
-borrows the checkpoint graph or the PL part of a mixed design and shares
-one flat projection and one set of parsed HLS modules across candidates.
-Pass the placement directly to `render_rtl` for each candidate. Passing
-`None` always renders without placement.
+uses the Verilog identifier as the task name, including when escaped.
+Synthesis and XML projection use `VerilogModule::parse_task` to require
+the named declaration in a file that can also contain helper modules.
+`parse_top` prefers a named module and falls back to the first one for
+advisory checks on custom files.
+
+Floorplanning borrows the checkpoint graph or the PL part of a mixed
+design and shares one flat projection and one set of parsed HLS modules
+across candidates. Pass the placement directly to `render_rtl` for
+each candidate. Passing `None` always renders without placement.
 
 Staging checks each task's Verilog against the source used to resolve its
 pins. A change to a leaf or upper module during a sweep fails staging

@@ -30,7 +30,7 @@ mod kernel_xml_ports;
 pub(crate) mod vitis_packaging;
 
 pub(crate) use cosim_metadata::{stamp_cosim_port_metadata, with_package_state};
-use custom_rtl::apply_pack_overlays;
+use custom_rtl::{apply_pack_overlays, expand_custom_rtl_paths};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -267,7 +267,8 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
     let rtl_dir = work_dir.join("rtl");
     check_routes(&state.graph, state.floorplan.as_ref())?;
     require_rtl(&rtl_dir, state.graph.target)?;
-    apply_pack_overlays(work_dir, &rtl_dir, &state.graph, &args.custom_rtl)?;
+    let files = expand_custom_rtl_paths(&args.custom_rtl)?;
+    apply_pack_overlays(work_dir, &rtl_dir, &state.graph, &files)?;
     let output_path = args.output_path("zip");
     let rtl_dir = fs_err::canonicalize(rtl_dir)?;
     write_zip(&output_path, |z, destination| {

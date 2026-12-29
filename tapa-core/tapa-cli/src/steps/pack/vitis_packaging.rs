@@ -91,19 +91,31 @@ fn validate_slash_top(top: &tapa_ir::Task) -> Result<()> {
 }
 
 fn prepare_package_inputs(
-    design: &Graph,
+    package: &PlPackage<'_>,
     device: DeviceInfo,
     rtl_dir: &Path,
-    reports: Option<(&Path, &WorkState)>,
+    overlays: Option<&[PathBuf]>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
+    let design = package.design;
+    let files = super::expand_custom_rtl_paths(overlays.unwrap_or_default())?;
+    // Project the same last replacement that will be published.
+    let source = |task: &str| {
+        let file = format!("{task}.v");
+        files
+            .iter()
+            .rev()
+            .find(|p| p.file_name() == Some(file.as_ref()))
+            .cloned()
+            .unwrap_or_else(|| rtl_dir.join(file))
+    };
     let top_task = resolve_top_task(design)?;
     let controls = top_task.control_names(design.target);
     let (module, mut kernel_ports) =
-        project_rtl_ports(rtl_dir, design, &top_task.ports, &controls)?;
+        project_rtl_ports(&source(&design.top), design, &top_task.ports, &controls)?;
     let rings = design.rings();
     if !rings.is_empty() {
         let slave = format!("{}_control_s_axi", design.top);
-        let path = rtl_dir.join(format!("{slave}.v"));
+        let path = source(&slave);
         let source = std::fs::read_to_string(&path)
             .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
         kernel_ports.extend(
@@ -117,11 +129,18 @@ fn prepare_package_inputs(
             design.top
         )));
     }
-    let report_paths = reports
-        .map(|(root, state)| collect_hls_report_paths(root, state))
-        .transpose()?
-        .unwrap_or_default();
-    let staged = stage_master_aliases(rtl_dir, &design.top, &module, &mut kernel_ports)?;
+    let aliased = aliased_top(&module, &mut kernel_ports)?;
+    if overlays.is_some() {
+        super::apply_pack_overlays(package.work_dir, rtl_dir, design, &files)?;
+    }
+    let report_paths = if overlays.is_some() && package.state.graph.target == Target::XilinxVitis {
+        collect_hls_report_paths(package.work_dir, package.state)?
+    } else {
+        Vec::new()
+    };
+    let staged = aliased
+        .map(|rtl| stage_top(rtl_dir, &design.top, &rtl))
+        .transpose()?;
     let hdl_dir = staged.as_ref().map_or(rtl_dir, tempfile::TempDir::path);
     let inputs = PackageXoInputs::builder()
         .hdl_dir(crate::util::utf8(hdl_dir))
@@ -167,7 +186,13 @@ pub fn slash_bindings(
     parse(&BTreeMap::new()).or_else(|original| {
         let (module, mut ports) = top
             .and_then(|task| {
-                project_rtl_ports(&work.join("rtl"), design, &task.ports, &controls).ok()
+                project_rtl_ports(
+                    &work.join("rtl").join(format!("{}.v", design.top)),
+                    design,
+                    &task.ports,
+                    &controls,
+                )
+                .ok()
             })
             .ok_or(original)?;
         parse(&assign_master_aliases(&module, &mut ports))
@@ -233,30 +258,29 @@ fn assign_master_aliases<'a>(
 // Vivado folds the case of physical master names during IP inference.
 // Give each distinct memory its own master in the packaging copy only.
 // Kernel argument names, IDs, register addresses and source RTL stay put.
-fn stage_master_aliases(
-    rtl_dir: &Path,
-    top: &str,
-    module: &VerilogModule,
-    ports: &mut [KernelXmlPort],
-) -> Result<Option<tempfile::TempDir>> {
+fn aliased_top(module: &VerilogModule, ports: &mut [KernelXmlPort]) -> Result<Option<String>> {
     let aliases = assign_master_aliases(module, ports);
     if aliases.is_empty() {
         return Ok(None);
     }
-    let rtl = module
+    module
         .with_port_aliases(|pin| {
             let (base, suffix, _) = master_pin(pin)?;
             let alias = aliases.get(base)?;
             Some(format!("{M_AXI_PREFIX}{alias}{suffix}"))
         })
-        .map_err(|e| CliError::Codegen(e.to_string()))?;
+        .map(Some)
+        .map_err(|e| CliError::Codegen(e.to_string()))
+}
+
+fn stage_top(rtl_dir: &Path, top: &str, rtl: &str) -> Result<tempfile::TempDir> {
     let staged = tempfile::tempdir()?;
     tapa_xilinx::copy_tree(
         &crate::util::utf8(rtl_dir),
         &crate::util::utf8(staged.path()),
     )?;
     crate::state::json::write_bytes_atomic(staged.path(), format!("{top}.v"), rtl.as_bytes())?;
-    Ok(Some(staged))
+    Ok(staged)
 }
 
 fn write_slash_zip(
@@ -304,19 +328,18 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<Devic
 }
 
 fn project_rtl_ports(
-    rtl_dir: &Path,
+    rtl_path: &Path,
     design: &Design,
     ports: &[tapa_ir::Port],
     controls: &tapa_ir::port::ControlNames<'_>,
 ) -> Result<(VerilogModule, Vec<KernelXmlPort>)> {
-    let rtl_path = rtl_dir.join(format!("{}.v", design.top));
-    let source = std::fs::read_to_string(&rtl_path).map_err(|e| {
+    let source = std::fs::read_to_string(rtl_path).map_err(|e| {
         CliError::Codegen(format!(
             "cannot read top RTL `{}` for kernel.xml port projection: {e}",
             rtl_path.display(),
         ))
     })?;
-    let module = VerilogModule::parse_top(&source, &design.top).map_err(|e| {
+    let module = VerilogModule::parse_task(&source, &design.top).map_err(|e| {
         CliError::Codegen(format!(
             "cannot parse top RTL `{}` for kernel.xml port projection: {e}",
             rtl_path.display(),
@@ -326,7 +349,7 @@ fn project_rtl_ports(
         .iter()
         .filter(|p| p.ring.is_none() && p.cat.is_stream())
         .flat_map(|p| controls.kernel_arg_names(p, design.target));
-    let bases = master_widths(&module, &rtl_path, streams)?;
+    let bases = master_widths(&module, rtl_path, streams)?;
     let ports = build_kernel_xml_ports(design.target, ports, controls, &bases);
     Ok((module, ports))
 }
@@ -529,27 +552,19 @@ impl PlPackage<'_> {
         }
         let device = resolve_device_settings(root, &self.state.flow)?;
         let rtl = root.join("rtl");
-        let overlay = || {
-            overlays.map_or(Ok(()), |paths| {
-                super::apply_pack_overlays(self.work_dir, &rtl, self.design, paths)
-            })
-        };
+        super::require_rtl(&rtl, target)?;
+        let prepare = |device| prepare_package_inputs(&self, device, &rtl, overlays);
         if target == Target::XilinxSlash {
-            overlay()?;
-            super::require_rtl(&rtl, target)?;
             let report = self.work_dir.join("report.yaml");
             super::require_file(&report, "TAPA report (run `tapa synth` first)")?;
             super::require_extension(output, "zip", "SLASH package output")?;
-            let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, &rtl, None)?;
+            let (inputs, _staged_rtl) = prepare(device)?;
             let packaged = pack_ip(runner, &inputs)?;
             write_slash_zip(output, &packaged, &report, &self.state.snapshot(plan))?;
             return Ok(crate::util::utf8(output));
         }
         let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period)?;
-        super::require_rtl(&rtl, target)?;
-        overlay()?;
-        let reports = overlays.map(|_| (self.work_dir, self.state));
-        let (inputs, _staged_rtl) = prepare_package_inputs(self.design, device, &rtl, reports)?;
+        let (inputs, _staged_rtl) = prepare(device)?;
         let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(output))?;
         let Some((output, partition)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
@@ -812,7 +827,7 @@ mod tests {
         state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
         let top = &state.graph.tasks["Top"];
         let (module, mut ports) = project_rtl_ports(
-            dir.path(),
+            &path,
             &state.graph,
             &top.ports,
             &top.control_names(state.graph.target),
@@ -823,9 +838,8 @@ mod tests {
             bases.into_keys().collect::<Vec<_>>(),
             ["A", "A_tapa", "a", "b"]
         );
-        let staged = stage_master_aliases(dir.path(), "Top", &module, &mut ports)
-            .unwrap()
-            .unwrap();
+        let aliased = aliased_top(&module, &mut ports).unwrap().unwrap();
+        let staged = stage_top(dir.path(), "Top", &aliased).unwrap();
         assert_eq!(ports[3].port, "b_tapa_tapa");
         assert_eq!(ports[3].width, 64);
         assert_eq!(ports[4].name, "m_axi_b");
@@ -1068,6 +1082,24 @@ mod tests {
             assert!(matches!(error, CliError::Floorplan(_)), "{error}");
             assert_eq!(fs_err::read(&top_rtl).unwrap(), original, "{target:?}");
         }
+
+        // The last source for each filename determines the packaged interface,
+        // even when that source is the original file.
+        let state = packaging_state();
+        crate::state::work::store(dir.path(), &state).unwrap();
+        fs_err::write(&args.custom_rtl[0], "module Helper; endmodule\n").unwrap();
+        let run = |paths: &[PathBuf]| {
+            package(dir.path(), &state, None).write(
+                &mock_pack_runner(),
+                &dir.path().join("checked.xo"),
+                RtlSource::Published(paths),
+            )
+        };
+        let error = run(&args.custom_rtl).expect_err("missing Top").to_string();
+        assert!(error.contains("Helper") && error.contains("Top"), "{error}");
+        assert_eq!(fs_err::read(&top_rtl).unwrap(), original);
+        run(&[args.custom_rtl[0].clone(), top_rtl.clone()]).unwrap();
+        assert_eq!(fs_err::read(&top_rtl).unwrap(), original);
     }
 
     #[test]

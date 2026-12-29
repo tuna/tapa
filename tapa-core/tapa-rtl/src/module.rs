@@ -78,13 +78,20 @@ impl VerilogModule {
     /// Parse a Verilog module from source text, extracting ports,
     /// parameters, and body signal declarations.
     pub fn parse(source: &str) -> Result<Self, ParseError> {
-        parser::parse_module(source, None)
+        parser::parse_module(source, parser::Selection::First)
     }
 
     /// Prefer the named module in a file of helpers. Preserve the surrounding
     /// source on emission. If absent, parse the first module as usual.
     pub fn parse_top(source: &str, name: &str) -> Result<Self, ParseError> {
-        parser::parse_module(source, Some(name))
+        parser::parse_module(source, parser::Selection::Prefer(name))
+    }
+
+    /// Require the named task module in an HLS or packaging input.
+    /// Preserve surrounding helpers and guards. Code generation emits a
+    /// fresh header for an unguarded task starting the file.
+    pub fn parse_task(source: &str, name: &str) -> Result<Self, ParseError> {
+        parser::parse_module(source, parser::Selection::Task(name))
     }
 
     /// The original Verilog source, including later modules and trailing text.

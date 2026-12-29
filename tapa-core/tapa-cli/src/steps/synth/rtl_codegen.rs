@@ -34,18 +34,12 @@ pub(super) fn read_module(
         .find(|f| f.file_name().and_then(|name| name.strip_suffix(".v")) == Some(task_name))
         .ok_or_else(missing)?;
     let source = fs::read_to_string(module_path)?;
-    let mut parsed = VerilogModule::parse(&source).map_err(|e| {
+    let mut parsed = VerilogModule::parse_task(&source, task_name).map_err(|e| {
         CliError::Codegen(format!(
             "cannot parse HLS Verilog `{}` for task `{task_name}`: {e}",
             module_path.as_str(),
         ))
     })?;
-    if parsed.name != task_name {
-        return Err(CliError::Codegen(format!(
-            "HLS top file `{}` declares module `{}` instead of the expected `{task_name}`",
-            module_path, parsed.name,
-        )));
-    }
     let target = if task_name == top {
         target
     } else {
@@ -84,13 +78,14 @@ fn attach_bindings(
         .map(|pin| (tapa_rtl::module::identifier(&pin.name), pin.direction))
         .collect();
     let report = fs::read(xml)?;
+    let name = tapa_rtl::module::identifier(&module.name);
     let has_pin = |pin: &str, dir: tapa_protocol::PortDir| pins.get(pin) == Some(&dir.into());
     if target == Target::XilinxHls {
-        let (fifos, leaf) = report::port_bindings(&report, &module.name, task, has_pin)?;
+        let (fifos, leaf) = report::port_bindings(&report, name, task, has_pin)?;
         module.fifos = fifos.into();
         module.leaf_ports = leaf.map(Into::into);
     } else {
-        let mut renames = report::axis_renames(&report, &module.name, task, target, has_pin)?;
+        let mut renames = report::axis_renames(&report, name, task, target, has_pin)?;
         // TKEEP can be absent. Check the entire permutation before editing
         // any pin, including when one source is another lane's destination.
         renames.retain(|pin, _| pins.contains_key(pin.as_str()));
@@ -472,7 +467,7 @@ mod tests {
         fs::create_dir(root.join("report")).unwrap();
         fs::write(
             root.join("verilog/generated/Add.v"),
-            "module Add(input [32:0] bus_dout, input bus_empty_n, output bus_read); endmodule",
+            "module Helper; endmodule\nmodule \\Add (input [32:0] bus_dout, input bus_empty_n, output bus_read); endmodule",
         )
         .unwrap();
         fs::write(

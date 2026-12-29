@@ -201,7 +201,7 @@ require `xilinx-slash` and use the built-in table.
 | `--keep-hls-work-dir` | Keep each task's Vitis HLS project under `hls/<task>/project` for debugging. Retries share this directory. A fresh HLS run clears it first and stops if cleanup fails. |
 | `--skip-hls-based-on-mtime` | Reuse existing Verilog when sources and headers are older than the output and the recorded HLS script, source list, and compiler flags match. TAPA resolves relative source and include paths once per task before checking the cache or launching any HLS workers. TAPA reruns HLS if `<task>.v` cannot be parsed as the named module or if the cached report has an invalid achieved clock period or a mismatched task, part or target clock. Output from versions without recorded settings must be regenerated. |
 | `--require-hls-cache` | With `--skip-hls-based-on-mtime`, fail without running HLS if the cached output is missing, stale or unusable, including an invalid task module or incompatible csynth report. |
-| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output, a parseable `<task>.v` declaring the task module and reports matching the requested task, part and clock. Fails without running HLS. Clears prior HLS cache settings for each fixture so normal cache reuse requires fresh synthesis. Conflicts with `--skip-hls-based-on-mtime`. |
+| `--hls-fixtures` | Use hand-authored test fixtures already staged under `hls/<task>/{report,verilog}`. Requires fresh output, a parseable `<task>.v` declaring the task by its literal Verilog name (plain or escaped, with helpers allowed before or after it) and reports matching the requested task, part and clock. Fails without running HLS. Clears prior HLS cache settings for each fixture so normal cache reuse requires fresh synthesis. Conflicts with `--skip-hls-based-on-mtime`. |
 | `--other-hls-configs TCL` | Extra Tcl appended verbatim to every generated HLS script. |
 | `--override-report-schema-version VERSION` | Stamp `report.json` and `report.yaml` with this schema version instead of the built-in one. For testing report consumers. |
 
@@ -426,6 +426,12 @@ Before copying custom RTL for an XO or SLASH package, `pack` requires a
 target part and a positive clock period in `tapa.json`. SLASH reports
 missing settings and zero clock periods before checking overlay files or
 the synthesis report. Rerun `tapa synth` to restore the device settings.
+
+Later `--custom-rtl` inputs win when filenames repeat. For XO and SLASH
+packages, `pack` checks the final top and any ring control registers for
+`kernel.xml` before replacing files in `rtl/`. The top file must declare
+the top module by its literal name. Helpers can precede it. A macro
+cannot stand in for the module name.
 
 With an active floorplan, `pack` checks the saved stream, AXI and control
 routes in `tapa.json`. Placements, paths and resource usage must fit the

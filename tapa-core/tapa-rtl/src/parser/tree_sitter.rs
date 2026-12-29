@@ -477,8 +477,15 @@ fn parse_failure(name: Option<&str>, message: impl Into<String>) -> ParseError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Selection<'a> {
+    First,
+    Prefer(&'a str),
+    Task(&'a str),
+}
+
 /// Parse a TAPA-generated Verilog module, extracting all interface elements.
-pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule, ParseError> {
+pub fn parse_module(src: &str, selection: Selection<'_>) -> Result<VerilogModule, ParseError> {
     const BAD_HEADER: &str = "module header: tree-sitter failed to extract header";
     if src.trim().is_empty() {
         return Err(ParseError::EmptyInput);
@@ -490,17 +497,22 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         let name = broken_header_name(root, src).ok_or(ParseError::NoModuleFound)?;
         return Err(parse_failure(Some(name), BAD_HEADER));
     };
-    if children_of(root)
-        .take_while(|child| child.end_byte() <= first.start_byte())
-        .any(|child| !is_preamble_trivia(child, src))
-    {
-        return Err(ParseError::NoModuleFound);
+    let mut guarded = false;
+    for node in children_of(root).take_while(|node| node.end_byte() <= first.start_byte()) {
+        if !is_preamble_trivia(node, src) {
+            return Err(ParseError::NoModuleFound);
+        }
+        guarded |= node.kind() == "conditional_compilation_directive";
     }
 
     // Even a broken header may leave a module name for diagnostics.
     let module_name = |node| identifiers(module_header(node).unwrap_or(node), src).next();
-    let selected = preferred
-        .and_then(|top| modules.find(|&node| module_name(node).map(identifier) == Some(top)));
+    let selected = match selection {
+        Selection::First => None,
+        Selection::Prefer(top) | Selection::Task(top) => {
+            modules.find(|&node| module_name(node).map(identifier) == Some(top))
+        }
+    };
     let module = selected.unwrap_or(first);
     let header = module_header(module);
     let name = module_name(module);
@@ -511,12 +523,41 @@ pub fn parse_module(src: &str, preferred: Option<&str>) -> Result<VerilogModule,
         return Err(parse_failure(name, BAD_HEADER));
     };
 
+    if let Selection::Task(expected) = selection {
+        if selected.is_none() {
+            return Err(parse_failure(Some(name), format!("expected `{expected}`")));
+        }
+        if children_of(header)
+            .take_while(|node| text_of(*node, src) != name)
+            .any(|node| node.is_error())
+        {
+            return Err(parse_failure(
+                Some(name),
+                "expected a literal task module name",
+            ));
+        }
+    }
+
+    // Preserve surrounding declarations. A standalone task receives
+    // the same fresh header as a plain interface parse.
+    let keep_prefix = selected.is_some()
+        && (module != first || guarded || matches!(selection, Selection::Prefer(_)));
+    extract_module(root, module, header, name, src, keep_prefix)
+}
+
+fn extract_module(
+    root: Node,
+    module: Node,
+    header: Node,
+    name: &str,
+    src: &str,
+    keep_prefix: bool,
+) -> Result<VerilogModule, ParseError> {
     let (body, tail_start) = super::inspection::source_ranges(root, module, header, src)
         .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
-    // Keep helper modules, attributes and lifetime qualifiers up to the
-    // selected name. An ordinary interface parse writes a fresh header.
-    let start = selected
-        .and_then(|_| src.substr_range(name))
+    let start = src
+        .substr_range(name)
+        .filter(|_| keep_prefix)
         .map_or(0, |span| span.start);
     let mut parsed = VerilogModule {
         name: name.into(),

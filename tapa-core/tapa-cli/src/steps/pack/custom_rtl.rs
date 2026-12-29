@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use tapa_rtl::module::identifier;
 use tapa_rtl::port::{Direction, Width};
 use tapa_rtl::VerilogModule;
 
@@ -17,21 +18,15 @@ pub(super) fn apply_pack_overlays(
     work_dir: &Path,
     rtl_dir: &Path,
     design: &tapa_ir::Design,
-    paths: &[PathBuf],
+    files: &[PathBuf],
 ) -> Result<()> {
     let templates = template_ports(design);
     let generated = work_dir.join("template");
-    let files = expand_custom_rtl_paths(paths)?;
-    if !files.is_empty() && !rtl_dir.is_dir() {
-        return Err(CliError::InvalidArg(format!(
-            "--custom-rtl requires the RTL directory `{}` to exist",
-            rtl_dir.display()
-        )));
-    }
-    for path in &files {
-        check_custom_rtl_format(path, &generated, &templates);
-    }
+    // Read all sources before replacing a destination. A later input
+    // may be the original RTL file itself or one of its aliases.
+    let mut staged = BTreeMap::new();
     for src in files {
+        check_custom_rtl_format(src, &generated, &templates);
         let file_name = src.file_name().ok_or_else(|| {
             CliError::InvalidArg(format!(
                 "--custom-rtl path `{}` has no file name",
@@ -39,7 +34,9 @@ pub(super) fn apply_pack_overlays(
             ))
         })?;
         let dest = rtl_dir.join(file_name);
-        if tapa_xilinx::copy_file(&src, &dest)? {
+        let temp = tempfile::NamedTempFile::new_in(rtl_dir)?.into_temp_path();
+        tapa_xilinx::copy_file(src, &temp)?;
+        if staged.insert(dest.clone(), temp).is_some() || dest.try_exists()? {
             log::info!("custom-rtl: using {} for {}", src.display(), dest.display());
         } else {
             log::info!(
@@ -48,6 +45,9 @@ pub(super) fn apply_pack_overlays(
                 src.display()
             );
         }
+    }
+    for (dest, temp) in staged {
+        temp.persist(dest).map_err(|e| e.error)?;
     }
     warn_unimplemented_templates(&templates, &generated, rtl_dir);
     Ok(())
@@ -81,7 +81,7 @@ fn warn_unimplemented_templates(templates: &Templates<'_>, generated: &Path, rtl
 }
 
 /// Preserve CLI and directory walk order so later replacements win.
-fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(super) fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for path in paths {
         let name = path.display();
@@ -113,7 +113,12 @@ fn module_port_shape(module: &VerilogModule) -> BTreeMap<&str, (Direction, Optio
     module
         .ports
         .iter()
-        .map(|port| (port.name.as_str(), (port.direction, port.width.as_ref())))
+        .map(|port| {
+            (
+                identifier(&port.name),
+                (port.direction, port.width.as_ref()),
+            )
+        })
         .collect()
 }
 
@@ -134,10 +139,11 @@ fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates<
     let Ok(module) = VerilogModule::parse_top(&src, top) else {
         return log::warn!("custom-rtl: skipping format check for unparsable verilog {file}");
     };
-    if !templates.contains_key(module.name.as_str()) {
+    let name = identifier(&module.name);
+    if !templates.contains_key(name) {
         return;
     }
-    let template = generated.join(format!("{}.v", module.name));
+    let template = generated.join(format!("{name}.v"));
     let Ok(src) = fs_err::read_to_string(&template) else {
         return log::warn!(
             "custom-rtl: cannot check {file} because placeholder {} is missing",
@@ -186,7 +192,8 @@ mod tests {
             write(&helper, "module Helper(); endmodule\n");
             write(&sub.join("nested/Other.v"), "module Other(); endmodule\n");
 
-            apply_pack_overlays(work, &rtl, &design, &[helper, sub]).unwrap();
+            let files = expand_custom_rtl_paths(&[helper, sub]).unwrap();
+            apply_pack_overlays(work, &rtl, &design, &files).unwrap();
             for name in ["Helper", "Other"] {
                 let body = fs_err::read_to_string(rtl.join(format!("{name}.v"))).unwrap();
                 assert_eq!(body, format!("module {name}(); endmodule\n"), "{target:?}");
@@ -241,7 +248,8 @@ mod tests {
         assert_eq!(fs_err::read_to_string(&src).unwrap(), body);
         let design = crate::testutil::synthed_vadd_state().graph;
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
-            apply_pack_overlays(dir.path(), &rtl_dir, &design, std::slice::from_ref(path))
+            let files = expand_custom_rtl_paths(std::slice::from_ref(path)).unwrap();
+            apply_pack_overlays(dir.path(), &rtl_dir, &design, &files)
                 .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),

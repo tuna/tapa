@@ -79,14 +79,14 @@ impl<D: Borrow<Design>> TopologyWithRtl<D> {
 
     /// Attach a parsed HLS module to the task it declares.
     pub fn attach_module(&mut self, module: VerilogModule) -> Result<(), CodegenError> {
-        let name = &module.name;
+        let name = tapa_rtl::module::identifier(&module.name);
         if !self.design.borrow().tasks.contains_key(name) {
             return Err(CodegenError::TaskNotFound(module.name));
         }
         if self.module_map.contains_key(name) {
             return Err(CodegenError::ModuleAlreadyAttached(module.name));
         }
-        self.module_map.insert(name.clone(), module.into());
+        self.module_map.insert(name.to_owned(), module.into());
         Ok(())
     }
 }
@@ -117,7 +117,7 @@ mod tests {
             attach("module unknown(); endmodule"),
             Err(CodegenError::TaskNotFound(_))
         ));
-        attach("module child_a(input x); endmodule").unwrap();
+        attach(r"module \child_a (input x); endmodule").unwrap();
         assert!(matches!(
             attach("module child_a(); endmodule"),
             Err(CodegenError::ModuleAlreadyAttached(_))

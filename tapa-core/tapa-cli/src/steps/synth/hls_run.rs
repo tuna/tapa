@@ -93,8 +93,9 @@ pub fn run_hls_for_tasks(
     let mut pending = Vec::new();
     let mut rtl = TopologyWithRtl::from(design);
     let mut include = |(module, files): (tapa_rtl::VerilogModule, _)| {
-        inputs.insert(module.name.clone(), files);
-        rtl.module_map.insert(module.name.clone(), module.into());
+        let task = tapa_rtl::module::identifier(&module.name);
+        inputs.insert(task.to_owned(), files);
+        rtl.module_map.insert(task.to_owned(), module.into());
     };
     let design = &mut rtl.design;
     let top = &design.top;
