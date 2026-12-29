@@ -118,9 +118,9 @@ projects.
 An upper task can declare channels, constants and local
 [sequences](../reference/api.md#tapaseq), use `assert`, and construct one
 task chain. A local copy of an `mmap` has no parent port to wire. Pass
-the parameter itself. Keep earlier bindings unchanged when declaring
-a new one. For example, `tapa::seq other{++next.pos};` advances `next` in
-simulation while hardware still uses its declared start.
+the parameter itself. Keep earlier bindings unchanged in both declaration
+initializers and the task chain. For example, `tapa::seq other{++next.pos};`
+advances `next` in simulation while hardware still uses its declared start.
 
 ### Binding scalars to a child
 

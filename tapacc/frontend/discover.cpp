@@ -13,6 +13,7 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include "classify.h"
@@ -96,17 +97,61 @@ static bool Unevaluated(const clang::Stmt* node, const clang::Stmt*) {
                    clang::ExpressionTraitExpr>(node);
 }
 
+static const clang::Expr* WriteTarget(const clang::Stmt* stmt) {
+  if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(stmt))
+    return op->isAssignmentOp() ? op->getLHS() : nullptr;
+  if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(stmt))
+    return op->isIncrementDecrementOp() ? op->getSubExpr() : nullptr;
+  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(stmt)) {
+    const auto* fn = call->getDirectCallee();
+    const auto op = fn ? fn->getOverloadedOperator() : clang::OO_None;
+    if (clang::CXXOperatorCallExpr::isAssignmentOp(op) ||
+        op == clang::OO_PlusPlus || op == clang::OO_MinusMinus) {
+      const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+      return member ? member->getImplicitObjectArgument() : call->getArg(0);
+    }
+  }
+  return nullptr;
+}
+
+// A temporary or lambda-local value is private. A reference or a field,
+// such as a sequence's pos, can write through to an existing binding.
+static bool WritesObject(const clang::FunctionDecl* owner,
+                         const clang::Expr* target) {
+  if (!target || target->getType().isConstQualified()) return false;
+  auto& ctx = owner->getASTContext();
+  target = Referent(target, ctx);
+  while (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
+    target = Referent(member->getBase(), ctx);
+  if (const auto* ref = llvm::dyn_cast<clang::DeclRefExpr>(target)) {
+    const auto* var = llvm::dyn_cast<clang::VarDecl>(ref->getDecl());
+    return !var || !var->isLocalVarDeclOrParm() ||
+           var->getDeclContext() == owner || var->getType()->isReferenceType();
+  }
+  // A nested assignment is checked at its own site. It can return a
+  // reference to a temporary, as in ++(Count{0} = 3).pos.
+  return target->isLValue() && !WriteTarget(target);
+}
+
 // Each lambda contributes its invokes when called. Collect the executable
 // sites, then splice nested bodies into their callers in execution order.
-static clang::SourceLocation CheckFlow(SourceFunction& source) {
+static clang::SourceLocation CheckFlow(SourceFunction& source,
+                                       bool constant = false) {
   using Site = const clang::Stmt*;
   llvm::SmallDenseMap<Site, Site, 8> sites;
+  llvm::SmallPtrSet<Site, 4> writes;
   llvm::SmallVector<const clang::FunctionDecl*, 2> scopes;
   VisitStatements(
       source.chain,
       [&](Site node, Site) {
         if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
           scopes.push_back(lambda->getCallOperator());
+        // A constant initializer cannot modify an existing scalar. An
+        // overloaded assignment between empty analysis handles can look
+        // constant here but replace a queue in simulation.
+        if ((!constant || llvm::isa<clang::CallExpr>(node)) &&
+            WritesObject(source.decl, WriteTarget(node)))
+          writes.insert(node);
         if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
           const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
               call->getDirectCallee());
@@ -117,18 +162,21 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
         }
       },
       Unevaluated);
+  if (writes.empty() && source.calls.empty()) return {};
   scopes.push_back(source.decl);
 
   using Calls = std::list<SourceFunction::Call>;
   llvm::SmallMapVector<Site, Calls, 8> pending;
   for (const auto& call : source.calls) pending[call.invoke].push_back(call);
   Calls order;
+  clang::CFG::BuildOptions options;
+  if (!writes.empty()) options.setAllAlwaysAdd();
   for (const auto* scope : scopes) {
-    // Only analyze the task statement. Hardware drops surrounding asserts.
+    // Analyze just this initializer or task chain. Hardware drops asserts.
     auto* body = scope == source.decl ? const_cast<clang::Expr*>(source.chain)
                                       : scope->getBody();
     const auto cfg =
-        clang::CFG::buildCFG(scope, body, &scope->getASTContext(), {});
+        clang::CFG::buildCFG(scope, body, &scope->getASTContext(), options);
     if (!cfg) return scope->getBeginLoc();
     clang::CFGPostDomTree dom(cfg.get());
     // Components arrive in reverse topological order. Every path from the
@@ -138,7 +186,10 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
         for (const auto& element : llvm::reverse(*block)) {
           const auto stmt = element.getAs<clang::CFGStmt>();
           if (!stmt) continue;
-          auto part = pending.find(sites.lookup(stmt->getStmt()));
+          Site site = sites.lookup(stmt->getStmt());
+          if (writes.contains(stmt->getStmt()) || writes.contains(site))
+            writes.insert(body);
+          auto part = pending.find(site);
           if (part == pending.end()) continue;
           if (part->second.empty() || it.hasCycle() ||
               !dom.dominates(block, &cfg->getEntry()))
@@ -155,8 +206,18 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
     source.hidden = true;
     return site->getBeginLoc();
   }
+  source.writes_binding = writes.contains(source.chain);
   source.calls.assign(order.begin(), order.end());
   return {};
+}
+
+bool SourceFunction::WritesBinding(const clang::Expr* expr,
+                                   bool constant) const {
+  if (expr == chain) return writes_binding;
+  SourceFunction local;
+  local.decl = decl;
+  local.chain = expr;
+  return CheckFlow(local, constant).isValid() || local.writes_binding;
 }
 
 bool SourceFunction::Bind(const clang::FunctionDecl* func) {
@@ -188,6 +249,8 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
           {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
                      : nullptr});
       subtree = node;
+    } else if (!check_flow && WriteTarget(node)) {
+      check_flow = true;
     }
     // Postorder visits a parent after all its children. Carry the latest
     // invoke up to its ancestors, even through casts and comma expressions.

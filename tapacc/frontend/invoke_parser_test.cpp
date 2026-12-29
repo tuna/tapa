@@ -839,9 +839,9 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
 
-TEST(InvokeParser, AnUnusedDeclarationCannotChangeLaterBindings) {
-  // Simulation passes 4 and 17 and uses the same queue twice. Dropping the
-  // initializers would bind 3, the original input, and two separate FIFOs.
+TEST(InvokeParser, UpperStatementsCannotChangeLaterBindings) {
+  // Simulation passes 4 and 19 and uses the same queue twice. Dropping the
+  // writes would bind 3, the original input and two separate FIFOs.
   const auto run = Analyze("initializer_writes", R"cpp(
 #define ADVANCE(counter) ++(counter).pos
     void Send(tapa::ostream<int>& out, int value) {}
@@ -850,16 +850,18 @@ TEST(InvokeParser, AnUnusedDeclarationCannotChangeLaterBindings) {
       tapa::seq next{3};
       tapa::seq first{ADVANCE(next)};
       tapa::seq second{n = 17};
+      tapa::seq third{[&] { return ++n; }()};
+      tapa::seq inert{false ? ++n : 0};
       tapa::stream<int> q, r;
       const int ignored = (q = r, 0);
-      tapa::task()
+      (++n, tapa::task())
           .invoke(Send, q, static_cast<tapa::seq&&>(next))
           .invoke(Read, q)
           .invoke(Send, r, n)
           .invoke(Read, r);
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(3));
+  ASSERT_THAT(run.diags, SizeIs(5));
   EXPECT_THAT(run.diags, Each(HasSubstr("computes outside its invokes")));
 }
 

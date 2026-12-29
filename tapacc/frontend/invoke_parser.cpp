@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "clang/AST/DeclTemplate.h"
-#include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Lex/Lexer.h"
@@ -432,101 +431,36 @@ struct UpperTaskContext {
   }
 };
 
-// An unused declaration can change a later binding. Check assignments and
-// increments while allowing ordinary construction and reference forwarding.
-struct InitializerWrites : clang::ConstEvaluatedExprVisitor<InitializerWrites> {
-  using ConstEvaluatedExprVisitor::ConstEvaluatedExprVisitor;
-  bool found = false;
-
-  // A constant expression can write to a temporary. Follow a reference or
-  // a field such as a sequence's pos to the underlying object. An opaque
-  // call returning an lvalue does not establish that identity.
-  void Check(const clang::Expr* target) {
-    if (target->getType().isConstQualified()) return;
-    target = Referent(target, Context);
-    while (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
-      target = Referent(member->getBase(), Context);
-    found |= target->isLValue() && !llvm::isa<clang::CallExpr>(target);
-  }
-
-  void VisitUnaryOperator(const clang::UnaryOperator* op) {
-    if (op->isIncrementDecrementOp()) Check(op->getSubExpr());
-    if (!found) VisitStmt(op);
-  }
-
-  void VisitCallExpr(const clang::CallExpr* call) {
-    const auto* fn = call->getDirectCallee();
-    const auto op = fn ? fn->getOverloadedOperator() : clang::OO_None;
-    if (clang::CXXOperatorCallExpr::isAssignmentOp(op) ||
-        op == clang::OO_PlusPlus || op == clang::OO_MinusMinus) {
-      const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
-      Check(member ? member->getImplicitObjectArgument() : call->getArg(0));
-    }
-    if (!found) ConstEvaluatedExprVisitor::VisitCallExpr(call);
-  }
-
-  void VisitBinaryOperator(const clang::BinaryOperator* op) {
-    if (op->isAssignmentOp()) Check(op->getLHS());
-    if (found) return;
-    if (op->isLogicalOp()) {
-      const auto test = op->getLHS()->getIntegerConstantExpr(Context);
-      if (test && test->isZero() == (op->getOpcode() == clang::BO_LAnd))
-        return Visit(op->getLHS());
-    }
-    VisitStmt(op);
-  }
-
-  void VisitConditionalOperator(const clang::ConditionalOperator* cond) {
-    if (auto test = cond->getCond()->getIntegerConstantExpr(Context)) {
-      Visit(cond->getCond());
-      return Visit(test->isZero() ? cond->getFalseExpr() : cond->getTrueExpr());
-    }
-    VisitStmt(cond);
-  }
-};
-
-// Hardware keeps only an upper task's channel declarations and invokes, so a
-// statement that computes would run in software simulation and silently
-// vanish from the RTL; an upper task instantiated from a template is not
-// lowered at all. Report both. Constants (constexpr, or const with a constant
-// initializer), declarations that declare no variable, and `assert`s, which
-// hardware drops as an NDEBUG build does, compute nothing and stay allowed.
-bool IsPassiveDecl(clang::ASTContext& ctx, const clang::Decl* decl) {
-  const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
-  if (!var || var->isConstexpr()) return true;
-  const bool handle = ClassifyTapaType(var->getType()) != TapaKind::kNotTapa;
-  const clang::Expr* init = var->getInit();
-  if (!init) return handle;
-  if (!handle &&
-      (!var->getType().isConstQualified() || !init->isEvaluatable(ctx)))
-    return false;
-  // Even a constant initializer can contain assignment between empty
-  // analysis stubs. In simulation that assignment replaces a queue.
-  InitializerWrites writes(ctx);
-  writes.Visit(init);
-  return !writes.found;
-}
-
-bool IsPassiveStmt(clang::ASTContext& ctx, const clang::Stmt* stmt) {
+// Hardware keeps channels, constants and the task statement. Assertions
+// disappear as in an NDEBUG build. Executed writes can change a later
+// binding even when an initializer appears to yield a constant.
+bool IsPassiveStmt(const SourceFunction& source, const clang::Stmt* stmt) {
+  const auto& ctx = source.decl->getASTContext();
   if (llvm::isa<clang::NullStmt>(stmt)) return true;
-  const clang::SourceLocation begin = stmt->getBeginLoc();
+  const auto begin = stmt->getBeginLoc();
   if (begin.isMacroID() &&
       clang::Lexer::getImmediateMacroName(begin, ctx.getSourceManager(),
-                                          ctx.getLangOpts()) == "assert") {
+                                          ctx.getLangOpts()) == "assert")
     return true;
-  }
-  if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(stmt)) {
+  if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(stmt))
     return ret->getRetValue() == nullptr;
-  }
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
-    for (const clang::Decl* decl : decls->decls()) {
-      if (!IsPassiveDecl(ctx, decl)) return false;
+    for (const auto* decl : decls->decls()) {
+      const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
+      if (!var || var->isConstexpr()) continue;
+      const bool constant = var->hasConstantInitialization();
+      const auto* init = var->getInit();
+      if (ClassifyTapaType(var->getType()) == TapaKind::kNotTapa &&
+          (!var->getType().isConstQualified() || !init ||
+           (!constant && !init->isEvaluatable(ctx))))
+        return false;
+      if (init && source.WritesBinding(init, constant)) return false;
     }
     return true;
   }
   const auto* expr = llvm::dyn_cast<clang::Expr>(stmt);
-  return expr != nullptr &&
-         ClassifyTapaType(expr->getType()) == TapaKind::kTask;
+  return expr && ClassifyTapaType(expr->getType()) == TapaKind::kTask &&
+         !source.WritesBinding(expr);
 }
 
 // Each declarator of a top-level statement can introduce a FIFO or a FIFO
@@ -793,18 +727,18 @@ void DiagnoseTaskBody(const SourceFunction& function) {
   if (!body) return;
   auto& ctx = func->getASTContext();
   for (const auto* child : body->children()) {
-    if (child == first) continue;
-    VisitStatements(child, [&](const auto* stmt, const auto*) {
-      const auto* invoke = TapaInvoke(stmt);
-      if (!invoke) return;
-      ErrorAt(ctx, invoke->getExprLoc(),
-              "task '%0' invokes a task outside the first tapa::task() "
-              "statement of its body; hardware instantiates only that "
-              "statement's invokes and runs any other as a plain call, "
-              "so chain every invoke onto one tapa::task() statement")
-          .AddString(func->getNameAsString());
-    });
-    if (!first || IsPassiveStmt(ctx, child)) continue;
+    if (child != first)
+      VisitStatements(child, [&](const auto* stmt, const auto*) {
+        const auto* invoke = TapaInvoke(stmt);
+        if (!invoke) return;
+        ErrorAt(ctx, invoke->getExprLoc(),
+                "task '%0' invokes a task outside the first tapa::task() "
+                "statement of its body; hardware instantiates only that "
+                "statement's invokes and runs any other as a plain call, "
+                "so chain every invoke onto one tapa::task() statement")
+            .AddString(func->getNameAsString());
+      });
+    if (!first || IsPassiveStmt(function, child)) continue;
     ErrorAt(ctx, child->getBeginLoc(),
             "upper task '%0' computes outside its invokes; hardware "
             "keeps only its channel declarations and invokes, so "
