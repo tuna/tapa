@@ -591,6 +591,7 @@ impl TaskGraph {
         edges: impl Fn(&'g Task) -> I,
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
+        let mut forwarded = BTreeMap::new();
         self.walk_hierarchy(roots, edges, |name, task, children| {
             for (index, port) in task.ports.iter().enumerate() {
                 port.validate_channels(name, index)?;
@@ -620,7 +621,7 @@ impl TaskGraph {
                     ports.add(name, def);
                 }
             }
-            ports.check_connections(name, task)?;
+            ports.check_wiring(name, task, Some(&mut forwarded))?;
             Ok(result)
         })
     }
@@ -750,6 +751,15 @@ impl<'g> PortDeclarations<'g> {
     /// # Errors
     /// Reports conflicts with a declared interface, FIFO or peer endpoint.
     pub fn check_connections(&self, owner: &str, task: &'g Task) -> Result<(), ParseError> {
+        self.check_wiring(owner, task, None)
+    }
+
+    fn check_wiring(
+        &self,
+        owner: &'g str,
+        task: &'g Task,
+        mut forwarded: Option<&mut BTreeMap<(&'g str, &'g str), &'g Port>>,
+    ) -> Result<(), ParseError> {
         task.check_streams(owner, |raw, fifo| {
             let binding = self.binding(owner, raw);
             let array = self.is_array(binding.invocation.0, binding.port_name, binding.port)
@@ -757,8 +767,24 @@ impl<'g> PortDeclarations<'g> {
                     self.is_array(owner, source, binding.parent_port)
                         && (binding.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
                 });
-            binding.validate(owner, fifo, self, array)?;
-            Ok(binding.port.map(|port| (port.width, port.frame)))
+            // An omitted intermediate declaration still carries the nearest
+            // known stream shape up to its caller.
+            let port = binding.port.or_else(|| {
+                binding.argument.stream_endpoint()?;
+                let key = (binding.invocation.0, binding.port_name);
+                forwarded.as_ref()?.get(&key).copied()
+            });
+            binding.validate(owner, fifo, self, array, port)?;
+            if binding.parent_port.is_none() && fifo.is_none_or(|f| f.depth.is_none()) {
+                if let (Some(index), Some(p), Some((name, _))) = (
+                    forwarded.as_deref_mut(),
+                    port,
+                    binding.argument.stream_endpoint(),
+                ) {
+                    index.insert((owner, name), p);
+                }
+            }
+            Ok(port.map(|p| (p.width, p.frame)))
         })
     }
 
@@ -807,13 +833,15 @@ impl Port {
 
 impl<'g> PortBinding<'g> {
     /// Check both ends of a binding. Only a partial RTL graph can omit
-    /// declarations. A forwarded port and its FIFO can both carry information.
+    /// declarations. An inferred data port supplies an element width.
+    /// Only the immediate declaration constrains the formal name and kind.
     fn validate(
         self,
         owner: &str,
         fifo: Option<&InterconnectDefinition>,
         ports: &PortDeclarations<'g>,
         source_graph: bool,
+        data_port: Option<&Port>,
     ) -> Result<(), ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
@@ -873,7 +901,10 @@ impl<'g> PortBinding<'g> {
                     port.name
                 )
             }
-            (Some(port), Some(parent), _) if port.width != parent.width => {
+            (_, Some(parent), _) => {
+                let Some(port) = data_port.filter(|p| p.width != parent.width) else {
+                    return Ok(());
+                };
                 let kind = if port.cat.is_stream() {
                     "stream"
                 } else {
@@ -975,7 +1006,7 @@ impl Task {
                 Some(_) => child_frames(child)?.get(name).copied(),
                 None => None,
             };
-            binding.validate(task, fifo, ports, true)?;
+            binding.validate(task, fifo, ports, true, binding.port)?;
             let (Some(stream), Some(port)) = (source, binding.port) else {
                 return Ok(None);
             };

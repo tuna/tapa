@@ -787,9 +787,10 @@ direct lowering of a typed graph check the declared channel count and lane
 indices, even when an argument claims to be a scalar or carries a constant.
 A stored FIFO has one logical element width. Both declared endpoints
 must agree before flattening or RTL generation, even if the module
-headers use the same padded pin width. A physical graph may leave
-ports unspecified for inference from RTL and resize a named scalar at
-a destination register.
+headers use the same padded pin width. A physical graph may omit
+intermediate port declarations. A known stream width still applies
+through those forwarding calls. RTL can supply missing pin information,
+and a destination register can resize a named scalar.
 
 A depthless FIFO cannot extend an array. Exact port declarations
 and local FIFOs with storage keep their own names. Frame and ring

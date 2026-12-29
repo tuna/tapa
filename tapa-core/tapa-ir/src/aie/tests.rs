@@ -319,6 +319,25 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
 }
 
 #[test]
+fn an_inferred_upper_port_cannot_change_stream_word_counts() {
+    // The physical API can omit the intermediate declaration of Relay.q.
+    let mut g = graph(json!({
+        "Top": {"level": "upper", "synth": "aie",
+            "tasks": {"Emit": [{"args": {"out": arg("wire", "ostream")}}],
+                      "Relay": [{"position": 1, "args": {"q": arg("wire", "istream")}}]},
+            "fifos": {"wire": fifo(8, ("Emit", 0), ("Relay", 0))}},
+        "Emit": leaf(&[stream("ostream", "out", 32)], "aie"),
+        "Relay": {"level": "upper", "synth": "aie",
+            "tasks": {"Take": [{"args": {"in": arg("q", "istream")}}]}},
+        "Take": leaf(&[stream("istream", "in", 32)], "aie")
+    }));
+    assert_eq!(partition_of(&g).streams[0].words, 1);
+    g.tasks.get_mut("Take").unwrap().ports[0].width = 64;
+    let error = derive_gmio(&g).unwrap_err();
+    assert!(error.0.contains("32-bit and 64-bit"), "{error}");
+}
+
+#[test]
 fn a_single_lane_stream_array_keeps_channel_zero() {
     let add = adder(stream("istreams", "a", 32), 32, "aie");
     let mut g = vadd(&add, 32);
