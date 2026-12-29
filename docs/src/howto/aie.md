@@ -737,8 +737,10 @@ and `report.yaml`. PL-only and `--skip-aie` builds omit it.
 | `per_kernel` | Tile assignment and program-memory use keyed by generated wrapper |
 
 The wrapper is normally `tapa_aie_<instance>`. To avoid collisions with
-task or graph names, TAPA tries `tapa_kernel_<instance>` and then
-`tapa_entry_<instance>`. For example, a graph with a detached task uses
+the graph or a C++ name used in the task call, TAPA tries
+`tapa_kernel_<instance>` and then `tapa_entry_<instance>`. If all three
+names are taken, TAPA adds one or more `x` characters after `entry`.
+For example, a graph with a detached task uses
 `tapa_aie_forever` in XRT, so an instance called `forever` needs a
 different wrapper. Before publishing the graph, TAPA checks that every
 emitted wrapper name has a placement. Each tile's linker map must give

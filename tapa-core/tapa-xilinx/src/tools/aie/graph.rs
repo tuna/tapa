@@ -14,7 +14,7 @@ use std::fmt::{Arguments, Display, Write as _};
 pub(super) use tapa_ir::aie::package::graph_instance;
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::PLIO_WIDTHS;
-use tapa_ir::port::rtl_identifier;
+use tapa_ir::port::{private_prefix_with, rtl_identifier};
 use tapa_ir::{
     AieKernel, AiePartition, AiePortKind, AieStream, AieStreamKind, ArgSource, RingPlio,
 };
@@ -23,15 +23,29 @@ use tapa_protocol::PortDir::{self, Input, Output};
 use super::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
 use crate::error::{Result, XilinxError};
 
-/// At most two names can collide with the graph instance and C++ task.
+// Names looked up from the wrapper include the first component of a
+// qualified name and the types and values in its template arguments.
+fn lookup_names(call: &str) -> impl Iterator<Item = &str> {
+    call.split(|c: char| !c.is_alphanumeric() && !matches!(c, ':' | '_' | '$'))
+        .filter_map(|path| path.trim_start_matches("::").split("::").next())
+}
+
 pub(super) fn kernel_function(run_forever: bool, kernel: &AieKernel) -> String {
     let graph = graph_instance(run_forever);
     let call = kernel.call.trim_start_matches("::");
+    // A wrapper can overload an explicitly specialized function name.
+    // A namespace or a template argument must stay visible.
+    let (task, args) = call.split_once('<').unwrap_or((call, ""));
+    let root = task.split_once("::").map_or(call, |(root, _)| root);
+    let reserved = || [graph, root].into_iter().chain(lookup_names(args));
     ["tapa_aie_", "tapa_kernel_", "tapa_entry_"]
         .into_iter()
         .map(|prefix| [prefix, &kernel.name].concat())
-        .find(|symbol| symbol != graph && symbol != call)
-        .expect("a free wrapper name")
+        .find(|symbol| reserved().all(|name| name != symbol))
+        .unwrap_or_else(|| {
+            let prefix = private_prefix_with("tapa_entry", 'x', reserved());
+            format!("{prefix}_{}", kernel.name)
+        })
 }
 
 /// Where each kernel's task is defined in the rewritten tree.
@@ -197,21 +211,21 @@ impl<'a> KernelPorts<'a> {
         }
     }
 
-    fn parameter(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
+    fn rtp(&mut self, args: &str, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
         self.parameters.push((rtp.into(), self.inputs, ty));
         self.inputs += 1;
-        self.push(ty.unwrap_or("int32"), what)
+        self.push(args, ty.unwrap_or("int32"), what)
     }
 
     /// Borrow the parameter name from its declaration for the call site.
-    fn push(&mut self, ty: impl Display, what: impl Display) -> &str {
+    fn push(&mut self, args: &str, ty: impl Display, what: impl Display) -> &str {
         // The new port has just claimed its ADF input, output or inout.
         let index = self.inputs + self.outputs + self.counts.len() - 1;
         let sep = if index == 0 { "" } else { ", " };
         let signature = &mut self.signature;
         let _ = write!(signature, "{sep}{ty} ");
         let start = signature.len();
-        let _ = write!(signature, "tapa_arg{index}");
+        let _ = write!(signature, "{args}{index}");
         let end = signature.len();
         let _ = write!(signature, " /* {what} */");
         &signature[start..end]
@@ -224,9 +238,9 @@ impl<'a> KernelPorts<'a> {
         &mut self,
         kernel: &'a AieKernel,
         graph: &mut AdfGraph<'a>,
+        args: &str,
         what: impl Display,
-        stream: usize,
-        input: bool,
+        (stream, input): (usize, bool),
         words: Option<u32>,
     ) -> Result<(&str, &'a AieStream)> {
         let connection = graph.connections.get_mut(stream).ok_or_else(|| {
@@ -252,8 +266,12 @@ impl<'a> KernelPorts<'a> {
         }
         connection.bind(port, words.is_some())?;
         let param = match words {
-            Some(n) => self.push(format_args!("tapa::aie::{ty}_frame<int32, {n}>&"), what),
-            None => self.push(format_args!("{ty}_stream<int32>*"), what),
+            Some(n) => self.push(
+                args,
+                format_args!("tapa::aie::{ty}_frame<int32, {n}>&"),
+                what,
+            ),
+            None => self.push(args, format_args!("{ty}_stream<int32>*"), what),
         };
         Ok((param, connection.stream))
     }
@@ -264,6 +282,7 @@ impl<'a> KernelPorts<'a> {
         mut self,
         kernel: &'a AieKernel,
         graph: &mut AdfGraph<'a>,
+        (args, frames): (&str, &str),
         invoke: &mut String,
         reports: &[&'a AieStream],
         release: &str,
@@ -272,14 +291,14 @@ impl<'a> KernelPorts<'a> {
         // Every output GMIO leaves a transfer posted. On the host's drain
         // run, skip the task and release one frame to retire each transfer.
         if graph.drain {
-            let drain = self.parameter(format!("drain_{}", kernel.name), None, "drain");
+            let drain = self.rtp(args, format!("drain_{}", kernel.name), None, "drain");
             let _ = writeln!(
                 prelude,
                 "  if ({drain} != 0) {{\n{release}    return;\n  }}"
             );
         }
         for (i, stream) in reports.iter().enumerate() {
-            let local = format_args!("tapa_frames{i}");
+            let local = format_args!("{frames}{i}");
             let _ = writeln!(prelude, "  int32 {local} = 0;");
             let what = format_args!("frames of {}", stream.name);
             if stream.ring == Some(RingPlio::Frames) {
@@ -287,12 +306,12 @@ impl<'a> KernelPorts<'a> {
                 let index = graph.counts.get(fifo.as_str()).ok_or_else(|| {
                     XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
                 })?;
-                let (report, _) = self.stream(kernel, graph, what, *index, false, None)?;
+                let (report, _) = self.stream(kernel, graph, args, what, (*index, false), None)?;
                 // TLAST releases the lone word without waiting for a second.
                 let _ = writeln!(invoke, "  writeincr({report}, {local}, true);");
             } else {
                 self.counts.push(format!("frames_{}", stream.name));
-                let report = self.push("int32 &", what);
+                let report = self.push(args, "int32 &", what);
                 let _ = writeln!(invoke, "  {report} = {local};");
             }
         }
@@ -335,6 +354,9 @@ fn kernel_wrapper<'a>(
     let mut release = String::new();
     invoke.clear();
     let _ = write!(invoke, "  tapa::aie::invoke({}", kernel.call);
+    // Keep names in the C++ task expression visible at the call site.
+    let args = &private_prefix_with("tapa_arg", 'x', lookup_names(&kernel.call));
+    let frames = &private_prefix_with("tapa_frames", 'x', lookup_names(&kernel.call));
     let mut params = KernelPorts::new(kernel, graph.run_forever);
     for port in &kernel.ports {
         let name = rtl_identifier(&port.name);
@@ -350,7 +372,8 @@ fn kernel_wrapper<'a>(
                     .frame_words()
                     .map_err(|err| XilinxError::AieGraph(err.0))?;
                 let mut append = |out: &mut String, what: Arguments<'_>, id| {
-                    let (param, channel) = params.stream(kernel, graph, what, id, *input, words)?;
+                    let (param, channel) =
+                        params.stream(kernel, graph, args, what, (id, *input), words)?;
                     if *input || !channel.is_top_frame() {
                         out.push_str(param);
                     } else if *plural {
@@ -368,7 +391,7 @@ fn kernel_wrapper<'a>(
                         let i = reports.len();
                         let _ = write!(
                             out,
-                            "std::tuple<decltype({param}), int32*>{{{param}, &tapa_frames{i}}}"
+                            "std::tuple<decltype({param}), int32*>{{{param}, &{frames}{i}}}"
                         );
                         reports.push(channel);
                     }
@@ -400,7 +423,7 @@ fn kernel_wrapper<'a>(
                 ArgSource::Name(arg) => {
                     let ty = rtp_type(ctype, *width)?;
                     let rtp = graph.scalar_name(&kernel.name, arg, params.inputs)?;
-                    invoke.push_str(params.parameter(rtp, Some(ty), &name));
+                    invoke.push_str(params.rtp(args, rtp, Some(ty), &name));
                 }
                 ArgSource::Literal(value) => {
                     let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
@@ -412,9 +435,9 @@ fn kernel_wrapper<'a>(
                 for (label, channel) in labels.into_iter().zip(memory.channels()) {
                     invoke.push_str(sep);
                     sep = ", ";
-                    invoke.push_str(if let Some((id, input)) = channel {
+                    invoke.push_str(if let Some(channel) = channel {
                         let what = format_args!("{name}.{label}");
-                        params.stream(kernel, graph, what, id, input, None)?.0
+                        params.stream(kernel, graph, args, what, channel, None)?.0
                     } else {
                         "nullptr"
                     });
@@ -424,7 +447,7 @@ fn kernel_wrapper<'a>(
         }
     }
     invoke.push_str(");\n");
-    params.finish(kernel, graph, invoke, &reports, &release)
+    params.finish(kernel, graph, (args, frames), invoke, &reports, &release)
 }
 
 /// ADF direction, member prefix, owner name and array subscript.
@@ -1002,6 +1025,8 @@ pub(crate) mod tests {
     #[test]
     fn a_gmio_feeds_a_frame_buffer_and_its_writer_reports_and_drains_the_frames() {
         let (mut partition, mut options) = frame_pass();
+        let call = "tapa_arg0<tapa_frames0, tapa_argx1>";
+        partition.kernels[0].call = call.into();
         options.sim_cycles = Some(0);
         let files = render_graph(&partition, &options).expect("render").files;
         let graph = &files["graph.cpp"];
@@ -1023,13 +1048,14 @@ pub(crate) mod tests {
         let kernel = &files["kernels/Pass_0.cc"];
         assert!(
             kernel.contains(
-                "tapa::aie::output_frame<int32, 64>& tapa_arg1 /* out */, \
-                 int32 tapa_arg2 /* drain */, int32 & tapa_arg3 /* frames of dst */) {\n  \
-                 if (tapa_arg2 != 0) {\n    tapa_arg1.acquire();\n    tapa_arg1.release();\n    \
+                "tapa::aie::output_frame<int32, 64>& tapa_argxx1 /* out */, \
+                 int32 tapa_argxx2 /* drain */, int32 & tapa_argxx3 /* frames of dst */) {\n  \
+                 if (tapa_argxx2 != 0) {\n    tapa_argxx1.acquire();\n    tapa_argxx1.release();\n    \
                  return;\n  }\n  \
-                 int32 tapa_frames0 = 0;\n  \
-                 tapa::aie::invoke(Pass, tapa_arg0, std::tuple<decltype(tapa_arg1), int32*>{tapa_arg1, &tapa_frames0});\n  \
-                 tapa_arg3 = tapa_frames0;\n}"
+                 int32 tapa_framesx0 = 0;\n  \
+                 tapa::aie::invoke(tapa_arg0<tapa_frames0, tapa_argx1>, tapa_argxx0, \
+                 std::tuple<decltype(tapa_argxx1), int32*>{tapa_argxx1, &tapa_framesx0});\n  \
+                 tapa_argxx3 = tapa_framesx0;\n}"
             ),
             "{kernel}"
         );
@@ -1078,6 +1104,13 @@ pub(crate) mod tests {
         for (graph, call, wrapper) in [
             ("tapa_aie", "Fan", forever),
             ("tapa_aie", "lib::tapa_aie_forever", forever),
+            ("tapa_aie", "Fan<lib::tapa_aie_forever>", forever),
+            ("tapa_aie", "::tapa_aie_forever::Fan", "tapa_kernel_forever"),
+            (
+                "tapa_aie",
+                "Fan<tapa_aie_forever, tapa_kernel_forever, tapa_entry_forever>",
+                "tapa_entryx_forever",
+            ),
             ("tapa_aie", "tapa_aie_forever<int>", forever),
             ("tapa_aie", forever, "tapa_kernel_forever"),
             (forever, "Fan", "tapa_kernel_forever"),

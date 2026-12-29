@@ -746,7 +746,9 @@ When a frame changes a template task's signature, `tapacc` records the
 qualified symbol of its concrete entry in `aie_entry`. An explicit
 specialization defines that entry directly. An implicit instantiation uses
 its wrapper so other specializations still see the original declaration.
-Kernels without an `aie_entry` call `readable_name` directly.
+Kernels without an `aie_entry` call `readable_name` directly. The wrapper
+keeps its own name, parameter names and frame counters distinct from the
+C++ names used to call the task, including template arguments.
 
 The kernel wrapper passes one tuple of ADF ports per stream array, including
 an empty tuple for zero lanes. An `async_mmap` tuple holds the read request,

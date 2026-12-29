@@ -2951,6 +2951,7 @@ pub fn tapa_ir::port::checked_kernel_arg_count(&[tapa_ir::port::Port], tapa_ir::
 pub fn tapa_ir::port::is_ascii_identifier(&str) -> bool
 pub fn tapa_ir::port::kernel_ports(&[tapa_ir::port::Port]) -> impl core::iter::traits::iterator::Iterator<Item = &tapa_ir::port::Port> + core::clone::Clone
 pub fn tapa_ir::port::private_prefix(&str, impl core::iter::traits::iterator::Iterator<Item = impl core::convert::AsRef<str>>) -> alloc::string::String
+pub fn tapa_ir::port::private_prefix_with(&str, char, impl core::iter::traits::iterator::Iterator<Item = impl core::convert::AsRef<str>>) -> alloc::borrow::Cow<'_, str>
 pub fn tapa_ir::port::rtl_array_name(&str) -> alloc::borrow::Cow<'_, str>
 pub fn tapa_ir::port::rtl_identifier(&str) -> alloc::borrow::Cow<'_, str>
 pub fn tapa_ir::port::sanitize_array_name(&str) -> alloc::string::String
