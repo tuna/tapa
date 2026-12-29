@@ -1,6 +1,6 @@
 //! Borrowed logical connections shared by graph consumers.
 
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use crate::interconnect::EndpointRole;
 use crate::task::{Invocation, PortDeclarations};
@@ -86,10 +86,11 @@ impl<'g> PortDeclarations<'g> {
         }
     }
 
-    /// Resolve all FIFOs in declaration order.
+    /// Resolve all FIFOs in name order, including external streams bound
+    /// without an entry. These receive an empty depthless definition.
     ///
-    /// Actual child arguments determine both ends, even if an external
-    /// stream omits its references. Frame views can pass through upper tasks.
+    /// Actual child arguments determine both ends. Frame views can pass
+    /// through upper tasks.
     #[must_use]
     pub fn fifo_bindings(
         &self,
@@ -113,7 +114,7 @@ impl<'g> PortDeclarations<'g> {
         parent: &'g Task,
         mut lookup: impl FnMut(PortBinding<'g>) -> Option<u32>,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        let mut fifos = self.logical_fifos(owner, parent, &parent.fifos);
+        let mut fifos = self.logical_fifos(owner, parent, &parent.fifos, true);
         let mut view = |binding: PortBinding<'g>| {
             binding.port?;
             lookup(binding)
@@ -137,33 +138,42 @@ impl<'g> PortDeclarations<'g> {
     }
 
     /// Bind the logical ends before deciding PL storage. AIE consumes the
-    /// element type directly, without tracing frame views through descendants.
+    /// element type directly, without tracing frame views through descendants
+    /// or adding forwarded ports outside its selected connections.
     pub(crate) fn logical_fifos(
         &self,
         owner: &str,
         parent: &'g Task,
         selected: impl IntoIterator<Item = (&'g String, &'g InterconnectDefinition)>,
+        include_external: bool,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        let mut fifos = BTreeMap::new();
-        for (name, definition) in selected {
-            fifos.insert(
-                name.as_str(),
-                FifoBindings {
-                    definition,
-                    port: self.port(owner, name),
-                    producer: None,
-                    consumer: None,
-                    frame: None,
-                },
-            );
+        const EXTERNAL: InterconnectDefinition = InterconnectDefinition {
+            depth: None,
+            produced_by: None,
+            consumed_by: None,
+        };
+        let fifo = |name: &str, definition| FifoBindings {
+            definition,
+            port: self.port(owner, name),
+            producer: None,
+            consumer: None,
+            frame: None,
+        };
+        let mut fifos: BTreeMap<_, _> = selected
+            .into_iter()
+            .map(|(name, definition)| (name.as_str(), fifo(name, definition)))
+            .collect();
+        if !include_external && fifos.is_empty() {
+            return fifos;
         }
-        if !fifos.is_empty() {
-            for (arg, (name, role)) in parent.stream_arguments() {
-                if let Some(fifo) = fifos.get_mut(name) {
-                    role.select(&mut fifo.producer, &mut fifo.consumer)
-                        .get_or_insert_with(|| self.binding(owner, arg));
-                }
-            }
+        for (arg, (name, role)) in parent.stream_arguments() {
+            let stream = match fifos.entry(name) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) if include_external => e.insert(fifo(name, &EXTERNAL)),
+                Entry::Vacant(_) => continue,
+            };
+            role.select(&mut stream.producer, &mut stream.consumer)
+                .get_or_insert_with(|| self.binding(owner, arg));
         }
         fifos
     }

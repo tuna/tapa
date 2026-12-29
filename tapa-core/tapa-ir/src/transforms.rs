@@ -383,7 +383,7 @@ pub(crate) fn expand(
 
 impl Task {
     /// Internal queues by ordinal in the complete FIFO map.
-    pub(crate) fn local_fifos(&self) -> impl Iterator<Item = (usize, &str)> {
+    pub(crate) fn local_fifos(&self) -> impl Iterator<Item = (usize, &str)> + Clone {
         self.fifos
             .iter()
             .enumerate()
@@ -394,7 +394,7 @@ impl Task {
     /// lane, with their ordinals in the complete FIFO map. Keep the
     /// indexed lane, as for a numbered memory port.
     pub fn fifo_conflicts(&self) -> impl Iterator<Item = (usize, &str)> {
-        self.storage_conflicts(self.local_fifos())
+        Self::storage_conflicts(self.local_fifos())
     }
 
     /// Physical storage bases for colliding external frame banks in a
@@ -408,17 +408,16 @@ impl Task {
             (fifo.definition.depth.is_none() && fifo.frame.is_some()).then_some((i, name))
         });
         let mut aliases = BTreeMap::new();
-        self.assign_fifo_names(&mut aliases, self.storage_conflicts(views));
+        self.assign_fifo_names(&mut aliases, Self::storage_conflicts(views));
         aliases
     }
 
     fn storage_conflicts<'a>(
-        &self,
-        names: impl Iterator<Item = (usize, &'a str)>,
+        names: impl Iterator<Item = (usize, &'a str)> + Clone,
     ) -> impl Iterator<Item = (usize, &'a str)> {
         // No need to index even a large array unless another base can
         // contain a collapsed subscript before its own optional '['.
-        let possible = self.fifos.keys().any(|name| {
+        let possible = names.clone().any(|(_, name)| {
             name.as_bytes()
                 .windows(2)
                 .take_while(|w| w[0] != b'[')

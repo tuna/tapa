@@ -209,8 +209,8 @@ pub(super) fn instantiate_fifos<'a>(
     let mut wires = Vec::new();
     let mut ports = Vec::new();
     let mut claimed = HashSet::new();
+    let task = &modules.graph.tasks[task_name];
     let placed = if let Some(plan) = &aliases.floorplan {
-        let task = &modules.graph.tasks[task_name];
         let mut banks = task.frame_storage_aliases(&streams);
         // A sparse floorplan only fixes the banks it names.
         banks.retain(|_, base| plan.regions.contains_key(&format!("{base}_fifo")));
@@ -281,8 +281,8 @@ pub(super) fn instantiate_fifos<'a>(
                 (&mut ports, &mut claimed),
                 (name, private),
                 &fifo,
-                local,
-                aliases.axis,
+                task,
+                aliases,
             )?);
         }
     }
@@ -400,20 +400,37 @@ fn connect_external<'a>(
     (ports, claimed): (&mut Vec<Port>, &mut HashSet<Cow<'a, str>>),
     (name, private): (&str, Option<&super::PrivateStream>),
     fifo: &FifoBindings<'_>,
-    local: bool,
-    axis: bool,
+    task: &tapa_ir::Task,
+    aliases: &super::WireNames,
 ) -> Result<Option<ModuleInstance>, CodegenError> {
+    // An AXIS adapter claims the complete group by its data pin.
+    let mut claim = |pin| match claimed.replace(pin) {
+        Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
+        None => Ok(()),
+    };
+    if private.is_none() && !task.fifos.contains_key(name) {
+        // The children have checked these pins directly. A physical graph
+        // with no parent declaration may expose either or both directions.
+        if let Some((_, source)) = module {
+            for binding in [fifo.producer, fifo.consumer].into_iter().flatten() {
+                let pins = stream_ports(binding.argument.cat.is_output_stream());
+                for pin in pins
+                    .iter()
+                    .filter_map(|p| source.stream(name, p.suffix, false))
+                {
+                    claim(Cow::Borrowed(identifier(&pin.name)))?;
+                }
+            }
+        }
+        return Ok(None);
+    }
     let port = fifo
         .port
         .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.to_owned()))?;
     let Some((mm, source)) = module else {
         return Ok(None);
     };
-    // An AXIS adapter claims the complete group by its data pin.
-    let mut claim = |pin| match claimed.replace(pin) {
-        Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
-        None => Ok(()),
-    };
+    let (local, axis) = (aliases.top, aliases.axis);
     let group = ExternalPins::resolve(source, name, port);
     let mut physical = group.base;
     if axis && port.chan_count.is_some() {

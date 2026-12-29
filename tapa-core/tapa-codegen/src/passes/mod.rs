@@ -224,10 +224,15 @@ fn assign_wires<'a>(
         if fifo.definition.depth.is_some() {
             add(name, false, interfaces.resolve_fifo_width(fifo, name)?);
         } else if wires.top {
+            let buffered = fifo.frame.is_some() || is_ring(fifo);
+            // A direct HLS connection without a FIFO declaration uses
+            // the measured pins, even if the payload lacks an EoT bit.
+            if !buffered && (!wires.axis || fifo.port.is_none()) && !task.fifos.contains_key(name) {
+                continue;
+            }
             let port = fifo
                 .port
                 .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.into()))?;
-            let buffered = fifo.frame.is_some() || is_ring(fifo);
             let direct = !buffered
                 && !wires.axis
                 && source.is_some_and(|h| fifos::ExternalPins::resolve(h, name, port).direct);

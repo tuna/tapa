@@ -716,16 +716,25 @@ fn external_streams_need_distinct_physical_outputs() {
             ("xilinx-slash", axis, ["AXIS", "q_0_tapa_TDATA"]),
         ] {
             let prog = design("top", target, [top.clone(), writer.clone()]);
-            let state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
+            let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE, pins])]);
             reject(&state, None, &reason);
+            // A direct connection and an inferred frame bank each
+            // need their own pins, with or without a FIFO entry.
+            for name in ["q[0]", "q_0"] {
+                let top = state.design.tasks.get_mut("top").unwrap();
+                top.fifos.remove(name);
+                reject(&state, None, &reason);
+            }
         }
 
         // An AXIS lane colliding with a literal stream uses its own
         // adapter and pins, whether the child takes a stream or a frame.
         let alias = axis.replace("q_0_", "q_0_tapa_");
         let header = module_src("top", &[HANDSHAKE, axis, &alias]);
-        let prog = design("top", "xilinx-slash", [top.clone(), writer.clone()]);
-        let manifest = run_manifest(prog, &[&header]);
+        let mut prog = design("top", "xilinx-slash", [top.clone(), writer.clone()]);
+        let manifest = run_manifest(prog.clone(), &[&header]);
+        prog.tasks.get_mut("top").unwrap().fifos.clear();
+        assert_eq!(manifest.files(), run_manifest(prog, &[&header]).files());
         rtl_file(&manifest, "top.v")
             .assert_contains(&[".m_axis_tdata(q_0_tapa_TDATA)", ".m_axis_tdata(q_0_TDATA)"]);
 
@@ -737,7 +746,7 @@ fn external_streams_need_distinct_physical_outputs() {
                 &stream_output("q_0_s", 32, WritePin::Wire),
             ],
         );
-        let state = prepare(hls([top, writer]), &[&header]);
+        let mut state = prepare(hls([top, writer]), &[&header]);
         let manifest = generate_manifest(&state);
         let rtl = rtl_file(&manifest, "top.v");
         if cat == "oframes" {
@@ -758,6 +767,9 @@ fn external_streams_need_distinct_physical_outputs() {
             let placed = render_rtl(&state, Some(&plan)).unwrap();
             rtl_file(&placed, "top.v")
                 .assert_contains(&[") q_0_fifo (", ") __tapa_fifo_1_q_0_fifo ("]);
+            state.design.tasks.get_mut("top").unwrap().fifos.clear();
+            let inferred = render_rtl(&state, Some(&plan)).unwrap();
+            assert_eq!(placed.files(), inferred.files());
             reject_plan(&state, &plan, "frame bank `q_0`", |plan| {
                 plan.regions.insert("q_0".into(), tapa_ir::Coor::slot(1, 0));
             });

@@ -435,6 +435,7 @@ free. This check includes memory arguments, whose names remain in
 The shell must expose `TDATA`, `TVALID`, `TREADY` and `TLAST` for each
 AXIS adapter. The compiler supplies these pins for PLIO connections.
 Two external streams cannot share an HLS FIFO pin or an AXIS group.
+This check includes streams bound directly through an RTL header.
 Code generation reports a missing or shared pin by name, including
 when a stream connects to frame storage.
 
@@ -745,9 +746,11 @@ Their ports supply element widths and frame sizes, including on forwarded
 streams without explicit references. The external declaration gives the
 direction for matching the HLS pins.
 
-A depthless entry on a nested stream port forwards its pins, including
-frame views, just as when the entry is omitted. Only the kernel connects
-external streams to adapters.
+A bound external stream can omit its FIFO entry. The compiler infers
+a depthless binding from the child arguments. Nested tasks forward the
+pins, including frame views. The kernel still instantiates any frame
+banks, ring movers and AXIS adapters the stream needs. An ordinary HLS
+stream without an entry uses the measured pins directly.
 
 #### Identify the AI Engine entry point
 

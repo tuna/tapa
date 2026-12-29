@@ -851,7 +851,7 @@ impl AiePartition {
         if rings {
             ports.add(&source.top, top);
         }
-        let fifos = ports.logical_fifos(&source.top, top, crossings);
+        let fifos = ports.logical_fifos(&source.top, top, crossings, false);
         let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
@@ -1976,7 +1976,9 @@ impl<'g> Builder<'g> {
         let local = def.fifos.iter().filter(|(name, fifo)| {
             fifo.depth.is_some() || !scope.bindings.contains_key(name.as_str())
         });
-        let nets = self.declarations.logical_fifos(scope.task, def, local);
+        let nets = self
+            .declarations
+            .logical_fifos(scope.task, def, local, false);
         for (fifo_name, fifo) in nets {
             let Some(end) = fifo.producer.or(fifo.consumer) else {
                 continue;
