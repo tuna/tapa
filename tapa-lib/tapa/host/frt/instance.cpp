@@ -166,7 +166,7 @@ void Instance::Exec() {
 
 void Instance::Finish() {
   CheckFfi(frt_instance_finish(impl_->handle), "finish");
-  for (const auto& [index, queue] : impl_->queues) queue->mark_peer_done();
+  for (const auto& bound : impl_->queues) bound.second->mark_peer_done();
 }
 
 void Instance::Kill() { CheckFfi(frt_instance_kill(impl_->handle), "kill"); }
