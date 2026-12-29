@@ -212,6 +212,11 @@ class fixed_base {
     assign_raw(x);
   }
 
+  template <int W2, bool S2>
+  fixed_base(const range_ref<W2, S2>& x) : fixed_base(x.value()) {}
+  template <int W2, bool S2>
+  fixed_base(const bit_ref<W2, S2>& x) : fixed_base(static_cast<bool>(x)) {}
+
   /// Round the scaled value once, to the destination precision.
   double to_double() const { return internal::scaled_float<double, kScale>(V); }
   float to_float() const { return internal::scaled_float<float, kScale>(V); }

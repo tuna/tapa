@@ -936,6 +936,8 @@ reverse division. The quotient converts to that type, so
 Assignment uses the same conversion as construction and returns the
 destination by reference. For example, assigning `tapa::u<65>(1) << 64`
 to a `tapa::fixed<68, 67>` sets bit 65 because bit 0 is fractional.
+A selected bit contributes 0 or 1. A slice contributes the unsigned
+value of the selected raw bits, even when its parent is signed.
 
 The public member `V` holds the raw bits. Use `x(hi, lo)` and `x[i]` to
 select a slice or bit. To copy all `W` bits of a wide integer into a

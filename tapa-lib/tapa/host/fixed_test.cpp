@@ -293,6 +293,10 @@ TEST(FixedTest, AssignsFromNativeValues) {
   fixed<68, 67>& result = (d = u<65>(1) << 64);
   EXPECT_EQ(&result, &d);
   EXPECT_TRUE(d[65]);  // bit 0 is fractional
+  d = d(65, 0);
+  EXPECT_TRUE(d[66]);  // the raw slice contributes 2^65
+  d = d[66];
+  EXPECT_DOUBLE_EQ(d.to_double(), 1.0);
 }
 
 // Mixing a plain number in: the vendor widens as if the integer were a
