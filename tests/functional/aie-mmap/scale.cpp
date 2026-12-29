@@ -74,6 +74,9 @@ void WaitForWrites(Responses& responses, uint64_t count) {
 // ordinary stream. Route through the PL to exercise both boundaries.
 [[tapa::target("aie")]] void ReadWord(tapa::async_mmap<Nibbles>& src,
                                       tapa::ostream<Nibbles>& out) {
+  // Address ports support full() even on the AI Engine.
+  while (src.read_addr.full()) {
+  }
   src.read_addr.write(kReadIndex);
   tapa::fence();
   out.write(src.read_data.read());

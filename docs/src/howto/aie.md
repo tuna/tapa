@@ -349,7 +349,9 @@ the request for another tile.
   [async_mmap](../concepts/async-mmap.md)). Requesting the next tile before
   computing this one hides the round trip through the PL and memory behind
   the computation.
-- Every operation blocks. Request ahead to avoid polling. `full()` is always false.
+- Request ahead to avoid polling. Reads and writes block. On the AI Engine,
+  `read_addr.full()` and `write_addr.full()` always return `false`. The data
+  and response streams have no occupancy queries.
 - Send all the data for a write before requesting the next write.
   The request and data share a stream port.
 - For a body that also runs in plain software simulation, drain

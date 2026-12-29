@@ -78,6 +78,9 @@ inline std::ostream& operator<<(std::ostream& os, const burst& value) {
   return os << value.offset << "+" << value.n;
 }
 
+inline bool internal::request_ostream::full() const {
+  return ostream<burst>::full();
+}
 inline bool internal::request_ostream::try_write(const burst& value) {
   return ostream<burst>::try_write(checked(value));
 }

@@ -313,6 +313,7 @@ class request_ostream : public ostream<burst> {
   explicit request_ostream(const ostream<burst>& channel)
       : basic_stream<burst>(channel), ostream<burst>(channel) {}
 
+  bool full() const;
   bool try_write(const burst& value);
   void write(const burst& value);
 
