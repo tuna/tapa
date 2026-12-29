@@ -628,7 +628,9 @@ If the platform is installed on the machine running `tapa`, it takes
 precedence over `--part-num`. Its directory must contain one `.xpfm` with
 one `hardwarePlatform` entry selecting the hardware archive. TAPA
 reads the part and architecture from the same `deviceInfo` declaration
-inside `platformInfo` in the archive's `.hpfm`. When the `.xpfm` is a
+inside `platformInfo` in the hardware description. The archive's
+`xsa.json` selects the `HPFM` file. Without it, the archive must have
+just one `.hpfm` file. When the `.xpfm` is a
 symbolic link, the graph compiler resolves its relative references
 from the directory containing the link.
 [Remote graph compilation](remote-execution.md#how-remote-execution-works)

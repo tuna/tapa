@@ -830,6 +830,8 @@ work per declaration even for a large stream array.
 
 For `xilinx-vitis` builds with `--platform`, synthesis records
 `flow.versal` from the same hardware archive as the part and clock.
+The archive's `xsa.json` selects a single `HPFM` file. For archives
+without that manifest, TAPA requires exactly one `.hpfm` entry.
 A part or clock override leaves this flag unchanged. Linking an `.xo`
 and implementing a Vitis floorplan both require the recorded value,
 including `false`. The field is absent before synthesis, for other

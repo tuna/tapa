@@ -177,17 +177,20 @@ pub fn copy_tree(
     Ok(files)
 }
 
-/// Write a `.xo`-shaped zip archive of `entries` at `path` (test helper
-/// shared by the `package_xo` and `redact` unit tests).
+/// Test fixtures for platform and kernel archives.
+#[cfg(test)]
+pub fn zip_bytes(entries: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for &(name, body) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 #[cfg(test)]
 pub fn write_xo(path: &camino::Utf8Path, entries: &[(&str, &str)]) {
-    use std::io::Write as _;
-    let f = std::fs::File::create(path).unwrap();
-    let mut zw = zip::ZipWriter::new(f);
-    let opts = zip::write::SimpleFileOptions::default();
-    for (name, body) in entries {
-        zw.start_file((*name).to_string(), opts).unwrap();
-        zw.write_all(body.as_bytes()).unwrap();
-    }
-    zw.finish().unwrap();
+    std::fs::write(path, zip_bytes(entries)).unwrap();
 }

@@ -6,6 +6,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use serde::Deserialize;
 use std::io::{Cursor, Read, Seek};
 use tapa_ir::ClockPeriod;
 
@@ -123,31 +124,67 @@ impl Hpfm {
 /// Parse an `.xpfm`-adjacent ZIP (`.xsa` / `.dsa`) that holds one
 /// `.hpfm` XML entry.
 pub fn parse_xpfm(bytes: &[u8]) -> Result<DeviceInfo> {
-    parse_hpfm_xml(&archive_hpfm(Cursor::new(bytes))?)
+    archive_hpfm(Cursor::new(bytes))?.device(None)
 }
 
 /// The `.hpfm` XML entry of a platform archive (`.xsa` / `.dsa`).
-fn archive_hpfm(reader: impl Read + Seek + Clone) -> Result<Vec<u8>> {
+fn archive_hpfm(reader: impl Read + Seek + Clone) -> Result<Hpfm> {
     let mut archive = crate::open_archive(reader)
         .map_err(|e| invalid(format!("cannot open the platform archive: {e}")))?;
-    let index = archive
-        .file_names()
-        .position(|name| name.is_ok_and(|name| name.ends_with(".hpfm")))
-        .ok_or_else(|| invalid("the platform archive contains no .hpfm entry"))?;
-    let mut xml = Vec::new();
+    // A U50 archive also contains emu/emu.hpfm. Its position in the
+    // archive tells us nothing about which description the hardware uses.
+    let mut data = Vec::new();
+    let index = if let Some(i) = archive.index_for_name("xsa.json") {
+        archive.by_index(i)?.read_to_end(&mut data)?;
+        let name = hardware_file(&data)?;
+        data.clear();
+        archive
+            .index_for_name(&name)
+            .ok_or_else(|| invalid(format!("xsa.json names missing HPFM file `{name}`")))?
+    } else {
+        let mut entries = archive
+            .file_names()
+            .enumerate()
+            .filter(|(_, name)| name.as_ref().is_ok_and(|name| name.ends_with(".hpfm")));
+        match (entries.next(), entries.next()) {
+            (Some((index, _)), None) => index,
+            (None, _) => return Err(invalid("the platform archive contains no .hpfm entry")),
+            _ => return Err(invalid("several .hpfm entries without xsa.json")),
+        }
+    };
     archive
         .by_index(index)
         .map_err(|e| invalid(format!("cannot read the .hpfm entry: {e}")))?
-        .read_to_end(&mut xml)?;
-    Ok(xml)
+        .read_to_end(&mut data)?;
+    parse_hpfm(&data)
 }
 
-/// Read only the platform description, even for an archive with a bitstream.
+fn hardware_file(data: &[u8]) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        files: Vec<File>,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        r#type: String,
+        name: String,
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(data).map_err(|e| invalid(format!("cannot parse xsa.json: {e}")))?;
+    let mut files = manifest
+        .files
+        .into_iter()
+        .filter(|file| file.r#type == "HPFM");
+    match (files.next(), files.next()) {
+        (Some(file), None) => Ok(file.name),
+        _ => Err(invalid("xsa.json must name exactly one HPFM file")),
+    }
+}
+
 fn read_platform<T>(platform: &Utf8Path, select: impl FnOnce(Hpfm) -> Result<T>) -> Result<T> {
     let path = platform_archive(platform)?;
     let file = std::fs::File::open(&path)?;
     archive_hpfm(&file)
-        .and_then(|xml| parse_hpfm(&xml))
         .and_then(select)
         .map_err(|error| match error {
             XilinxError::DeviceConfig { detail, .. } => XilinxError::DeviceConfig { path, detail },
@@ -320,7 +357,7 @@ pub fn parse_platform_info(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::util::zip_bytes;
 
     const HPFM_NO_NS: &str = r#"<?xml version="1.0"?>
 <component>
@@ -332,28 +369,27 @@ mod tests {
   </platformInfo>
 </component>"#;
 
-    const HPFM_XD: &str = r#"<?xml version="1.0"?>
+    fn hpfm(part: &str, period: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?>
 <xd:component xmlns:xd="http://www.xilinx.com/xd">
   <xd:platformInfo>
-    <xd:deviceInfo xd:name="xcu250-figd2104-2L-e"/>
-    <xd:systemClocks>
-      <xd:clock xd:id="0" xd:period="3.333"/>
+    <xd:deviceInfo xd:name="{part}"/>
+    <xd:systemClocks xd:defaultClock="0">
+      <xd:clock xd:id="0" xd:period="{period}"/>
     </xd:systemClocks>
   </xd:platformInfo>
-</xd:component>"#;
-
-    #[test]
-    fn parses_hpfm_without_namespace() {
-        let info = parse_hpfm_xml(HPFM_NO_NS.as_bytes()).unwrap();
-        assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-        assert_eq!(info.clock_period.picoseconds(), 3333);
+</xd:component>"#
+        )
     }
 
     #[test]
-    fn parses_hpfm_with_xd_prefix() {
-        let info = parse_hpfm_xml(HPFM_XD.as_bytes()).unwrap();
-        assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
-        assert_eq!(info.clock_period.picoseconds(), 3333);
+    fn parses_hpfm_with_and_without_namespace() {
+        for xml in [HPFM_NO_NS, &hpfm("xcu250-figd2104-2L-e", "3.333")] {
+            let info = parse_hpfm_xml(xml.as_bytes()).unwrap();
+            assert_eq!(info.part_num, "xcu250-figd2104-2L-e");
+            assert_eq!(info.clock_period.picoseconds(), 3333);
+        }
     }
 
     #[test]
@@ -374,7 +410,7 @@ mod tests {
 
     #[test]
     fn selected_platform_clock_must_survive_picosecond_rounding() {
-        let xml = HPFM_XD.replace("3.333", "0.0001");
+        let xml = hpfm("shell", "0.0001");
         let clock = ClockPeriod::from_picoseconds(3200);
         assert!(matches!(
             parse_hpfm_xml(xml.as_bytes()),
@@ -391,34 +427,28 @@ mod tests {
     }
 
     #[test]
-    fn missing_part_number_is_typed_error() {
-        let xml = r#"<platformInfo><systemClocks><clock id="0" period="3"/></systemClocks></platformInfo>"#;
-        let err = parse_hpfm_xml(xml.as_bytes()).unwrap_err();
-        assert!(matches!(err, XilinxError::DeviceConfig { .. }));
-    }
-
-    #[test]
-    fn missing_clock_period_is_typed_error() {
-        let xml = r#"<platformInfo><deviceInfo name="x"/></platformInfo>"#;
-        let err = parse_hpfm_xml(xml.as_bytes()).unwrap_err();
-        assert!(matches!(err, XilinxError::DeviceConfig { .. }));
-    }
-
-    fn build_xpfm_zip(hpfm: &str) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::<u8>::new());
-        {
-            let mut zw = zip::ZipWriter::new(&mut out);
-            zw.start_file("shell.hpfm", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zw.write_all(hpfm.as_bytes()).unwrap();
-            zw.finish().unwrap();
+    fn both_part_and_clock_are_required() {
+        for xml in [
+            r#"<platformInfo><systemClocks><clock id="0" period="3"/></systemClocks></platformInfo>"#,
+            r#"<platformInfo><deviceInfo name="x"/></platformInfo>"#,
+        ] {
+            assert!(matches!(
+                parse_hpfm_xml(xml.as_bytes()),
+                Err(XilinxError::DeviceConfig { .. })
+            ));
         }
-        out.into_inner()
     }
 
     #[test]
     fn parse_xpfm_round_trips_fixture() {
-        let zip = build_xpfm_zip(HPFM_XD);
+        let zip = zip_bytes(&[
+            ("emu/emu.hpfm", &hpfm("emu", "4.000")),
+            ("hw.hpfm", HPFM_NO_NS),
+            (
+                "xsa.json",
+                r#"{"files":[{"name":"hw.hpfm","type":"HPFM"}]}"#,
+            ),
+        ]);
         let info = parse_xpfm(&zip).unwrap();
         let with_preamble = [b"preamble".as_slice(), &zip].concat();
         assert_eq!(parse_xpfm(&with_preamble).unwrap(), info);
@@ -427,17 +457,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_xpfm_missing_hpfm_is_typed_error() {
-        let mut out = std::io::Cursor::new(Vec::<u8>::new());
-        {
-            let mut zw = zip::ZipWriter::new(&mut out);
-            zw.start_file("other.txt", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zw.write_all(b"no hpfm").unwrap();
-            zw.finish().unwrap();
+    fn platform_must_select_one_hardware_description() {
+        for entries in [
+            &[("other.txt", "no hpfm")][..],
+            &[("a.hpfm", HPFM_NO_NS), ("b.hpfm", HPFM_NO_NS)],
+            &[
+                ("a.hpfm", HPFM_NO_NS),
+                ("xsa.json", r#"{"files":[{"name":"b.hpfm","type":"HPFM"}]}"#),
+            ],
+        ] {
+            assert!(matches!(
+                parse_xpfm(&zip_bytes(entries)),
+                Err(XilinxError::DeviceConfig { .. })
+            ));
         }
-        let err = parse_xpfm(&out.into_inner()).unwrap_err();
-        assert!(matches!(err, XilinxError::DeviceConfig { .. }));
     }
 
     /// A Versal platform's `deviceInfo` names its architecture (the
@@ -447,7 +480,8 @@ mod tests {
         let archive = |hpfm: &str| {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir(dir.path().join("hw")).unwrap();
-            std::fs::write(dir.path().join("hw/hw.xsa"), build_xpfm_zip(hpfm)).unwrap();
+            let zip = zip_bytes(&[("shell.hpfm", hpfm)]);
+            std::fs::write(dir.path().join("hw/hw.xsa"), zip).unwrap();
             dir
         };
         let platform = |xml| platform_is_versal(&crate::util::utf8(archive(xml).path())).unwrap();
@@ -483,18 +517,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::util::utf8(dir.path());
         std::fs::create_dir(root.join("hw")).unwrap();
-        let hpfm = |part: &str| {
-            build_xpfm_zip(&format!(
-                r#"<xd:platformInfo xmlns:xd="http://www.xilinx.com/xd">
-                  <xd:deviceInfo xd:name="{part}"/>
-                  <xd:systemClocks xd:defaultClock="0">
-                    <xd:clock xd:id="0" xd:period="5.000050"/>
-                  </xd:systemClocks>
-                </xd:platformInfo>"#
-            ))
-        };
-        std::fs::write(root.join("hw/a_base.xsa"), hpfm("xcbase")).unwrap();
-        std::fs::write(root.join("hw/z_ext.xsa"), hpfm("xcext")).unwrap();
+        let archive = |part| zip_bytes(&[("shell.hpfm", &hpfm(part, "5.000050"))]);
+        std::fs::write(root.join("hw/a_base.xsa"), archive("xcbase")).unwrap();
+        std::fs::write(root.join("hw/z_ext.xsa"), archive("xcext")).unwrap();
         assert!(matches!(
             parse_platform_info(&root, None, None, false),
             Err(XilinxError::DeviceConfig { .. })
