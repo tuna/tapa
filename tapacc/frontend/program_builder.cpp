@@ -803,8 +803,8 @@ void ProgramBuilder::BindGuards(Function& task) {
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
 
-void ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
-                                              const TranslationUnit& unit) {
+bool ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
+                                              bool owner) const {
   // Only the definition needs a complete layout. Equal type names in
   // different files need not imply equal payload widths.
   bool mismatch = false;
@@ -813,7 +813,7 @@ void ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
     names_differ |= formal.name != param->getName();
     if (!formal.width) continue;
     const auto bits = PortWidth(param, formal.kind);
-    if (bits == formal.width || (!bits && &unit != tu)) continue;
+    if (bits == formal.width || (!bits && !owner)) continue;
     mismatch = true;
     DeclError(param,
               "%0 parameter '%1' of task '%2' has width %3 "
@@ -823,17 +823,16 @@ void ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
                                            : "scalar")
         << formal.name << name << bits << loc << formal.width;
   }
-  if (mismatch) return;
+  if (mismatch) return false;
   // The mangled name can describe a dependent type instead of its
   // substitution. Even a declaration without a body must match.
   if (is_template_spec && CanonicalSignature(decl) != signature) {
     DeclError(decl,
               "task '%0' has a different signature from its definition at %1")
         << name << loc;
-    return;
+    return false;
   }
-  if (!decl->isThisDeclarationADefinition()) return;
-  if (names_differ) {
+  if (names_differ && decl->isThisDeclarationADefinition()) {
     // A pack can expand one source spelling into several port names.
     const TaskDecl task{*this, decl};
     for (const auto& [indexed, actual, param] :
@@ -844,10 +843,11 @@ void ProgramBuilder::Function::CheckInterface(const clang::FunctionDecl* decl,
             << actual.name << name << indexed.name << Where();
     }
   }
-  if (IsAieKernel()) CheckKernel(decl, &unit == tu);
+  return true;
 }
 
-void ProgramBuilder::BindTasks(TuIndex& tu) {
+bool ProgramBuilder::BindTasks(TuIndex& tu) {
+  bool compatible = true;
   for (auto& [key, source] : tu.visible) {
     if (!source.decl || !source.task) continue;
     auto& task = *source.task;
@@ -859,7 +859,7 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
              def->getDescribedFunctionTemplate()->specializations()) {
           const auto& sighting = tu.Lookup(local);
           if (!sighting.decl && sighting.task && sighting.task->selected)
-            sighting.task->CheckInterface(local, tu.unit);
+            compatible &= tu.BindInterface(sighting, local);
         }
       }
       const auto& spec = *task.variants->signature;
@@ -876,14 +876,7 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     if (def->isThisDeclarationADefinition() &&
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
-    task.CheckInterface(def, tu.unit);
-    if (task.IsAieKernel() && def->isThisDeclarationADefinition()) {
-      if (const auto* site = tu.Definition(task.MoverOwner())) {
-        for (auto [param, port] : llvm::zip(def->parameters(), task.ports))
-          if (port.aie_memory)
-            tu.mover_sites.push_back({param, port, site->decl});
-      }
-    }
+    compatible &= tu.BindInterface(source, def);
     if (source.IsOrdinaryTask()) {
       tu.ordinary.insert({task, def});
       continue;
@@ -898,6 +891,7 @@ void ProgramBuilder::BindTasks(TuIndex& tu) {
     if (const auto* invoker = tu.Definition(*task.invoker))
       tu.wrappers.insert({task, def, invoker->decl});
   }
+  return compatible;
 }
 
 bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
@@ -943,8 +937,9 @@ bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
                 !MergeAndDiscover(*merge)))
     return false;
   if (!recording) return Fail("rewriting requires recorded source tokens");
-  BindTasks(tu);
-  if (!FillOwnedTasks(tu)) return false;
+  // A caller can bind a constant where a conflicting definition expects a
+  // stream. Finish checking the interfaces before decoding any operands.
+  if (!BindTasks(tu) || !FillOwnedTasks(tu)) return false;
 
   EditSink edits(ctx, std::move(files), *recording);
   RewriteTreeFiles(tu, edits);

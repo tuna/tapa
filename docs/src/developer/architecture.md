@@ -1006,20 +1006,21 @@ annotations link to the same merged function, even if a later file
 supplies the definition.
 
 For a single Clang command, the rewrite reuses the syntax tree and the
-index of declarations and invokes. The vendor scan and macro rewriter
-share pragma tokens. With multiple commands, even for the same file,
+index of declarations, ports and invokes. The vendor scan and macro
+rewriter share pragma tokens. With multiple commands, even for the same file,
 the frontend indexes all translation units before merging. It then
 reparses them one at a time so only one syntax tree needs to stay live.
 
-The rewrite pass checks those links before expanding invocation lanes.
-For each selected task it checks every definition, including the owner's,
-against the indexed names of graph ports and generated parameters after
-template pack expansion.
+On replay the rewriter checks every selected definition, including the
+owner's. Graph ports and generated parameters must keep the names the
+index assigned after template pack expansion.
 A mangled template name can retain a dependent parameter type. Every
 visible specialization of a selected task must agree on the substituted
 signature, including channel directions. Type aliases may differ.
 Whenever two files can both determine a port width, the scalar or
 payload widths must agree. A declaration can leave a record incomplete.
+A conflicting signature or width stops expansion and rewriting of that
+translation unit. A caller's operands depend on the interface it saw.
 The rewriter uses this index to distinguish tasks from same-name
 helpers. The stream-close check uses it to locate each PL leaf definition.
 

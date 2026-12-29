@@ -332,24 +332,32 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
   return std::move(collector.decls);
 }
 
-void ProgramBuilder::Function::CheckKernel(const clang::FunctionDecl* def,
-                                           bool owner) {
-  if (!owner &&
-      llvm::none_of(ports, [](const auto& port) { return port.aie_memory; }))
-    return;
-  KernelVisitor kernel(def, *this);
+bool ProgramBuilder::TuIndex::BindInterface(const Binding& source,
+                                            const clang::FunctionDecl* def) {
+  auto& task = *source.task;
+  const bool owner = task.tu == &unit;
+  // A combined parse already indexed these exact AST nodes.
+  if (!index_ && !task.CheckInterface(def, owner)) return false;
+  if (!task.IsAieKernel() || !def->isThisDeclarationADefinition()) return true;
+  if (!owner && llvm::none_of(task.ports,
+                              [](const auto& port) { return port.aie_memory; }))
+    return true;
+  KernelVisitor kernel(def, task);
   if (owner) {
     kernel.Analyze();
-    aie_stack_bytes =
+    task.aie_stack_bytes =
         static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
   } else {
     // Only the kernel body can name its parameters. A helper sees the
     // complete interface at the call site.
     kernel.TraverseStmt(def->getBody());
   }
-  for (const auto& [port, current] : llvm::zip(ports, kernel.channels)) {
+  const auto* site = source.decl ? Definition(task.MoverOwner()) : nullptr;
+  for (const auto& [port, current, param] :
+       llvm::zip(task.ports, kernel.channels, def->parameters())) {
     auto* memory = port.aie_memory;
     if (!memory) continue;
+    if (site) mover_sites.push_back({param, port, site->decl});
     if (!memory->observed) {
       memory->channels = current;
       memory->observed = true;
@@ -358,9 +366,10 @@ void ProgramBuilder::Function::CheckKernel(const clang::FunctionDecl* def,
       DeclError(def,
                 "AI Engine task '%0' uses different channels of '%1' across "
                 "translation units; shared kernels must rewrite identically")
-          << readable_name << port.name;
+          << task.readable_name << port.name;
     }
   }
+  return true;
 }
 
 void ProgramBuilder::FillAieTask(Function& task,

@@ -117,9 +117,7 @@ class ProgramBuilder {
     std::pair<const std::string*, unsigned> site;  // Mirror file and offset.
     std::string signature;  // specialization only, otherwise in key
     std::vector<InvokeEdge> invokes;
-    void CheckInterface(const clang::FunctionDecl* decl,
-                        const TranslationUnit& unit);
-    void CheckKernel(const clang::FunctionDecl* def, bool owner);
+    bool CheckInterface(const clang::FunctionDecl* decl, bool owner) const;
     std::string Where() const { return loc + " (" + tu->file + ")"; }
 
     std::string_view key;          // Owned by functions_.
@@ -192,6 +190,7 @@ class ProgramBuilder {
     const Binding& Lookup(const clang::FunctionDecl* func) {
       return Get(func).second;
     }
+    bool BindInterface(const Binding& source, const clang::FunctionDecl* def);
     Function& Bind(const clang::FunctionDecl* func);
     // Only the exact redeclaration chain of a bound task owns its edits.
     const Binding* Source(const clang::FunctionDecl* decl) const {
@@ -235,7 +234,7 @@ class ProgramBuilder {
   void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source);
   void BindGuards(Function& task);
   // Bind signatures only to declarations visible in this translation unit.
-  void BindTasks(TuIndex& tu);
+  bool BindTasks(TuIndex& tu);
   bool FillOwnedTasks(TuIndex& tu);
   void RewriteTreeFiles(const TuIndex& tu, EditSink& edits) const;
   void ReportLeakedAttrs(const std::string& file, clang::ASTContext& ctx);

@@ -462,6 +462,19 @@ TEST(Merge, SharedSpecializationsAgreeOnTheSubstitutedInterface) {
   EXPECT_THAT(reversed.diags,
               ::testing::Contains(HasSubstr("different signature")));
 
+  // The declaration binds a constant. The definition cannot interpret
+  // that binding as a stream after reporting the signature conflict.
+  const std::string by_value =
+      "template <class T> void Worker(typename T::Port data);";
+  const auto literal = RunTwoTus(
+      "struct Types { using Port = int; };" + by_value +
+          "void Top() { tapa::task().invoke(Worker<Types>, 42); }",
+      "struct Types { using Port = tapa::istream<int>&; };" + by_value +
+          "template <> void Worker<Types>(Types::Port data) {}");
+  ASSERT_FALSE(literal.ok);
+  EXPECT_THAT(literal.diags,
+              ::testing::Contains(HasSubstr("different signature")));
+
   // An instantiation without an invoke can expose a different layout
   // even when the canonical parameter names match.
   const auto wide = RunTwoTus(
