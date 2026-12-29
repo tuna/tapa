@@ -75,23 +75,19 @@ impl Declarations<'_> {
 
     fn declare_port(&mut self, port: Port, reuse: bool) -> Result<(), BuilderError> {
         let (module, position) = self.entry(&port.name);
-        // An unbounded reg can mark an output's storage without specifying
-        // a separate range. A wire or an explicit range fixes a width.
-        if let Some(i) = position.signal.filter(|_| reuse) {
-            let signal = &module.inner.signals[i];
-            if (signal.kind == SignalKind::Wire || signal.width.is_some())
-                && module.same_width(port.width.as_ref(), signal.width.as_ref()) != Some(true)
-            {
-                return Err(module.conflict(signal, &port));
-            }
-        }
         if port.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
-        if let Some(i) = position.port {
-            if !reuse {
-                return Err(BuilderError::DuplicatePort(port.name));
+        if !reuse && position.port.is_some() {
+            return Err(BuilderError::DuplicatePort(port.name));
+        }
+        if let Some(i) = position.signal {
+            let signal = &module.inner.signals[i];
+            if !module.storage_matches(&port, signal).unwrap_or(!reuse) {
+                return Err(module.conflict(signal, &port));
             }
+        }
+        if let Some(i) = position.port {
             let existing = &module.inner.ports[i];
             if existing.direction != port.direction
                 || module.same_width(existing.width.as_ref(), port.width.as_ref()) != Some(true)
@@ -123,22 +119,20 @@ impl Declarations<'_> {
 
     fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
         let (module, position) = self.entry(&signal.name);
-        // A port can provide the net directly. Its width is authoritative
-        // when emission folds the two declarations into one.
-        if let Some(i) = position.port.filter(|_| reuse) {
-            let port = &module.inner.ports[i];
-            if module.same_width(port.width.as_ref(), signal.width.as_ref()) == Some(false) {
-                return Err(module.conflict(port, &signal));
-            }
-        }
         if signal.name.is_empty() {
             return Err(BuilderError::EmptyName);
         }
+        if !reuse && position.signal.is_some() {
+            return Err(BuilderError::DuplicateSignal(signal.name));
+        }
+        if let Some(i) = position.port {
+            let port = &module.inner.ports[i];
+            if module.storage_matches(port, &signal) == Some(false) {
+                return Err(module.conflict(port, &signal));
+            }
+        }
         if let Some(index) = position.signal {
             let existing = &module.inner.signals[index];
-            if !reuse {
-                return Err(BuilderError::DuplicateSignal(signal.name));
-            }
             if existing.kind != signal.kind
                 || module.same_width(existing.width.as_ref(), signal.width.as_ref()) == Some(false)
             {
@@ -218,6 +212,15 @@ impl MutableModule {
             module: self,
             names,
         }
+    }
+
+    // Emission can fold storage into its port in either declaration order.
+    // An unbounded reg marks storage without imposing a separate range.
+    fn storage_matches(&self, port: &Port, signal: &Signal) -> Option<bool> {
+        if signal.kind == SignalKind::Reg && signal.width.is_none() {
+            return Some(true);
+        }
+        self.same_width(port.width.as_ref(), signal.width.as_ref())
     }
 
     // A generated port must match the retained physical declaration.
@@ -447,6 +450,10 @@ mod tests {
             .unwrap();
         pins.require_wire(r"\addr", 32).unwrap();
         for conflict in [
+            pins.add_port(Port::new("addr", Direction::Input, Width::bits(12)))
+                .unwrap_err(),
+            pins.add_signal(Signal::new(r"\data ", SignalKind::Wire, Width::bits(12)))
+                .unwrap_err(),
             pins.require_wire("addr", 64).unwrap_err(),
             pins.require_wire("busy", 1).unwrap_err(),
             pins.require_wire("data", 1).unwrap_err(),
