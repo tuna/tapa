@@ -1100,9 +1100,12 @@ can also apply to a function. To restrict `tripcount`, `flatten`,
 `latency`, `dependence` or `balance` to a region, apply it to a bare
 block or a braced `if` without an `else`.
 
-An attribute on an unsupported subject is an error. When the preprocessor
-skips code, tapacc removes the attribute with a remark. It has no effect
-even if the vendor later enables that code with different macros.
+An attribute on an unsupported subject is an error. In skipped code,
+tapacc removes TAPA attributes with a remark, including GNU spellings
+such as `__attribute__((tapa_pipeline(2)))`. Other attributes in the
+same list stay in place. Removed attributes have no effect even if the
+vendor later enables that code. The preprocessor does not expand macros in
+skipped code.
 
 | Attribute | Lowers to | Description |
 |-----------|-----------|-------------|

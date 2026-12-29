@@ -7,10 +7,13 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Stmt.h"
+#include "clang/Basic/Attributes.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
@@ -29,27 +32,15 @@ namespace tapa::cc {
 
 namespace {
 
-// Keep this set explicit. Generated attribute kinds are grouped by
-// inheritance and the TAPA cases need not be contiguous.
-bool IsTapaAttr(const clang::Attr* attr) {
-  return llvm::isa<
-      clang::TapaAggregateAttr, clang::TapaArrayMapAttr, clang::TapaBalanceAttr,
-      clang::TapaBindOpAttr, clang::TapaDependenceAttr, clang::TapaFlattenAttr,
-      clang::TapaFrameAttr, clang::TapaLatencyAttr, clang::TapaPartitionAttr,
-      clang::TapaPipelineAttr, clang::TapaRingAttr, clang::TapaStorageAttr,
-      clang::TapaTargetAttr, clang::TapaTripcountAttr, clang::TapaUnrollAttr>(
-      attr);
-}
-
 bool IsTapaDeclAttr(const clang::Attr* attr) {
-  return IsTapaAttr(attr) &&
+  return !TapaAttrName(*attr).empty() &&
          !llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr);
 }
 
 void AttributeError(const clang::Attr& attr, EditSink& edits,
                     llvm::StringRef problem) {
   ErrorAt(edits.getASTContext(), attr.getRange().getBegin(), "[[tapa::%0]] %1")
-      << attr.getSpelling() << problem;
+      << TapaAttrName(attr) << problem;
 }
 
 // Consume the complete signature before copying a stub, even when
@@ -156,7 +147,7 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
     const auto* loop = LoopBody(region);
     const auto kind = loop ? PragmaRegion::kLoop : PragmaRegion::kStatement;
     for (const auto* attr : annotated->getAttrs())
-      if (IsTapaAttr(attr) && lower(*attr, problem))
+      if (!TapaAttrName(*attr).empty() && lower(*attr, problem))
         LowerRegionAttr(target, *attr, loop ? *loop : *region, kind, edits);
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
@@ -205,19 +196,22 @@ void LowerBody(const clang::FunctionDecl* func, SynthTarget target,
 struct AttributeEntry {
   unsigned begin;
   unsigned end;
-  llvm::StringRef name;  // Empty for entries outside the tapa namespace.
-  unsigned scope;        // Offset of "tapa" for the mirror line diagnostic.
+  std::string name;  // Empty for entries outside the tapa namespace.
+  unsigned scope;    // Start of the attribute name or its shared namespace.
 };
 
-template <typename Source, typename Visit>
-void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
-                         Visit visit) {
-  if (!llvm::StringRef(code).contains("tapa")) return;
+void VisitAttributeLists(
+    const llvm::Twine& code, const clang::ASTContext& ctx,
+    llvm::function_ref<void(unsigned, unsigned, llvm::ArrayRef<AttributeEntry>)>
+        visit) {
+  const auto& lang = ctx.getLangOpts();
   namespace tok = clang::tok;
+  const auto text = code.getSingleStringRef();
+  if (!text.contains("tapa") && !text.contains('\\') && !lang.Trigraphs) return;
   // Clang needs a NUL sentinel. Only skipped slices need a temporary
   // buffer. A whole rendered file already has one.
   llvm::SmallVector<char, 256> storage;
-  const auto buffer = llvm::Twine(code).toNullTerminatedStringRef(storage);
+  const auto buffer = code.toNullTerminatedStringRef(storage);
   clang::Lexer lexer({}, lang, buffer.data(), buffer.data(),
                      buffer.data() + buffer.size());
   bool directive = false;
@@ -234,39 +228,65 @@ void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
     return lexer.getCurrentBufferOffset() - current.getLength();
   };
 
-  for (auto first = next(); first.isNot(tok::eof); first = next()) {
-    if (first.isNot(tok::l_square)) continue;
-    const unsigned open = offset(first);
-    if (next().isNot(tok::l_square)) continue;
+  // Raw token offsets still include line splices. Compare the translated
+  // identifier, but edit exactly the original bytes.
+  llvm::SmallString<32> cleaned;
+  const auto spelling = [&](const clang::Token& token) -> llvm::StringRef {
+    if (token.isNot(tok::raw_identifier)) return {};
+    if (!token.needsCleaning()) return token.getRawIdentifier();
+    cleaned.resize_for_overwrite(token.getLength());
+    const char* data = cleaned.data();
+    const auto size =
+        clang::Lexer::getSpelling(token, data, ctx.getSourceManager(), lang);
+    return {data, size};
+  };
 
+  for (auto first = next(); first.isNot(tok::eof); first = next()) {
+    const unsigned open = offset(first);
+    const bool gnu = first.isNot(tok::l_square);
+    if (gnu) {
+      const auto key = spelling(first);
+      if ((key != "__attribute__" && key != "__attribute") ||
+          next().isNot(tok::l_paren))
+        continue;
+    }
+    if (next().isNot(gnu ? tok::l_paren : tok::l_square)) continue;
+    const auto close = gnu ? tok::r_paren : tok::r_square;
     std::vector<AttributeEntry> entries;
-    llvm::StringRef shared;
+    unsigned shared = 0;
     unsigned begin = lexer.getCurrentBufferOffset();
     auto token = next();
     const auto identifier = [&]() {
-      if (token.isNot(tok::raw_identifier)) return llvm::StringRef{};
-      const auto name = token.getRawIdentifier();
-      token = next();
+      const auto name = spelling(token);
+      if (!name.empty()) token = next();
       return name;
     };
     for (;;) {
+      auto at = offset(token);
       auto name = identifier();
       if (entries.empty() && name == "using") {
-        shared = identifier();
+        const auto address = offset(token);
+        if (identifier() == "tapa") shared = address;
         if (token.isNot(tok::colon)) break;
         token = next();
+        at = offset(token);
         name = identifier();
       }
       auto scope = shared;
       if (!name.empty() && token.is(tok::coloncolon)) {
-        scope = name;
+        scope = name == "tapa" ? at : 0;
         token = next();
         name = identifier();
+      } else if (gnu &&
+                 clang::hasAttribute(clang::AttributeCommonInfo::AS_GNU, "",
+                                     name, ctx.getTargetInfo(), lang, false)) {
+        if (name.consume_front("__")) name.consume_back("__");
+        if (name.consume_front("tapa_")) scope = at;
       }
       // A qualified name inside another attribute's arguments is just C++.
       unsigned depth = 0;
       while (token.isNot(tok::eof) &&
-             (depth || !token.isOneOf(tok::comma, tok::r_square))) {
+             (depth || !token.isOneOf(tok::comma, close))) {
         if (token.isOneOf(tok::l_paren, tok::l_square, tok::l_brace))
           ++depth;
         else if (depth &&
@@ -275,14 +295,9 @@ void VisitAttributeLists(const Source& code, const clang::LangOptions& lang,
         token = next();
       }
       if (token.is(tok::eof)) break;
-      AttributeEntry entry{begin, offset(token), {}, 0};
-      if (scope == "tapa") {
-        entry.name = name;
-        entry.scope = scope.data() - buffer.data();
-      }
-      entries.push_back(entry);
-      if (token.is(tok::r_square)) {
-        if (next().is(tok::r_square))
+      entries.push_back({begin, offset(token), scope ? name.str() : "", scope});
+      if (token.is(close)) {
+        if (next().is(close))
           visit(open, lexer.getCurrentBufferOffset(), entries);
         break;
       }
@@ -307,8 +322,7 @@ std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
     const auto code = clang::Lexer::getSourceText(
         clang::CharSourceRange::getCharRange(range), sm, ctx.getLangOpts());
     VisitAttributeLists(
-        code, ctx.getLangOpts(),
-        [&](unsigned open, unsigned end, const auto& entries) {
+        code, ctx, [&](unsigned open, unsigned end, const auto& entries) {
           const auto at = begin.getLocWithOffset(open);
           // An attribute active in any inclusion is handled by its AST.
           for (auto file : buffer->files()) {
@@ -359,22 +373,20 @@ void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
   // Clang can drop an attribute on an unsupported subject. The vendor
   // would then silently ignore a directive the user expects to take effect.
   // The target attribute is consumed by discovery and has no pragma form.
-  VisitAttributeLists(
-      code, ctx.getLangOpts(), [&](unsigned, unsigned, const auto& entries) {
-        for (const auto& entry : entries) {
-          const auto name = entry.name;
-          if (name.empty() || name == "target") continue;
-          if (!reported_leaks_.insert((file + ":" + name).str()).second)
-            continue;
-          const unsigned line =
-              llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;
-          ErrorAt(ctx, {},
-                  "[[tapa::%0]] was not lowered and would reach the vendor "
-                  "verbatim in the mirrored file '%1' (line %2); "
-                  "it is on a subject no pragma is emitted for")
-              << name << file << line;
-        }
-      });
+  VisitAttributeLists(code, ctx, [&](unsigned, unsigned, const auto& entries) {
+    for (const auto& entry : entries) {
+      const llvm::StringRef name = entry.name;
+      if (name.empty() || name == "target") continue;
+      if (!reported_leaks_.insert((file + ":" + name).str()).second) continue;
+      const unsigned line =
+          llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;
+      ErrorAt(ctx, {},
+              "[[tapa::%0]] was not lowered and would reach the vendor "
+              "verbatim in the mirrored file '%1' (line %2); "
+              "it is on a subject no pragma is emitted for")
+          << name << file << line;
+    }
+  });
 }
 
 namespace {
@@ -406,7 +418,7 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
     take_earlier(tpl->getBeginLoc());
   }
   for (const clang::Attr* attr : func->attrs()) {
-    if (!IsTapaAttr(attr)) continue;
+    if (TapaAttrName(*attr).empty()) continue;
     take_earlier(AttributeListBegin(*attr, edits));
   }
   // A macro spelling only a prefix of the definition (a specifier, an

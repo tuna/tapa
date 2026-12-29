@@ -60,7 +60,7 @@ bool PipelineEnabled(const clang::TapaPipelineAttr* pipeline) {
 void ReportUnsupportedAttr(const clang::Attr& attr, EditSink& edits) {
   RemarkAt(edits.getASTContext(), attr.getRange().getBegin(),
            "[[tapa::%0]] is ignored for the AI Engine")
-      << attr.getSpelling();
+      << TapaAttrName(attr);
 }
 
 }  // namespace

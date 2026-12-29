@@ -10,12 +10,25 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Stmt.h"
 #include "edit_sink.h"
+#include "llvm/ADT/StringRef.h"
 
 #include "backend.h"
 #include "code_sink.h"
 #include "frontend/program.h"
 
 namespace tapa::cc {
+
+// Use one spelling in diagnostics for both forms accepted by Clang.
+inline llvm::StringRef TapaAttrName(const clang::Attr& attr) {
+  if (!attr.getAttrName()) return {};
+  const auto scope = attr.getNormalizedScopeName();
+  auto name = attr.getNormalizedAttrName(scope);
+  if (scope == "tapa" ||
+      (attr.getSyntax() == clang::AttributeCommonInfo::AS_GNU &&
+       name.consume_front("tapa_")))
+    return name;
+  return {};
+}
 
 void LowerAieRegion(const clang::Attr& attr, const clang::Stmt& body,
                     PragmaRegion region, EditSink& edits);

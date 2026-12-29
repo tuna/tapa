@@ -667,6 +667,14 @@ TEST(Rewrite, PipelineOnDeclarationIsRejected) {
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_THAT(run.diags.front(), HasSubstr("on a function declaration"));
+
+  for (const std::string attr :
+       {"[[ta\\\npa::pipeline]]", "__attribute__((__tapa_pipeline__))"}) {
+    const auto invalid =
+        Analyze("unsupported", "void Top(){" + attr + " int x;}");
+    EXPECT_FALSE(invalid.ok) << attr;
+    EXPECT_THAT(invalid.diags, ::testing::Contains(HasSubstr("pipeline")));
+  }
 }
 
 TEST(Rewrite, LowerTaskGetsFifoPragmas) {
@@ -1323,6 +1331,7 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
       [ [maybe_unused, tapa :: partition("complete"), gnu::aligned(16)] ] int second[4];
       [[using tapa: partition("complete"), storage("RAM")]]
       [[using gnu: aligned(16)]] int third[4];
+      __attribute__((unused,tapa_storage("RAM"))) int fourth[4];
       [[tapa::pipeline(1)]] for (unsigned long long i = 0; i < n; ++i)
         out.write(mem[i] * 2);  // keeps [[tapa::unroll]] in a comment
 #else
@@ -1340,6 +1349,7 @@ TEST(Rewrite, AttrInSkippedCodeIsRemoved) {
   EXPECT_THAT(code,
               HasSubstr("[ [maybe_unused, gnu::aligned(16)] ] int second[4]"));
   EXPECT_THAT(code, HasSubstr("[[using gnu: aligned(16)]] int third[4]"));
+  EXPECT_THAT(code, HasSubstr("__attribute__((unused)) int fourth[4]"));
   EXPECT_THAT(code, Not(HasSubstr("using tapa:")));
   EXPECT_THAT(code, Not(HasSubstr("storage(")));
   EXPECT_THAT(code, HasSubstr("HLS pipeline II = 1"));
