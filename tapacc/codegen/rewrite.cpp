@@ -162,10 +162,40 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
-void LowerAttrs(const clang::Stmt* body, SynthTarget target, EditSink& edits,
-                bool keep_body) {
-  VisitStatements(body, [&](const auto* stmt, const auto* parent) {
+void LowerBody(const clang::FunctionDecl* func, SynthTarget target,
+               EditSink& edits, bool keep_body) {
+  const bool check_branches =
+      keep_body && target == SynthTarget::Aie && func->isDependentContext();
+  VisitStatements(func->getBody(), [&](const auto* stmt, const auto* parent) {
     LowerStmtAttrs(stmt, parent, target, edits, keep_body);
+    if (!check_branches) return;
+    const auto* branch = llvm::dyn_cast<clang::IfStmt>(stmt);
+    if (!branch || !branch->isConstexpr() || IsLiteralCondition(branch)) return;
+    const auto active = branch->getNondiscardedCase(edits.getASTContext());
+    if (!active) return;
+    // Clang discarded one arm before sizing the stack and binding movers.
+    // Its call instantiates the assertion only if the device selects it.
+    const bool keep_then = *active == branch->getThen();
+    const auto* inactive = keep_then ? branch->getElse() : branch->getThen();
+    if (!inactive) return;
+    const auto& sm = edits.getSourceMgr();
+    auto span = inactive->getSourceRange();
+    if (sm.getExpansionLoc(span.getBegin()) ==
+        sm.getExpansionLoc(keep_then ? branch->getElseLoc()
+                                     : branch->getRParenLoc()))
+      return;
+    // Include the terminator before asking Clang for an exact file
+    // range. A single macro can also spell a neighboring statement.
+    const auto tokens = edits.TokensAt(span.getEnd(), /*expanded=*/true);
+    const size_t next = tokens.IndexAt(span.getEnd()) + 1;
+    if (next < tokens.size() && tokens[next].kind() == clang::tok::semi)
+      span.setEnd(tokens[next].location());
+    const auto range = clang::Lexer::makeFileCharRange(
+        clang::CharSourceRange::getTokenRange(span), sm, edits.getLangOpts());
+    if (range.isInvalid()) return;
+    edits.InsertTextBefore(range.getBegin(), "{ ");
+    edits.InsertTextAfter(range.getEnd(),
+                          " ::tapa::internal::discarded_aie_branch<>(); }");
   });
 }
 
@@ -449,7 +479,7 @@ void RewriteHelper(const clang::FunctionDecl* func, SynthTarget target,
     LowerSignaturePragmas(func, target, sink, params_first);
   }
   CleanSignature(func, sink);
-  LowerAttrs(body, target, sink, target != SynthTarget::Ignore);
+  LowerBody(func, target, sink, target != SynthTarget::Ignore);
 }
 
 }  // namespace
@@ -509,7 +539,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       if (target == SynthTarget::HLS && task.signature.HasPlKernelVariant())
         return;
       if (keep) LowerSignaturePragmas(task.def, target, sink);
-      LowerAttrs(task.def->getBody(), target, sink, keep);
+      LowerBody(task.def, target, sink, keep);
       if (single)
         sink.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
     };

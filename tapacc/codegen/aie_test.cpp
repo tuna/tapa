@@ -313,6 +313,8 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
     inline void Load(tapa::async_mmap<T>& src) {
       src.read_addr.write(0);
       src.read_data.read();
+      if constexpr (sizeof(tapa::istream<int>) == sizeof(void*))
+        src.write_addr.write(0);
     }
     [[tapa::target("aie")]]
     inline void Store(tapa::async_mmap<int>& dst) {
@@ -346,6 +348,10 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
   EXPECT_EQ(llvm::StringRef(run.files.at("store.h"))
                 .count("void tapa_mover_Store_dst_writes("),
             1u);
+  // The device must not execute the arm absent from the specialization.
+  EXPECT_THAT(run.files.at("store.h"),
+              HasSubstr("{ src.write_addr.write(0); "
+                        "::tapa::internal::discarded_aie_branch<>(); }"));
   // Only the top instantiates Load. The mover follows its wrapper.
   EXPECT_THAT(run.files.at("top.cpp"),
               HasSubstr("tapa::internal::serve_reads("));

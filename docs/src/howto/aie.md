@@ -127,6 +127,13 @@ runs. In ordinary functions TAPA budgets both arms of other conditions.
 In templates it follows the instantiated body. The AI Engine compiler must
 still resolve nondependent names such as `out.close()` in discarded code.
 
+Keep template branch choices consistent between analysis and device
+compilation. A test such as `sizeof(tapa::istream<int>) == sizeof(void*)`
+can change on the device and use a port that analysis omitted. TAPA adds
+a device assertion to a discarded arm when the condition is nondependent
+and the arm has a separate source range. A macro that spells both arms
+can prevent this check.
+
 ### Frame and record transfers
 
 DMA fills or drains [frame ports](../concepts/streams.md#frame-ports).

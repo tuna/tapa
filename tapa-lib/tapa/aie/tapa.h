@@ -21,6 +21,17 @@
 
 namespace tapa {
 
+namespace internal {
+
+template <bool Expected = false>
+inline void discarded_aie_branch() {
+  static_assert(Expected,
+                "AI Engine if constexpr selected a branch discarded during "
+                "TAPA analysis");
+}
+
+}  // namespace internal
+
 template <typename T>
 class mmap;
 template <typename T, uint64_t S>
