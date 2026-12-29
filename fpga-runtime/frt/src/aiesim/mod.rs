@@ -539,9 +539,8 @@ fn relay_input(
 }
 
 /// Simulator output file -> host queue, until the simulator has exited and
-/// the file is read to its end, or the host killed the run. Words short of
-/// a whole element at the end are the zero padding of the final beat and
-/// are dropped.
+/// the file is read to its end, or the host killed the run. Only zero padding from
+/// the final beat may end partway through an element.
 fn relay_output(
     file: &Path,
     queue: &SharedMemoryQueue,
@@ -569,5 +568,12 @@ fn relay_output(
             true
         },
     )?;
+    if !killed.load(Ordering::Acquire) && element[..pos].iter().any(|&word| word != [0; 4]) {
+        return Err(FrtError::AieSim(format!(
+            "output `{}` ends with {pos} of {} words in a nonzero partial element",
+            plio.name,
+            element.len()
+        )));
+    }
     Ok(())
 }

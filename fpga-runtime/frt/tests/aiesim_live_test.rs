@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use frt::Simulator;
 use frt_shm::SharedMemoryQueue;
 
-/// Writes 100 words to the output PLIO `o`.
+/// Writes 33 three-word elements and one padding word on a two-word PLIO.
 const SIMULATOR: &str = "#!/bin/sh
 for arg in \"$@\"; do
   case $arg in --output-dir=*) out=${arg#--output-dir=};; esac
@@ -19,14 +19,23 @@ test \"$(cat rtp.txt)\" = \"42
 12
 42\" || exit 1
 echo $$ > \"$0.pid\"
-seq 1 100 > \"$out/data/o.txt\"
+(seq 1 99; echo 0) | paste -d ' ' - - > \"$out/data/o.txt\"
 ";
 
-const MANIFEST: &str = r#"{"simulator": "x86sim",
-  "runtime_parameters": [{"name": "n", "index": 2}, {"name": "m", "index": 1},
-                         {"name": "n", "index": 2}], "host_tasks": [{"inline":{"name":"","invokes":0}}], "gmios": [],
-  "plios": [{"index": 0, "name": "o", "input": false,
-             "element_words": 1, "beat_words": 1, "transfer_words": 1}]}"#;
+fn manifest(interface: &str, element: u32, beat: u32, transfer: u32) -> serde_json::Value {
+    let n = serde_json::json!({"name": "n", "index": 2});
+    let mut doc = serde_json::json!({
+        "simulator": "x86sim",
+        "runtime_parameters": [n, {"name": "m", "index": 1}, n],
+        "host_tasks": [{"inline":{"name":"","invokes":0}}],
+        "gmios": [], "plios": []
+    });
+    doc[interface] = serde_json::json!([{
+        "index": 0, "name": "o", "input": false,
+        "element_words": element, "beat_words": beat, "transfer_words": transfer
+    }]);
+    doc
+}
 
 /// Invalid stream layouts must fail before a relay or frame pump starts.
 #[test]
@@ -41,13 +50,7 @@ fn invalid_stream_sizes_fail_when_opening_the_package() {
         ("gmios", 2, 1, 1), // Incomplete element.
         ("gmios", 1, 1, 2), // More than one frame.
     ] {
-        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
-        let mut stream = manifest["plios"][0].take();
-        stream["element_words"] = element.into();
-        stream["beat_words"] = beat.into();
-        stream["transfer_words"] = transfer.into();
-        manifest["plios"] = serde_json::json!([]);
-        manifest[interface] = serde_json::json!([stream]);
+        let manifest = manifest(interface, element, beat, transfer);
         std::fs::write(package.path().join("manifest.json"), manifest.to_string()).expect("write");
         assert!(
             matches!(
@@ -63,7 +66,7 @@ fn invalid_stream_sizes_fail_when_opening_the_package() {
 #[test]
 fn replay_validates_queues_before_recording() {
     let root = tempfile::tempdir().expect("package");
-    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).expect("manifest");
+    let mut manifest = manifest("plios", 1, 1, 1);
     manifest["simulator"] = "aiesim".into();
     manifest["runtime_parameters"] = serde_json::json!([]);
     let mut other = manifest["plios"][0].clone();
@@ -106,14 +109,18 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
         .expect("make simulator executable");
     let package = root.path().join("package");
     std::fs::create_dir_all(package.join("Work")).expect("package dir");
-    std::fs::write(package.join("manifest.json"), MANIFEST).expect("write manifest");
+    std::fs::write(
+        package.join("manifest.json"),
+        manifest("plios", 3, 2, 2).to_string(),
+    )
+    .expect("write manifest");
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(&path));
     std::env::set_var("PATH", std::env::join_paths(paths).expect("PATH"));
 
     // One slot: the relay fills it and then waits for the host.
-    let queue = SharedMemoryQueue::create("aiesim_live_out", 1, 5).expect("queue");
+    let queue = SharedMemoryQueue::create("aiesim_live_out", 1, 13).expect("queue");
     let mut device = frt::open(&package, &Simulator::Xsim { legacy: false }).expect("open");
     device
         .set_stream_arg(0, &queue.path().to_string_lossy())
@@ -149,13 +156,13 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
         std::thread::yield_now();
     }
     assert!(!device.is_finished().expect("relay still blocked"));
-    let mut word = [0; 5];
-    for i in 1..=100 {
-        while !queue.pop_into(&mut word) {
+    let mut element = [0; 13];
+    for i in (1..=99).step_by(3) {
+        while !queue.pop_into(&mut element) {
             assert!(Instant::now() < deadline, "missing word {i}");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(word, [i, 0, 0, 0, 0]);
+        assert_eq!(element, [i, 0, 0, 0, i + 1, 0, 0, 0, i + 2, 0, 0, 0, 0]);
     }
     while !device.is_finished().expect("poll after drain") {
         assert!(Instant::now() < deadline, "relay still running");
@@ -163,9 +170,19 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
     }
     device.finish().expect("finish drained launch");
 
+    // The fourth word of the last two beats is padding, never data.
+    std::fs::write(&simulator, SIMULATOR.replace("seq 1 99; echo 0", "seq 1 4")).unwrap();
+    device.exec().expect("start");
+    let error = device.finish().expect_err("nonzero partial element");
+    assert!(
+        error.to_string().contains("output `o` ends with 1 of 3"),
+        "{error}"
+    );
+    assert!(queue.pop_into(&mut element));
+
     // A bad output can prevent the software task from sending the next
     // input. Report the relay error even while the simulator waits for it.
-    let broken = SIMULATOR.replace("seq 1 100", "echo 4294967296");
+    let broken = SIMULATOR.replace("seq 1 99; echo 0", "echo 4294967296");
     std::fs::write(&simulator, format!("{broken}exec sleep 60\n")).expect("bad word");
     device.exec().expect("start");
     let deadline = Instant::now() + Duration::from_secs(10);
