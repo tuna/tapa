@@ -353,10 +353,12 @@ fn kernel_wrapper<'a>(
     let mut reports = Vec::new();
     let mut release = String::new();
     invoke.clear();
-    let _ = write!(invoke, "  tapa::aie::invoke({}", kernel.call);
+    // tapacc records the declaration path without a leading global qualifier.
+    let call = kernel.call.trim_start_matches("::");
+    let _ = write!(invoke, "  tapa::aie::invoke(::{call}");
     // Keep names in the C++ task expression visible at the call site.
-    let args = &private_prefix_with("tapa_arg", 'x', lookup_names(&kernel.call));
-    let frames = &private_prefix_with("tapa_frames", 'x', lookup_names(&kernel.call));
+    let args = &private_prefix_with("tapa_arg", 'x', lookup_names(call));
+    let frames = &private_prefix_with("tapa_frames", 'x', lookup_names(call));
     let mut params = KernelPorts::new(kernel, graph.run_forever);
     for port in &kernel.ports {
         let name = rtl_identifier(&port.name);
@@ -743,7 +745,7 @@ pub(crate) mod tests {
             files["kernels/Scale_0.cc"].contains(
                 "void tapa_aie_Scale_0(output_stream<int32>* tapa_arg0 /* mem.read_addr */, \
                  input_stream<int32>* tapa_arg1 /* mem.read_data */) {\n  \
-                 tapa::aie::invoke(Scale, std::make_tuple(tapa_arg0, tapa_arg1, \
+                 tapa::aie::invoke(::Scale, std::make_tuple(tapa_arg0, tapa_arg1, \
                  nullptr, nullptr));\n}\n"
             ),
             "{}",
@@ -829,7 +831,7 @@ pub(crate) mod tests {
              void tapa_aie_Join_0(input_stream<int32>* tapa_arg0 /* in[0] */, \
              input_stream<int32>* tapa_arg1 /* in[1] */, \
              output_stream<int32>* tapa_arg2 /* c */, uint64 tapa_arg3 /* n */) {\n  \
-             tapa::aie::invoke(Join<2>, std::make_tuple(tapa_arg0, tapa_arg1), tapa_arg2, \
+             tapa::aie::invoke(::Join<2>, std::make_tuple(tapa_arg0, tapa_arg1), tapa_arg2, \
              tapa_arg3, tapa::aie::bits{0x3ULL});\n}\n"
         );
         // A generated header here would shadow the user's <kernels.h>.
@@ -847,9 +849,12 @@ pub(crate) mod tests {
         graph.kernels.truncate(1);
         graph.kernels[0].ports.clear();
         graph.streams.clear();
-        let files = render_with_control(&graph, None, false).files;
-        assert!(files["kernels/Fan_0.cc"]
-            .contains("void tapa_aie_Fan_0() {\n  tapa::aie::invoke(Fan);\n}"));
+        for call in ["local::Fan", "::local::Fan"] {
+            graph.kernels[0].call = call.into();
+            let files = render_with_control(&graph, None, false).files;
+            assert!(files["kernels/Fan_0.cc"]
+                .contains("void tapa_aie_Fan_0() {\n  tapa::aie::invoke(::local::Fan);\n}"));
+        }
     }
 
     #[test]
@@ -1053,7 +1058,7 @@ pub(crate) mod tests {
                  if (tapa_argxx2 != 0) {\n    tapa_argxx1.acquire();\n    tapa_argxx1.release();\n    \
                  return;\n  }\n  \
                  int32 tapa_framesx0 = 0;\n  \
-                 tapa::aie::invoke(tapa_arg0<tapa_frames0, tapa_argx1>, tapa_argxx0, \
+                 tapa::aie::invoke(::tapa_arg0<tapa_frames0, tapa_argx1>, tapa_argxx0, \
                  std::tuple<decltype(tapa_argxx1), int32*>{tapa_argxx1, &tapa_framesx0});\n  \
                  tapa_argxx3 = tapa_framesx0;\n}"
             ),
@@ -1260,7 +1265,7 @@ pub(crate) mod tests {
                 "tapa::aie::output_frame<int32, 64>& tapa_arg1 /* out */, \
                  output_stream<int32>* tapa_arg2 /* frames of dst_plio */) {\n  \
                  int32 tapa_frames0 = 0;\n  \
-                 tapa::aie::invoke(Pass, tapa_arg0, std::tuple<decltype(tapa_arg1), int32*>{tapa_arg1, &tapa_frames0});\n  \
+                 tapa::aie::invoke(::Pass, tapa_arg0, std::tuple<decltype(tapa_arg1), int32*>{tapa_arg1, &tapa_frames0});\n  \
                  writeincr(tapa_arg2, tapa_frames0, true);\n}"
             ),
             "{kernel}"
