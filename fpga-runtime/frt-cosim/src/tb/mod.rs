@@ -744,7 +744,9 @@ impl Backend<'_> {
         let testbench = {
             let top;
             let (dut, control_width) = match self {
-                Self::Verilator(pins) if spec.mode == Mode::Vitis => (Dut::default(), pins.write),
+                Self::Verilator(pins) if spec.mode == Mode::Vitis => {
+                    (Dut::default(), pins.width("s_axi_control_AWADDR"))
+                }
                 Self::Xsim | Self::Verilator(..) => {
                     top = Dut::read(spec);
                     let dut = Dut::parse(&top);
@@ -839,10 +841,7 @@ fn mmap_buses<'a>(
             name.truncate(port.axi.len());
             name.push_str(pin.suffix);
             let declared = match (rule, backend) {
-                (AxiWidth::Id { .. }, Backend::Verilator(h)) => h
-                    .ids
-                    .get_key_value(h.renamed.get(&name).copied().unwrap_or(&name))
-                    .map(|(&key, &bits)| (key, Some(bits))),
+                (AxiWidth::Id { .. }, Backend::Verilator(h)) => h.pin(&name),
                 // XML owns the data width. A ZIP records the element width.
                 (AxiWidth::Id { .. }, _) => dut.pin(&name),
                 (AxiWidth::Data | AxiWidth::Strobe, _) if *mode == Mode::Hls => dut.pin(&name),

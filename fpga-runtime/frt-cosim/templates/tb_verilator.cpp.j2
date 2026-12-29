@@ -336,7 +336,7 @@ static bool serve_control() {
     std::memcpy(words, request, sizeof(words));
     if (words[0] == 2) return true;
 {% if let Backend::Verilator(pins) = backend %}
-    const auto bits = words[0] == 0 ? {{ pins.read.unwrap_or(32).min(32) }} : {{ pins.write.unwrap_or(32).min(32) }};
+    const auto bits = words[0] == 0 ? {{ pins.width("s_axi_control_ARADDR").unwrap_or(32).min(32) }} : {{ pins.width("s_axi_control_AWADDR").unwrap_or(32).min(32) }};
     if (static_cast<uint64_t>(words[1]) >> bits) {
       std::fprintf(stderr, "control offset 0x%x exceeds %d address bits\n", words[1], bits);
       std::exit(EXIT_FAILURE);

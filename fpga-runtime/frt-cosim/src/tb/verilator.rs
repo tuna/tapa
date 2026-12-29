@@ -10,42 +10,55 @@ use crate::tb::Backend;
 #[derive(Default)]
 pub(super) struct Header<'a> {
     pub(super) renamed: HashMap<String, &'a str>,
-    pub(super) write: Option<u32>,
-    pub(super) read: Option<u32>,
-    pub(super) ids: HashMap<&'a str, u32>,
+    pub(super) widths: HashMap<&'a str, u32>,
+}
+
+impl<'a> Header<'a> {
+    pub(super) fn pin(&self, name: &str) -> Option<(&'a str, Option<u32>)> {
+        let key = self.renamed.get(name).copied().unwrap_or(name);
+        self.widths
+            .get_key_value(key)
+            .map(|(&pin, &bits)| (pin, Some(bits)))
+    }
+
+    pub(super) fn width(&self, name: &str) -> Option<u32> {
+        self.pin(name)?.1
+    }
 }
 
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
     Backend::Verilator(&Header::default()).render(spec, ctx)
 }
 
-/// `--cc` emits the top's C++ header. Use the elaborated control
-/// address and transaction ID widths and the name of each renamed pin.
+/// Read elaborated port widths and spellings from the top header emitted by `--cc`.
 pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -> Result<String> {
-    static PORT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
-    });
     static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
     let mut pins = Header::default();
-    for decl in PORT.captures_iter(header) {
-        let member = decl.get(1).unwrap().as_str();
-        let bits = || {
-            // The first two numbers after the member are its packed bounds.
-            let mut bounds = header[decl.get(0).unwrap().end()..].split([',', ')']);
-            let mut index = || bounds.next()?.trim().parse::<i32>().ok();
-            index()
-                .zip(index())
-                .and_then(|(a, b)| a.abs_diff(b).checked_add(1))
-        };
-        match member {
-            "s_axi_control_AWADDR" => pins.write = bits(),
-            "s_axi_control_ARADDR" => pins.read = bits(),
-            _ if member.ends_with("ID") && !member.ends_with("VALID") => {
-                if let Some(bits) = bits() {
-                    pins.ids.insert(member, bits);
-                }
-            }
-            _ => {}
+    let ports = header.match_indices("VL_").filter_map(|(at, _)| {
+        if !header[..at].rsplit('\n').next()?.trim().is_empty() {
+            return None;
+        }
+        let (kind, args) = header[at..].split_once('(')?;
+        let op = kind
+            .strip_suffix('W')
+            .unwrap_or_else(|| kind.trim_end_matches(|c: char| c.is_ascii_digit()));
+        if !matches!(op, "VL_IN" | "VL_OUT" | "VL_INOUT") {
+            return None;
+        }
+        let (member, bounds) = args.split_once(',')?;
+        let member = member.trim();
+        let member = member.strip_prefix('&').unwrap_or(member);
+        tapa_ir::port::is_ascii_identifier(member).then_some((member, bounds))
+    });
+    for (member, bounds) in ports {
+        // The first two numbers after the member are its packed bounds.
+        let mut bounds = bounds.split([',', ')']);
+        let mut index = || bounds.next()?.trim().parse::<i32>().ok();
+        if let Some(bits) = index()
+            .zip(index())
+            .and_then(|(a, b)| a.abs_diff(b).checked_add(1))
+        {
+            pins.widths.insert(member, bits);
         }
         if !member.contains("__") {
             continue;
