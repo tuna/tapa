@@ -5,12 +5,16 @@ pub mod xsim;
 use crate::{context::CosimContext, error::Result, metadata::KernelSpec};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
+/// Public work directory and, for Verilator, a private build and runtime
+/// directory. Keep the prepared files alive until the child exits.
+pub struct RunFiles(pub PathBuf, pub Option<tempfile::TempDir>);
+
 pub trait SimRunner {
-    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()>;
-    fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Child>;
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<RunFiles>;
+    fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, files: &RunFiles) -> Result<Child>;
 }
 
 pub fn configure_sim_command(cmd: &mut Command) {

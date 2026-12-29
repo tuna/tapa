@@ -1,4 +1,4 @@
-use super::{simulator, SimRunner};
+use super::{simulator, RunFiles, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -14,7 +14,7 @@ pub struct XsimRunner {
 }
 
 impl SimRunner for XsimRunner {
-    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<RunFiles> {
         let part = self
             .part_num_override
             .as_deref()
@@ -26,14 +26,14 @@ impl SimRunner for XsimRunner {
             tb_dir.join("run_cosim.tcl"),
             xsim::render_tcl(spec, tb_dir, &self.dpi_lib, part, self.options)?,
         )?;
-        Ok(())
+        Ok(RunFiles(tb_dir.to_owned(), None))
     }
 
     fn spawn(
         &self,
         _spec: &KernelSpec,
         ctx: &CosimContext,
-        tb_dir: &Path,
+        RunFiles(tb_dir, _): &RunFiles,
     ) -> Result<std::process::Child> {
         let mode = if self.options.start_gui {
             "gui"

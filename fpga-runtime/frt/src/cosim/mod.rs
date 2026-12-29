@@ -7,7 +7,7 @@ use frt_cosim::context::CosimContext;
 use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec};
 use frt_cosim::runner::verilator::VerilatorRunner;
 use frt_cosim::runner::xsim::XsimRunner;
-use frt_cosim::runner::SimRunner;
+use frt_cosim::runner::{RunFiles, SimRunner};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -22,6 +22,7 @@ use rings::{CosimRing, RunningRing};
 
 struct RunningSimulation {
     child: Child,
+    _files: RunFiles,
     started_at: Instant,
     /// This run's testbench was told to end the simulation.
     finish_sent: bool,
@@ -565,7 +566,7 @@ impl Device for CosimDevice {
             ring.size(&mut self.ctx)?;
         }
         self.ctx.prepare_buffers(&self.spec)?;
-        self.runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
+        let files = self.runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
         if self.setup_only {
             let config_path = self.tb_dir.join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
@@ -580,11 +581,12 @@ impl Device for CosimDevice {
         if let Some(control) = &self.ctx.control {
             control.reopen();
         }
-        let child = self.runner.spawn(&self.spec, &self.ctx, &self.tb_dir)?;
+        let child = self.runner.spawn(&self.spec, &self.ctx, &files)?;
         let started_at = Instant::now();
         let started = rings.iter_mut().try_for_each(RunningRing::start);
         self.record_launch(SimulationState::Running(RunningSimulation {
             child,
+            _files: files,
             started_at,
             finish_sent: false,
             rings,
@@ -674,16 +676,16 @@ mod tests {
             &self,
             _spec: &KernelSpec,
             _ctx: &CosimContext,
-            _tb_dir: &Path,
-        ) -> frt_cosim::error::Result<()> {
-            Ok(())
+            tb_dir: &Path,
+        ) -> frt_cosim::error::Result<RunFiles> {
+            Ok(RunFiles(tb_dir.to_owned(), None))
         }
 
         fn spawn(
             &self,
             _spec: &KernelSpec,
             _ctx: &CosimContext,
-            _tb_dir: &Path,
+            _files: &RunFiles,
         ) -> frt_cosim::error::Result<Child> {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", &format!("sleep {}", self.sleep_seconds)]);

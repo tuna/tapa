@@ -1,4 +1,4 @@
-use super::{simulator, SimRunner};
+use super::{simulator, RunFiles, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -80,39 +80,68 @@ fn verilator_root_from_layout(verilator_bin: &Path) -> Option<PathBuf> {
     installed(&root).then_some(root)
 }
 
-impl SimRunner for VerilatorRunner {
-    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        std::fs::write(tb_dir.join("tb.cpp"), verilator::render_tb(spec, ctx)?)?;
-        let rtl_dir = tb_dir.join("rtl");
-        std::fs::create_dir_all(&rtl_dir)?;
-        for f in spec.verilog_files.iter().chain(spec.tcl_files.iter()) {
-            if let Some(fname) = f.file_name() {
-                // Isolate IP replacement from the input, even when an old
-                // work directory links back to the original file.
-                // Avoid copy_file_range, which can expose zeroed RTL on ZFS.
-                let source = std::fs::metadata(f)?;
-                if !source.is_file() {
-                    return Err(CosimError::Metadata(format!(
-                        "expected a regular file at {}",
-                        f.display()
-                    )));
-                }
-                let mut input = std::fs::File::open(f)?;
-                let mut copy = tempfile::NamedTempFile::new_in(&rtl_dir)?;
-                std::io::copy(&mut input as &mut dyn std::io::Read, &mut copy)?;
-                copy.as_file().set_permissions(source.permissions())?;
-                copy.persist(rtl_dir.join(fname))
-                    .map_err(std::io::Error::from)?;
-            }
+// Use a stream instead of copy_file_range, which can expose zeroed RTL
+// on ZFS. A private copy also isolates inputs from IP replacement.
+fn copy_file(source: &Path, dir: &Path) -> Result<()> {
+    let Some(name) = source.file_name() else {
+        return Ok(());
+    };
+    let info = std::fs::metadata(source)?;
+    if !info.is_file() {
+        return Err(CosimError::Metadata(format!(
+            "expected a regular file at {}",
+            source.display()
+        )));
+    }
+    let mut input = std::fs::File::open(source)?;
+    let mut copy = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::copy(&mut input as &mut dyn std::io::Read, &mut copy)?;
+    copy.as_file().set_permissions(info.permissions())?;
+    copy.persist(dir.join(name)).map_err(std::io::Error::from)?;
+    Ok(())
+}
+
+// Replace inspection and build files without writing through old links.
+fn publish(staging: &Path, dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let links = tempfile::tempdir_in(dir)?;
+    for entry in std::fs::read_dir(staging)? {
+        let entry = entry?;
+        let link = links.path().join(entry.file_name());
+        if std::fs::hard_link(entry.path(), &link).is_ok() {
+            std::fs::rename(link, dir.join(entry.file_name()))?;
+        } else {
+            copy_file(&entry.path(), dir)?;
         }
-        prepare_rtl(&rtl_dir)
+    }
+    Ok(())
+}
+
+fn write_testbench(work: &Path, dir: &Path, source: String) -> Result<()> {
+    let tb = work.join("tb.cpp");
+    std::fs::write(&tb, source)?;
+    copy_file(&tb, dir)
+}
+
+impl SimRunner for VerilatorRunner {
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<RunFiles> {
+        std::fs::create_dir_all(tb_dir)?;
+        let tb_dir = std::fs::canonicalize(tb_dir)?;
+        let staging = tempfile::tempdir_in(&tb_dir)?;
+        for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
+            copy_file(source, staging.path())?;
+        }
+        prepare_rtl(staging.path())?;
+        publish(staging.path(), &tb_dir.join("rtl"))?;
+        write_testbench(staging.path(), &tb_dir, verilator::render_tb(spec, ctx)?)?;
+        Ok(RunFiles(tb_dir, Some(staging)))
     }
 
     fn spawn(
         &self,
         spec: &KernelSpec,
         ctx: &CosimContext,
-        tb_dir: &Path,
+        RunFiles(tb_dir, staging): &RunFiles,
     ) -> Result<std::process::Child> {
         let runfiles_root = std::env::var_os("RUNFILES_DIR")
             .or_else(|| std::env::var_os("TEST_SRCDIR"))
@@ -124,8 +153,10 @@ impl SimRunner for VerilatorRunner {
         #[cfg(unix)]
         let _build_lock = lock_verilator_build()?;
 
-        let rtl_dir = tb_dir.join("rtl");
-        let sources = std::fs::read_dir(&rtl_dir)?;
+        let work = staging
+            .as_ref()
+            .ok_or_else(|| CosimError::Metadata("missing prepared Verilator inputs".into()))?
+            .path();
         let mut verilate = Command::new(&verilator_bin);
         verilate.args([
             "--cc",
@@ -153,38 +184,34 @@ impl SimRunner for VerilatorRunner {
             "-Wno-COMBDLY",
             "-Wno-TIMESCALEMOD",
             "-Wno-MULTIDRIVEN",
-            "-y",
-            &rtl_dir.to_string_lossy(),
         ]);
-        for source in sources {
-            let path = source?.path();
-            if crate::has_ext(&path, &["v", "sv", "vh"], false) {
-                verilate.arg(path.to_string_lossy().as_ref());
-            }
-        }
+        // Like XSim, preprocess files in archive order. Only the generated
+        // IP models have no archive position.
+        let mut files = rtl_files(work)?;
+        verilate.args(
+            spec.verilog_files
+                .iter()
+                .filter_map(|path| files.take(&Path::new(".").join(path.file_name()?))),
+        );
+        verilate.args(files);
         if let Some(root) = verilator_root_env(&verilator_bin) {
             verilate.env("VERILATOR_ROOT", root);
         }
-        run_status(&mut verilate, tb_dir)?;
+        // Verilator searches both its current directory and obj_dir for
+        // missing modules and includes. Build inside the private tree too,
+        // so make cannot accept a stale object or executable by timestamp.
+        run_status(&mut verilate, work)?;
+        let output = work.join("obj_dir");
 
-        let output = tb_dir.join("obj_dir");
         let model = format!("V{}", spec.top_name);
         let header = std::fs::read_to_string(output.join(format!("{model}.h")))?;
         if let Some(bound) = verilator::bind_header(spec, ctx, &header)? {
-            std::fs::write(tb_dir.join("tb.cpp"), bound)?;
+            write_testbench(work, tb_dir, bound)?;
         }
 
         let mut make = Command::new("make");
-        make.args([
-            "-j",
-            &num_cpus_str(),
-            "-C",
-            "obj_dir",
-            "-f",
-            &format!("{model}.mk"),
-            &model,
-        ]);
-        run_status(&mut make, tb_dir)?;
+        make.args(["-j", &num_cpus_str(), "-f", &format!("{model}.mk"), &model]);
+        run_status(&mut make, &output)?;
 
         let top = output.join(model);
         if !top.is_file() {
@@ -192,10 +219,11 @@ impl SimRunner for VerilatorRunner {
                 "Verilator binary in obj_dir".into(),
             ));
         }
+        publish(&output, &tb_dir.join("obj_dir"))?;
         // HLS loads a ROM's contents with `$readmemh("./<rom>.dat")`, relative
         // to the simulation's working directory; xsim's project copies the
         // `.dat` files, here they stay beside the RTL they belong to.
-        Ok(simulator(&top, &rtl_dir, ctx).spawn()?)
+        Ok(simulator(&top, work, ctx).spawn()?)
     }
 }
 
@@ -221,6 +249,19 @@ fn num_cpus_str() -> String {
     std::thread::available_parallelism().map_or_else(|_| "4".into(), |n| n.to_string())
 }
 
+// Stable relative names keep Verilator diagnostics and generated C++
+// independent of the temporary directory and filesystem enumeration.
+fn rtl_files(dir: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = Path::new(".").join(entry?.file_name());
+        if crate::has_ext(&name, &["v", "sv", "vh"], false) {
+            files.insert(name);
+        }
+    }
+    Ok(files)
+}
+
 /// Find all required and available implementations before adding IP models.
 /// Let Verilator classify nonblocking assignments. A comparison in a case
 /// item can have the same spelling as a procedural assignment.
@@ -229,11 +270,8 @@ fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
         LazyLock::new(|| Regex::new(r"(?m)^\s*(\w+_ip)\s+\w+\s*\(").unwrap());
     let mut required = BTreeSet::new();
     let mut implemented = BTreeSet::new();
-    for entry in std::fs::read_dir(rtl_dir)? {
-        let path = entry?.path();
-        if !crate::has_ext(&path, &["v", "sv", "vh"], false) {
-            continue;
-        }
+    for name in rtl_files(rtl_dir)? {
+        let path = rtl_dir.join(name);
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -618,26 +656,40 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
     #[test]
     fn generates_behavioral_replacement_files_in_rtl_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("work");
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
         let mut spec = KernelSpec::new("Add".into(), crate::metadata::Mode::Hls, Vec::new());
         spec.verilog_files
             .push(data.join("Add_fadd_32ns_32ns_32_7_full_dsp_1.v"));
         spec.tcl_files
             .push(data.join("Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.tcl"));
+        let runner = VerilatorRunner {
+            dpi_lib: PathBuf::new(),
+        };
         let run = |spec: &KernelSpec| {
-            VerilatorRunner {
-                dpi_lib: PathBuf::new(),
-            }
-            .prepare(spec, &CosimContext::default(), tmp.path())
-            .unwrap();
+            runner
+                .prepare(spec, &CosimContext::default(), &dir)
+                .unwrap()
         };
 
         let name = "Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv";
-        let path = tmp.path().join("rtl").join(name);
+        let path = dir.join("rtl").join(name);
         run(&spec);
         let model = std::fs::read_to_string(&path).unwrap();
         assert!(model.contains("module Add_fadd_32ns_32ns_32_7_full_dsp_1_ip"));
         assert!(model.contains("import \"DPI-C\" function int unsigned fp32_add"));
+
+        // A previous model and a previous ROM are outputs of that run.
+        std::fs::write(&path, model.replace("fp32_add", "fp32_mul")).unwrap();
+        let rom = dir.join("rtl/stale.dat");
+        std::fs::write(&rom, "FF").unwrap();
+        let RunFiles(_, work) = run(&spec);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), model);
+        let active = work.as_ref().unwrap().path().to_owned();
+        assert!(!active.join("stale.dat").exists());
+        drop(work);
+        assert!(!active.exists());
+        assert!(rom.is_file());
 
         // An earlier simulation can leave an alias of a protected input.
         // Replacing the stub must leave the source intact.

@@ -104,10 +104,19 @@ fn manual_kernel(ext: &str, entries: &[(&str, &str)]) -> PathBuf {
 
 fn make_manual_zip() -> PathBuf {
     let state = include_str!("fixtures/manual_zip/tapa.json");
-    let rtl = include_str!("fixtures/manual_zip/rtl/manual_hls_top.v");
+    let rtl = concat!(
+        "`ifdef ENABLE_MANUAL\n",
+        include_str!("fixtures/manual_zip/rtl/manual_hls_top.v"),
+        "\n`endif\n",
+    );
     manual_kernel(
         "zip",
-        &[("tapa.json", state), ("rtl/manual_hls_top.v", rtl)],
+        &[
+            ("tapa.json", state),
+            // This definition must precede its user despite the file names.
+            ("rtl/options.v", "`define ENABLE_MANUAL\n"),
+            ("rtl/manual_hls_top.v", rtl),
+        ],
     )
 }
 
@@ -464,12 +473,17 @@ fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<()
         dpi_lib: ensure_dpi_lib_built("frt-dpi-verilator"),
     };
     let dir = tempfile::tempdir().expect("testbench directory");
-    runner
+    // Even an empty executable with a newer timestamp can satisfy make.
+    let stale = dir.path().join("obj_dir");
+    std::fs::create_dir_all(&stale).expect("old build");
+    std::fs::File::create(stale.join(format!("V{}", spec.top_name)))
+        .expect("stale executable")
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+        .expect("future timestamp");
+    let files = runner
         .prepare(spec, ctx, dir.path())
         .expect("prepare Verilator");
-    let child = runner
-        .spawn(spec, ctx, dir.path())
-        .expect("start Verilator");
+    let child = runner.spawn(spec, ctx, &files).expect("start Verilator");
     let status = finish_testbench(child, ctx, Some(10)).status;
     if status.success() {
         Ok(())

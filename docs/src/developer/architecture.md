@@ -1277,11 +1277,19 @@ read port can serve a low counter even when writes need more bits.
 
 #### Verilator input files
 
-Verilator stages a private copy of each input before replacing protected
-IP. Reusing a simulation directory replaces any existing links at those
-input paths and leaves their targets untouched. FRT preserves the
-original assignments and comparisons. Verilator handles nonblocking
-assignments in combinational processes when it compiles the RTL.
+Verilator searches both its working directory and the directory for
+generated C++ when a module or include is missing. FRT builds and runs
+in a fresh directory with its own testbench so neither Verilator nor
+Make can use files left by another design. The simulation retains its
+private files in `RunFiles` until the child exits. Both backends pass
+the RTL files in archive order so macros and packages can precede their
+users. Verilator appends generated IP models in name order.
+
+FRT publishes the current inputs in `rtl/` and the generated build files
+in `obj_dir/`. It replaces files by rename, preserving unrelated files
+and the targets of old links. It uses hard links where possible and
+streams a copy otherwise. Verilator handles nonblocking assignments in
+combinational processes without FRT rewriting assignments or comparisons.
 
 The testbench starts with conventional C++ identifiers.
 When `verilator --cc` renames DUT ports, the runner binds them to the

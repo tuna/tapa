@@ -46,6 +46,11 @@ To repeat the same test with Verilator, change one host flag.
 ./vadd --bitstream=vecadd.xo -cosim_simulator verilator 1000
 ```
 
+Each Verilator run builds in a fresh directory. With
+`-cosim_work_dir`, inspect the inputs in `rtl/` and `tb.cpp` and the
+completed build in `obj_dir/`. If you have ccache installed, set
+`OBJCACHE=ccache` to reuse compiled C++ across runs.
+
 If several installations share the machine, set `VERILATOR_BIN` to the
 full path of the intended executable. Older releases can reject the AXI master that
 Vitis HLS generates for an `mmap` port, and the failure surfaces as a
