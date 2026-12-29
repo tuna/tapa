@@ -6,7 +6,7 @@
 //! resolution for the protocol channels.
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint};
+use tapa_ir::{AxiChannel, AxiChannelWidths, AxiEndpoint};
 use tapa_protocol::AXI_ADDR_WIDTH;
 
 use crate::error::CodegenError;
@@ -76,9 +76,28 @@ impl crate::state::Interfaces<'_> {
         task_name: &str,
         connection: &MMapConnection,
     ) -> Result<DirectMmapInterface, String> {
-        let top_port = connection.arg_name.as_ref();
-        let slave = direct_slave(self, connection)?;
+        let [slave] = connection.ports.as_slice() else {
+            return Err(format!(
+                "is shared by {} child ports; shared memory interfaces are not supported",
+                connection.slave_count
+            ));
+        };
+        let slave = slave.binding;
         let (child, index, call) = slave.invocation;
+        let instance = call.canonical_name(child, index);
+        let parent = slave
+            .direct_mmap(&instance)
+            .map_err(|e| format!("is invalid: {e}"))?;
+        let task = self
+            .graph
+            .tasks
+            .get(child)
+            .ok_or_else(|| format!("references missing child task definition `{child}`"))?;
+        if task.level != TaskLevel::Lower {
+            return Err(format!(
+                "reaches upper-level child task `{child}`; catalog a flattened design"
+            ));
+        }
         let port = slave.port_name;
         let category = slave.argument.cat;
         let ports = self
@@ -121,9 +140,9 @@ impl crate::state::Interfaces<'_> {
         };
         Ok(DirectMmapInterface {
             endpoint: AxiEndpoint {
-                instance: call.canonical_name(child, index).into_owned(),
+                instance: instance.into_owned(),
                 port: port.to_owned(),
-                top_port: top_port.to_owned(),
+                top_port: parent.name.clone(),
             },
             data_width,
             addr_width: AXI_ADDR_WIDTH,
@@ -138,71 +157,11 @@ impl crate::state::Interfaces<'_> {
             bridge_instance: bridge.map(|_| {
                 tapa_ir::async_mmap_bridge_instance_name(&crate::state::ModulePorts::memory(
                     self.get(task_name),
-                    top_port,
+                    &parent.name,
                 ))
             }),
         })
     }
-}
-
-/// Aggregation has resolved each memory binding to its invocation. Direct
-/// routing additionally requires a plain parent port and one leaf interface.
-fn direct_slave<'g>(
-    interfaces: &crate::state::Interfaces<'_>,
-    connection: &MMapConnection<'g>,
-) -> Result<tapa_ir::PortBinding<'g>, String> {
-    if connection.geometry.is_hmap() {
-        return Err("is an hmap; channelized memory interfaces are not supported".into());
-    }
-    let parent = connection
-        .ports
-        .first()
-        .and_then(|slave| slave.binding.parent_port)
-        .filter(|port| port.name == connection.arg_name)
-        .ok_or("has no corresponding parent task port")?;
-    if parent.cat == ArgCategory::AsyncMmap {
-        return Err(
-            "is connected to async mmap parent port; async memory interfaces are not supported"
-                .into(),
-        );
-    }
-    if parent.cat != ArgCategory::Mmap {
-        return Err(format!(
-            "has category `{}` at parent port, expected plain mmap",
-            parent.cat.as_str()
-        ));
-    }
-    let [slave] = connection.ports.as_slice() else {
-        return Err(format!(
-            "is shared by {} child ports; shared memory interfaces are not supported",
-            connection.slave_count
-        ));
-    };
-    let slave = slave.binding;
-    let (child, port) = (slave.invocation.0, slave.port_name);
-    let task = interfaces
-        .graph
-        .tasks
-        .get(child)
-        .ok_or_else(|| format!("references missing child task definition `{child}`"))?;
-    if task.level != TaskLevel::Lower {
-        return Err(format!(
-            "reaches upper-level child task `{child}`; catalog a flattened design"
-        ));
-    }
-    let declared = slave
-        .port
-        .filter(|p| p.name == port)
-        .ok_or_else(|| format!("has no child port metadata for `{child}.{port}`"))?;
-    let category = slave.argument.cat;
-    if declared.cat != category {
-        return Err(format!(
-            "has category `{}` at binding child port `{child}.{port}` but `{}` in child port metadata",
-            category.as_str(),
-            declared.cat.as_str()
-        ));
-    }
-    Ok(slave)
 }
 
 #[cfg(test)]

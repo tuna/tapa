@@ -938,6 +938,8 @@ pub tapa_ir::bindings::PortBinding::port: core::option::Option<&'a tapa_ir::port
 pub tapa_ir::bindings::PortBinding::port_name: &'a str
 impl tapa_ir::bindings::PortBinding<'_>
 pub fn tapa_ir::bindings::PortBinding<'_>::view_frame(&self, &tapa_ir::graph::TaskGraph) -> core::option::Option<u32>
+impl<'g> tapa_ir::bindings::PortBinding<'g>
+pub fn tapa_ir::bindings::PortBinding<'g>::direct_mmap(self, &str) -> core::result::Result<&'g tapa_ir::port::Port, alloc::string::String>
 impl<'a> core::clone::Clone for tapa_ir::bindings::PortBinding<'a>
 pub fn tapa_ir::bindings::PortBinding<'a>::clone(&self) -> tapa_ir::bindings::PortBinding<'a>
 impl<'a> core::fmt::Debug for tapa_ir::bindings::PortBinding<'a>
@@ -6076,6 +6078,8 @@ pub tapa_ir::PortBinding::port: core::option::Option<&'a tapa_ir::port::Port>
 pub tapa_ir::PortBinding::port_name: &'a str
 impl tapa_ir::bindings::PortBinding<'_>
 pub fn tapa_ir::bindings::PortBinding<'_>::view_frame(&self, &tapa_ir::graph::TaskGraph) -> core::option::Option<u32>
+impl<'g> tapa_ir::bindings::PortBinding<'g>
+pub fn tapa_ir::bindings::PortBinding<'g>::direct_mmap(self, &str) -> core::result::Result<&'g tapa_ir::port::Port, alloc::string::String>
 impl<'a> core::clone::Clone for tapa_ir::bindings::PortBinding<'a>
 pub fn tapa_ir::bindings::PortBinding<'a>::clone(&self) -> tapa_ir::bindings::PortBinding<'a>
 impl<'a> core::fmt::Debug for tapa_ir::bindings::PortBinding<'a>

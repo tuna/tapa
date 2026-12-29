@@ -180,6 +180,10 @@ and element width. Source graphs require equal widths for named scalars.
 The lower-level RTL API also accepts scalar registers of different widths
 and sizes the value at each destination. Use the shared `Interfaces`
 index for memory connections and direct AXI interfaces.
+The planner and RTL catalog use `PortBinding::direct_mmap` to check
+a leaf's connection to a plain top-level memory port. Their element
+widths must agree and occupy whole bytes. A plain `mmap` can still
+use a wider AXI bus.
 `Interfaces::connections` borrows logical argument names and child port
 bindings from the graph. Each connection exposes `bus_width`, `id_width`,
 `slave_id_width`, `slave_count` and `total_threads`. Its

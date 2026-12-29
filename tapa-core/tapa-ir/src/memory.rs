@@ -1,5 +1,7 @@
 //! Validated geometry of an mmap after parent and child metadata are merged.
 
+use crate::{ArgCategory, Port, PortBinding};
+
 /// Memory geometry in host elements, independent of AXI transfer widths.
 ///
 /// A plain mmap has no channel shape. An hmap has a nonzero channel count
@@ -27,6 +29,52 @@ pub(crate) fn channel_error(
         (Some(_), None) => Some(("chan_size", pair)),
         (_, Some(0)) => Some(("chan_size", "hmap channel size must be greater than zero")),
         _ => None,
+    }
+}
+
+impl<'g> PortBinding<'g> {
+    /// A routable memory connection joins one leaf port to a plain mmap
+    /// of the same element width. The caller checks sharing and topology
+    /// and supplies the canonical instance name for diagnostics.
+    ///
+    /// # Errors
+    /// Returns the reason this binding cannot carry a direct M-AXI route.
+    pub fn direct_mmap(self, instance: &str) -> Result<&'g Port, String> {
+        let name = self.port_name;
+        let category = self.argument.cat;
+        let top = self.argument.name().ok_or_else(|| {
+            format!("child endpoint `{instance}.{name}` binds a constant, not a top-level mmap")
+        })?;
+        let port = self
+            .port
+            .filter(|p| p.name == name)
+            .ok_or_else(|| format!("child endpoint `{instance}.{name}` has no port metadata"))?;
+        let parent = self
+            .parent_port
+            .filter(|p| p.name == top)
+            .ok_or("top-level mmap port metadata is missing")?;
+        if !category.is_mmap_like() || port.cat != category || parent.cat != ArgCategory::Mmap {
+            return Err(format!(
+                "child binding category `{}` must match child metadata `{}` and connect to a plain top mmap",
+                category.as_str(), port.cat.as_str()
+            ));
+        }
+        category.check_async_mmap_width(instance, name, port.width)?;
+        if [port, parent]
+            .iter()
+            .any(|p| p.chan_count.is_some() || p.chan_size.is_some())
+        {
+            return Err("port is an hmap; channelized memory interfaces are not supported".into());
+        }
+        if parent.width != port.width {
+            return Err(format!(
+                "child endpoint `{instance}.{name}` has {}-bit elements, but `{top}` has {}-bit elements",
+                port.width,
+                parent.width
+            ));
+        }
+        MemoryGeometry::new(port.width, None, None).map_err(|error| error.to_string())?;
+        Ok(parent)
     }
 }
 

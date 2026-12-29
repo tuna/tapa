@@ -301,9 +301,15 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
 ) -> Result<Vec<MemoryBinding<'a>>, GraphError> {
     let mut expected = Vec::with_capacity(memory.len());
     for (task_vertex, instance, binding) in bindings {
-        let top = top_memory_port(instance, binding)?;
         let port = binding.port_name;
         let category = binding.argument.cat;
+        let parent = binding.direct_mmap(instance).map_err(|detail| {
+            GraphError::UnsupportedMemoryInterface {
+                port: binding.argument.name().unwrap_or(port).to_owned(),
+                detail,
+            }
+        })?;
+        let top = parent.name.as_str();
         expected.push((instance, port, top, task_vertex, category));
     }
     // Keep declaration order for the first shared port's diagnostic.
@@ -357,60 +363,12 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
     Ok(matched)
 }
 
-fn top_memory_port<'g>(
-    instance_name: &str,
-    binding: PortBinding<'g>,
-) -> Result<&'g str, GraphError> {
-    let argument = binding.argument;
-    let child_port = binding.port_name;
-    let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
-        port: argument.name().unwrap_or(child_port).to_owned(),
-        detail,
-    };
-    let Some(parent_port) = argument.name() else {
-        return Err(unsupported(format!(
-            "child endpoint `{instance_name}.{child_port}` binds a constant, \
-                 not a top-level mmap"
-        )));
-    };
-    let child = binding.port.ok_or_else(|| {
-        unsupported(format!(
-            "child endpoint `{instance_name}.{child_port}` has no port metadata"
-        ))
-    })?;
-    let parent = binding
-        .parent_port
-        .ok_or_else(|| unsupported("top-level mmap port metadata is missing".to_owned()))?;
-    if child.cat != argument.cat || parent.cat != tapa_ir::ArgCategory::Mmap {
-        return Err(unsupported(format!(
-                "child binding category `{}` must match child metadata `{}` and connect to a plain top mmap",
-                argument.cat.as_str(),
-                child.cat.as_str(),
-            )));
-    }
-    child
-        .cat
-        .check_async_mmap_width(instance_name, child_port, child.width)
-        .map_err(unsupported)?;
-    if child.chan_count.is_some()
-        || child.chan_size.is_some()
-        || parent.chan_count.is_some()
-        || parent.chan_size.is_some()
-    {
-        return Err(unsupported(
-            "hierarchical mmap channels are not modeled".to_owned(),
-        ));
-    }
-
-    Ok(parent_port)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graph::fixtures::{
         async_mmap_graph, async_mmap_interface, control_memory_interface, design,
-        distributed_control_graph, mmap_graph, vadd_with_fifo,
+        distributed_control_graph, mmap_graph, mmap_interface, vadd_with_fifo,
     };
     use crate::graph::floor_graph::FloorGraph;
     use tapa_ir::TaskGraph;
@@ -606,7 +564,7 @@ mod tests {
 
     #[test]
     fn direct_mmap_without_exact_interface_fails_closed() {
-        let flat = tapa_ir::flatten(&mmap_graph()).expect("flatten mmap graph");
+        let mut flat = tapa_ir::flatten(&mmap_graph()).expect("flatten mmap graph");
         let error = FloorGraph::build(&flat).expect_err("binding is required");
         assert!(matches!(
             error,
@@ -616,5 +574,16 @@ mod tests {
                 ref top_port,
             } if instance == "Reader_0" && port == "data" && top_port == "mem"
         ));
+
+        // A supplied flat projection can disagree even when the endpoint
+        // names and physical bus widths still match the interface.
+        for (parent, child) in [(32, 64), (3, 3)] {
+            flat.tasks.get_mut("Top").unwrap().ports[0].width = parent;
+            flat.tasks.get_mut("Reader").unwrap().ports[0].width = child;
+            assert!(matches!(
+                FloorGraph::build_with_memory(&flat, &[mmap_interface()]),
+                Err(GraphError::UnsupportedMemoryInterface { port, .. }) if port == "mem"
+            ));
+        }
     }
 }
