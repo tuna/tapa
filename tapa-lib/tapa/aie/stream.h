@@ -458,19 +458,6 @@ struct bits {
   uint64_t value;
 };
 
-// An output frame port writing a stream argument of a top with no PL task
-// (a GMIO), as the generated kernel wrapper passes it: the frames released
-// through it count in `frames`, which the kernel reports to the host.
-template <typename Buffer>
-struct counted {
-  Buffer& buf;
-  int32& frames;
-};
-template <typename Buffer>
-TAPA_AIE_INLINE counted<Buffer> count(Buffer& buf, int32& frames) {
-  return {buf, frames};
-}
-
 // How one task parameter is built from what the kernel wrapper received.
 template <typename Param>
 struct arg {
@@ -491,7 +478,7 @@ struct arg {
 };
 
 // A port parameter borrows its wrapper for one task call. ADF supplies
-// one stream or buffer, a tuple of lanes, or a counted GMIO buffer.
+// one stream or buffer, a tuple of lanes, or a buffer and its count.
 template <typename Port>
 struct arg<Port&> {
   Port value;
@@ -499,8 +486,6 @@ struct arg<Port&> {
   explicit arg(Raw&& port) : value(static_cast<Raw&&>(port)) {}
   template <typename... Ports>
   explicit arg(std::tuple<Ports...> p) : value(std::make_from_tuple<Port>(p)) {}
-  template <typename Buffer>
-  explicit arg(counted<Buffer> port) : value(port.buf, &port.frames) {}
   TAPA_AIE_INLINE Port& get() { return value; }
 };
 

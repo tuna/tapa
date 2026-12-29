@@ -751,7 +751,9 @@ Kernels without an `aie_entry` call `readable_name` directly.
 The kernel wrapper passes one tuple of ADF ports per stream array, including
 an empty tuple for zero lanes. An `async_mmap` tuple holds the read request,
 read data, write and response ports. Unused ports are `nullptr`. The
-`write_addr` and `write_data` channels share the same ADF output.
+`write_addr` and `write_data` channels share the same ADF output. A GMIO
+or ring output passes the frame buffer by reference together with a pointer
+to its release counter.
 
 ### Preserve the logical hierarchy
 

@@ -366,7 +366,10 @@ fn kernel_wrapper<'a>(
                                 writeln!(release, "    {param}.acquire();\n    {param}.release();");
                         }
                         let i = reports.len();
-                        let _ = write!(out, "tapa::aie::count({param}, tapa_frames{i})");
+                        let _ = write!(
+                            out,
+                            "std::tuple<decltype({param}), int32*>{{{param}, &tapa_frames{i}}}"
+                        );
                         reports.push(channel);
                     }
                     Ok(())
@@ -1025,7 +1028,7 @@ pub(crate) mod tests {
                  if (tapa_arg2 != 0) {\n    tapa_arg1.acquire();\n    tapa_arg1.release();\n    \
                  return;\n  }\n  \
                  int32 tapa_frames0 = 0;\n  \
-                 tapa::aie::invoke(Pass, tapa_arg0, tapa::aie::count(tapa_arg1, tapa_frames0));\n  \
+                 tapa::aie::invoke(Pass, tapa_arg0, std::tuple<decltype(tapa_arg1), int32*>{tapa_arg1, &tapa_frames0});\n  \
                  tapa_arg3 = tapa_frames0;\n}"
             ),
             "{kernel}"
@@ -1224,7 +1227,7 @@ pub(crate) mod tests {
                 "tapa::aie::output_frame<int32, 64>& tapa_arg1 /* out */, \
                  output_stream<int32>* tapa_arg2 /* frames of dst_plio */) {\n  \
                  int32 tapa_frames0 = 0;\n  \
-                 tapa::aie::invoke(Pass, tapa_arg0, tapa::aie::count(tapa_arg1, tapa_frames0));\n  \
+                 tapa::aie::invoke(Pass, tapa_arg0, std::tuple<decltype(tapa_arg1), int32*>{tapa_arg1, &tapa_frames0});\n  \
                  writeincr(tapa_arg2, tapa_frames0, true);\n}"
             ),
             "{kernel}"
