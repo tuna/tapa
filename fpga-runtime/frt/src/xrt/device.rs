@@ -11,7 +11,7 @@ use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer}
 use crate::error::{FrtError, Result};
 use crate::host_frames::FrameQueue;
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
-use frt_cosim::metadata::{normalized_scalar_bytes, scalar_word, ArgKind, ArgSpec};
+use frt_cosim::metadata::{scalar_register, ArgKind, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::HashMap;
@@ -424,8 +424,7 @@ impl Device for XrtDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
         let width = scalar_width(&self.args, index)?;
         // Check the full width at launch, in argument order.
-        let bytes = normalized_scalar_bytes(width.min(u64::BITS), Some(value));
-        self.scalars.insert(index, scalar_word(&bytes));
+        self.scalars.insert(index, scalar_register(width, value));
         Ok(())
     }
 

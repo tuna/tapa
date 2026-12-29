@@ -1124,6 +1124,9 @@ host and kernel objects linked into the executable and relink it.
 The VRT board and SLASH simulator share argument checks, register writes,
 completion polling and the 60-second wait in `frt/src/vrt/ctrl.rs`. Each
 backend supplies its memory transfers and register access.
+The scalar register image uses the same little-endian bits as fast
+cosimulation and XRT. For example, a 12-bit argument passed as `fb ff`
+writes `0x00000ffb`. VRT rejects values longer than the declared byte size.
 For simulation, the controller sends `exit` only after `vpp_sim` has
 acknowledged `start`. The backend closes the socket and reaps the child
 before releasing the extracted files, even if startup failed.

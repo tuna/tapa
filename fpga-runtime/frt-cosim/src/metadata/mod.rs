@@ -264,30 +264,34 @@ pub fn scalar_words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     bytes.chunks(4).map(scalar_word).map(u32::from_le_bytes)
 }
 
-/// Normalize a scalar argument's raw bytes to exactly the width declared
-/// in the kernel metadata.
-///
-/// This is the single scalar-binding rule shared by the XRT device and the
-/// cosimulation testbenches, so the same scalar binds identically on
-/// hardware and in simulation: a buffer shorter than the declared width is
-/// zero-extended (little-endian high-order padding), a longer buffer is
-/// truncated, and a missing or empty value becomes an all-zero value of
-/// the declared width. The width is rounded up to whole bytes, with a
-/// one-byte minimum so a zero-width scalar still binds one byte, and the
-/// bits above the width in its last byte are cleared: a host `ap_int<12>`
-/// holding -5 stores `fb ff`, sign-extended past its 12 bits, and a
-/// simulator port expects those bits zero.
+/// Cosim scalars can span arbitrarily many register words.
 pub fn normalized_scalar_bytes(width_bits: u32, raw: Option<&[u8]>) -> Vec<u8> {
-    let expected = (width_bits as usize).div_ceil(8).max(1);
-    let raw = raw.unwrap_or_default();
-    let len = expected.min(raw.len());
-    let mut out = vec![0; expected];
+    let mut bytes = vec![0; scalar_len(width_bits)];
+    write_scalar(&mut bytes, width_bits, raw.unwrap_or_default());
+    bytes
+}
+
+/// XRT and VRT stage the low bits in a zero-filled 64-bit register.
+pub fn scalar_register(width_bits: u32, raw: &[u8]) -> [u8; 8] {
+    let mut word = [0; 8];
+    write_scalar(&mut word, width_bits, raw);
+    word
+}
+
+fn scalar_len(width_bits: u32) -> usize {
+    (width_bits as usize).div_ceil(8).max(1)
+}
+
+// Copy only declared bits into zero-filled little-endian storage. For
+// example, the host can store ap_int<12>(-5) as fb ff. The register gets fb 0f.
+fn write_scalar(out: &mut [u8], width_bits: u32, raw: &[u8]) {
+    let bytes = scalar_len(width_bits);
+    let len = bytes.min(raw.len()).min(out.len());
     out[..len].copy_from_slice(&raw[..len]);
     let partial = width_bits % 8;
-    if partial != 0 {
-        out[expected - 1] &= (1u8 << partial) - 1;
+    if partial != 0 && len == bytes {
+        out[len - 1] &= (1u8 << partial) - 1;
     }
-    out
 }
 
 /// Read the package metadata while extracting the RTL in archive order.

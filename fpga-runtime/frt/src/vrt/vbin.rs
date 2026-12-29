@@ -116,7 +116,8 @@ impl Kernel {
                 arg.address
             )));
         }
-        *slot = Some(u64::from_le_bytes(frt_cosim::metadata::scalar_word(value)));
+        let bytes = frt_cosim::metadata::scalar_register(arg.bits, value);
+        *slot = Some(u64::from_le_bytes(bytes));
         Ok(())
     }
 
@@ -673,7 +674,11 @@ mod tests {
             let mut kernel = parse_system_map(&xml).expect("valid register width").kernel;
             kernel.bind_scalar(2, &[0x34, 0x12]).expect("u16 scalar");
             assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(0x1234)));
-            kernel.bind_scalar(2, &[1; 8][..bytes]).expect("value fits");
+            kernel
+                .bind_scalar(2, &[0xff; 8][..bytes])
+                .expect("value fits");
+            let mask = u64::MAX >> (64 - kernel.args[2].bits);
+            assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(mask)));
             assert!(kernel
                 .bind_scalar(2, &[1; 9][..=bytes])
                 .expect_err("wide scalar")
