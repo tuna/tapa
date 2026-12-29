@@ -57,6 +57,11 @@ tapa -w work.out synth \
 
 For tight designs, add `--enable-synth-util` to `synth` to measure
 utilization with an extra Vivado synthesis pass for each selected task.
+For each leaf instance, the planner uses the Vivado measurement when
+available, including a measured zero. Otherwise it uses the HLS estimate.
+A measurement of a parent cannot be split among its descendants. Use
+`--flatten-hierarchy` during synthesis to measure the leaves directly.
+The planner accounts for FIFO storage separately.
 
 ```bash
 tapa -w work.out floorplan --connectivity connectivity.ini

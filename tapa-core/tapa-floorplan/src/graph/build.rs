@@ -119,7 +119,7 @@ impl FloorGraphBuilder<'_> {
                 self.vertices.push(Vertex {
                     name,
                     // Custom RTL without an HLS estimate is weightless.
-                    area: task.self_area.unwrap_or_default(),
+                    area: task.total_area.or(task.self_area).unwrap_or_default(),
                     required_tag: None,
                     materialize: true,
                     nmus: 0,

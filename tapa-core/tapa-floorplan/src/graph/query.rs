@@ -228,7 +228,9 @@ mod tests {
 
     #[test]
     fn build_clusters_fifo_at_consumer_and_routes_the_logical_stream() {
-        let flat = tapa_ir::flatten(&vadd_graph()).expect("flatten");
+        let mut flat = tapa_ir::flatten(&vadd_graph()).expect("flatten");
+        // Vivado measured no logic in the consumer. The producer has only HLS counts.
+        flat.tasks.get_mut("B").unwrap().total_area = Some(Area::default());
         let graph = FloorGraph::build(&flat).expect("build floor graph");
 
         // FIFO storage is part of the destination cluster, not an independently
@@ -239,8 +241,8 @@ mod tests {
         assert!(graph.index_of("fifo_VecAdd").is_none());
 
         assert_eq!(graph.vertices[a].area, expected_area([100, 200, 0, 0, 0]));
-        // 50/60 task area + 66/13 for registered-ready storage.
-        assert_eq!(graph.vertices[b].area, expected_area([116, 73, 0, 0, 0]));
+        // The consumer still owns the registered-ready storage.
+        assert_eq!(graph.vertices[b].area, expected_area([66, 13, 0, 0, 0]));
 
         // Placement sees one physical stream bundle: 32 payload, eot,
         // write/valid, and full_n/ready. Routing retains its FIFO name and
