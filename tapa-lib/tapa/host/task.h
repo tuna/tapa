@@ -13,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -236,30 +235,21 @@ template <typename C, typename R, bool Noexcept, typename... Args>
 struct task_signature<R (C::*)(Args...) const noexcept(Noexcept)>
     : task_signature<R(Args...)> {};
 
-// Keep the device alive and stationary until its streams are released and
-// the command's previous SIGINT handler is back in place.
-struct synchronous_kernel {
-  explicit synchronous_kernel(const std::string& bitstream);
-  ~synchronous_kernel();
+// A synchronous call owns the device while its SIGINT handler is installed.
+// The data PLIO names for an AI Engine top belong to the instance.
+struct kernel_run {
+  explicit kernel_run(const std::string& bitstream);
+  ~kernel_run();
   frt::Instance instance;
-
- private:
-  void (*previous_sigint_)(int);
-};
-
-// The PL kernel carries an AI Engine top's stream arguments through rings.
-// Software tasks take independent queues named for the PLIOs. The instance
-// owns their names, and the replacement queues must survive the whole run.
-struct kernel_run : private synchronous_kernel {
-  using synchronous_kernel::instance;
-  using synchronous_kernel::synchronous_kernel;
-  std::map<size_t, const frt::HostStream*> data_ports;
-  std::vector<std::shared_ptr<void>> substitutes;
+  plio_ports data_ports;
 
   // Hybrid cosimulation runs AI Engine calls against the PL kernel. Live
   // simulation runs PL calls against the AI Engine simulator. Replay runs
   // both in software and sends copies of the streams to the simulator.
   void execute(int bound_args, const std::function<void()>& top_body);
+
+ private:
+  void (*previous_sigint_)(int);
 };
 
 // A top-level array owns a private directional view. Binding the device
@@ -267,11 +257,11 @@ struct kernel_run : private synchronous_kernel {
 template <typename Param, typename Arg>
 struct top_argument {
   using View = std::decay_t<Param>;
-
-  using Input = std::conditional_t<stream_port<View>::array, View, Arg&&>;
+  using Port = stream_port<View>;
+  using Input = std::conditional_t<Port::array, View, Arg&&>;
 
   static decltype(auto) from_start(Input& arg) {
-    if constexpr (stream_port<View>::array)
+    if constexpr (Port::array)
       return accessor<Param, Input&>::from_start(arg);
     else
       return std::forward<Arg>(arg);  // retain buffer access tags
@@ -279,7 +269,7 @@ struct top_argument {
 
   template <bool Start = true, typename Actual>
   static decltype(auto) host(Actual&& arg) {
-    if constexpr (stream_port<View>::value) {
+    if constexpr (Port::value) {
       Param port = from_start(arg);
       // A recorded body shares the current transaction.
       if constexpr (Start) stream_access::begin_software(port);
@@ -291,18 +281,19 @@ struct top_argument {
     }
   }
 
-  static Param recorded(size_t index, kernel_run& kernel, Input& arg) {
-    if constexpr (stream_port<View>::lanes != 0) {
-      if (kernel.data_ports.count(index)) {
-        auto substitute = stream_access::substitute<View>(
-            host<false>(arg), [&]() -> const auto& {
-              return kernel.data_ports.at(index++)->name;
-            });
-        kernel.substitutes.push_back(substitute);
-        return *substitute;
-      }
+  explicit top_argument(Input& arg) : input(arg) {}
+  Input& input;
+  // Keep a substituted PLIO view alive until the scheduler joins.
+  std::conditional_t<Port::lanes != 0, std::optional<View>, std::false_type>
+      view;
+
+  Param recorded(size_t index, const plio_ports& ports) {
+    if constexpr (Port::lanes != 0) {
+      if (ports.count(index))
+        return stream_access::substitute(view.emplace(host<false>(input)),
+                                         ports, index);
     }
-    return host<false>(arg);
+    return host<false>(input);
   }
 };
 
@@ -357,8 +348,9 @@ struct invoker {
     kernel_run kernel(bitstream);
     const auto offsets = set_fpga_args(kernel.instance, indices,
                                        top<Is, Args>::from_start(args)...);
+    std::tuple<top<Is, Args>...> bindings{args...};
     kernel.execute(offsets.back(), [&] {
-      f(top<Is, Args>::recorded(offsets[Is], kernel, args)...);
+      f(std::get<Is>(bindings).recorded(offsets[Is], kernel.data_ports)...);
     });
     return kernel.instance.ComputeTimeNanoSeconds();
   }

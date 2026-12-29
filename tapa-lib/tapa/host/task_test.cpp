@@ -199,8 +199,8 @@ TEST(HybridBindings, LongScopedNamesReachEveryHostBindingIntact) {
   auto slice = Take::access(host);
   host[1].write(17);
   kernel.data_ports.emplace(0, &instance.HostStreams().front());
-  using Port = internal::top_argument<const Lane&, Lane&>;
-  const auto& plio = Port::recorded(0, kernel, slice);
+  internal::top_argument<const Lane&, Lane&> port{slice};
+  const auto& plio = port.recorded(0, kernel.data_ports);
   EXPECT_EQ(plio[0].get_name(), requests);
   EXPECT_TRUE(plio[0].empty());
   EXPECT_EQ(slice[0].read(), 17);

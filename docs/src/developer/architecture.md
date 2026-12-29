@@ -1793,8 +1793,11 @@ The remaining bindings start host memory servers with their tasks.
 
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging. Hybrid execution uses one outermost
-`tapa::task` for recording and execution. Its destructor joins scheduled
-work before the synchronous call releases the replay queues and device.
+`tapa::task` for recording and execution. For each PLIO backed by a host
+ring, the launch keeps a private stream view alongside the original
+argument. The outer task joins scheduled work before the launch releases
+these views and the replay queues. The previous SIGINT handler is restored
+before the device closes.
 
 FRT checks queue ownership before starting any AI Engine relay or recorder.
 A live input and output can share a queue. Replay reads every port,

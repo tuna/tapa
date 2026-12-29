@@ -553,8 +553,7 @@ static void kill_frt_sync_kernel(int) {
 }
 }
 
-synchronous_kernel::synchronous_kernel(const std::string& bitstream)
-    : instance(bitstream) {
+kernel_run::kernel_run(const std::string& bitstream) : instance(bitstream) {
   CHECK(frt_sync_kernel_instance == nullptr)
       << "kernel instance already exists";
   frt_sync_kernel_instance = &instance;
@@ -562,7 +561,7 @@ synchronous_kernel::synchronous_kernel(const std::string& bitstream)
   CHECK(previous_sigint_ != SIG_ERR) << "failed to install SIGINT handler";
 }
 
-synchronous_kernel::~synchronous_kernel() {
+kernel_run::~kernel_run() {
   signal(SIGINT, previous_sigint_);
   auto* instance_ = &instance;
   CHECK(frt_sync_kernel_instance == instance_) << "kernel instance mismatch";

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -446,6 +447,8 @@ struct stream_use {
   }
 };
 
+using plio_ports = std::map<size_t, const frt::HostStream*>;
+
 struct stream_access {
   // Bind only the supplied lanes. Resetting completion must neither
   // consume a token nor require an unused handle to have a queue.
@@ -498,25 +501,24 @@ struct stream_access {
   // A PLIO must never exchange data on the host ring's own queue. Give
   // every selected lane a fresh queue of the same capacity, including
   // when callers supply slices or directional views.
-  template <typename View, typename Fn>
-  static auto substitute(const View& view, Fn next_name) {
+  template <typename View>
+  static View& substitute(View& view, const plio_ports& ports, size_t index) {
     using T = typename stream_port<View>::element_type;
-    auto result = std::make_shared<View>(view);
     auto copy = [&](const auto& lane) {
-      return std::make_shared<frt_queue<T>>(lane.queue->capacity, next_name(),
-                                            "");
+      return std::make_shared<frt_queue<T>>(lane.queue->capacity,
+                                            ports.at(index++)->name, "");
     };
     if constexpr (stream_port<View>::array) {
       auto slots =
           std::make_shared<typename basic_streams<T>::channels>(View::length);
       for (uint64_t i = 0; i < View::length; ++i)
         slots->refs[i].queue = copy(view.template at<View::length>(i));
-      result->begin_ = 0;
-      result->channels_ = std::move(slots);
+      view.begin_ = 0;
+      view.channels_ = std::move(slots);
     } else {
-      result->queue = copy(view);
+      view.queue = copy(view);
     }
-    return result;
+    return view;
   }
 };
 
