@@ -565,13 +565,21 @@ omits it.
 Each AXI pin in `tapa-protocol` carries its width rule and an optional
 `tie_off` value. A pin without a tie-off travels through the compact
 fabric. The full master drives the catalog defaults on the other pins.
-The packer gets each recognized suffix and its width rule together from
-`m_axi_suffixes()`. The packer and simulators use the `Data` rule to
-identify data pins.
+The packer splits the identifier at its last underscore and looks up
+the suffix in the port catalog. It also recognizes external `REGION`
+pins through `m_axi_suffixes()`. The packer and simulators use the
+`Data` rule to identify data pins.
 
-When planning connections, check the direction of each declared compact
-pin and the resolved widths of address and fixed-width pins on a leaf.
-An ID pin must have a known width. `AxiWidth::Id { write }` groups
+RTL planning, Vitis packaging and SLASH packaging check the direction of
+each declared compact pin. On leaf connections and published masters,
+they check resolved address and control widths too. For example, a master
+must carry the 64-bit addresses advertised by the kernel interface.
+Optional attributes outside the compact fabric keep their vendor widths,
+including either lock width.
+
+Planning requires a known width for each declared ID pin. Packaging
+checks known pairs and can defer symbolic IDs to elaboration.
+`AxiWidth::Id { write }` groups
 `ARID` with `RID` and `AWID` with `BID`. Each pair must agree. The
 child's `id_widths` records read and write widths in that order. A bus
 carries the wider ID, plus source bits at a crossbar. Drive unused

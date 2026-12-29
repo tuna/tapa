@@ -1,7 +1,7 @@
 //! Port types for Verilog module interfaces.
 
 use tapa_protocol::verilog::{declaration_words, packed_width, parameter_value};
-use tapa_protocol::PortDir;
+use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::expression::Expression;
 use crate::module::identifier;
@@ -110,6 +110,28 @@ impl Port {
             direction,
             width,
         }
+    }
+
+    /// Check a compact master pin against a TAPA interface. Data,
+    /// strobes and IDs are checked together by [`tapa_protocol::AxiWidths`].
+    pub fn check_axi(&self, pin: &AxiPort, bits: Option<u32>) -> Result<(), String> {
+        let name = identifier(&self.name);
+        let dir = self.direction;
+        let expected = Direction::from(pin.direction);
+        if dir != expected {
+            return Err(format!(
+                "port `{name}` has direction {dir:?}, expected {expected:?}"
+            ));
+        }
+        let width = match pin.width_rule() {
+            AxiWidth::Fixed(n) => n,
+            AxiWidth::Address => AXI_ADDR_WIDTH,
+            AxiWidth::Data | AxiWidth::Strobe | AxiWidth::Id { .. } => return Ok(()),
+        };
+        if let Some(n) = bits.filter(|&n| n != width) {
+            return Err(format!("port `{name}` has width {n}, expected {width}"));
+        }
+        Ok(())
     }
 
     /// The product of packed bit-vector widths, or one bit without a range.

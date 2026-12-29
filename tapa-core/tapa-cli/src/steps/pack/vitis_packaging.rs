@@ -8,7 +8,7 @@ use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, Target,
 use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
-use tapa_protocol::{m_axi_suffixes, AxiWidth, M_AXI_PREFIX};
+use tapa_protocol::{m_axi_ports, m_axi_suffixes, AxiPort, M_AXI_PREFIX};
 use tapa_xilinx::{
     normalize_hls_report_text, pack_ip, pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs,
     KernelXmlPort, PackageXoInputs, PackagedIp, PortCategory, ToolRunner,
@@ -331,9 +331,14 @@ fn project_rtl_ports(
     Ok((module, ports))
 }
 
-fn master_pin(name: &str) -> Option<(&str, &'static str, AxiWidth)> {
+// Split once at the field boundary, even for a base with underscores.
+// External REGION pins can be renamed but have no emitted declaration.
+fn master_pin(name: &str) -> Option<(&str, &str, Option<&'static AxiPort>)> {
     let rest = identifier(name).strip_prefix(M_AXI_PREFIX)?;
-    m_axi_suffixes().find_map(|(suffix, width)| Some((rest.strip_suffix(suffix)?, suffix, width)))
+    let (base, _) = rest.rsplit_once('_')?;
+    let suffix = &rest[base.len()..];
+    let pin = m_axi_ports().find(|pin| pin.suffix == suffix);
+    (pin.is_some() || m_axi_suffixes().any(|(s, _)| s == suffix)).then_some((base, suffix, pin))
 }
 
 /// The M-AXI ports the top RTL declares, by base name, each with the width
@@ -351,7 +356,7 @@ fn master_widths<'a>(
     let invalid = |e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display()));
     let mut out = BTreeMap::new();
     for port in &module.ports {
-        let Some((base, _, rule)) = master_pin(&port.name) else {
+        let Some((base, _, pin)) = master_pin(&port.name) else {
             // Keep the existing drift diagnostic scoped to ordinary identifiers.
             if !port.name.starts_with(M_AXI_PREFIX) {
                 continue;
@@ -374,8 +379,10 @@ fn master_widths<'a>(
         let bus = out
             .entry(base)
             .or_insert_with(tapa_protocol::AxiWidths::default);
-        if !matches!(rule, AxiWidth::Address | AxiWidth::Fixed(_)) {
-            bus.observe(identifier(&port.name), rule, widths.bits(port))
+        if let Some(pin) = pin.filter(|pin| pin.tie_off.is_none()) {
+            let bits = widths.bits(port);
+            port.check_axi(pin, bits).map_err(invalid)?;
+            bus.observe(identifier(&port.name), pin.width_rule(), bits)
                 .map_err(invalid)?;
         }
     }
@@ -839,9 +846,10 @@ mod tests {
     }
 
     #[test]
-    fn m_axi_projection_checks_data_and_id_widths() {
+    fn m_axi_projection_checks_compact_pins() {
         let path = Path::new("Top.v");
         let source = "module Top #(parameter BUS = 128) (\
+            output [63:0] m_axi_a_ARADDR, output [7:0] m_axi_a_ARLEN, \
             output [2:0] m_axi_a_ARID, input [2:0] m_axi_a_RID, \
             output [BUS/8-1:0] m_axi_a_WSTRB, \
             input [BUS-1:0] m_axi_a_RDATA, output [2*64-1:0] m_axi_a_WDATA, \
@@ -853,18 +861,21 @@ mod tests {
         assert_eq!(bases["b"], Some(128));
         assert_eq!(bases["c"], Some(128));
 
-        let short =
-            VerilogModule::parse(&source.replace("[2:0] m_axi_a_RID", "m_axi_a_RID")).unwrap();
-        let error = master_widths(&short, path, []).unwrap_err();
-        assert!(error.to_string().contains("m_axi_a_RID"), "{error}");
-
-        let narrow = VerilogModule::parse(&source.replace("BUS/8", "BUS/16")).unwrap();
-        let error = master_widths(&narrow, path, []).unwrap_err();
-        assert!(error.to_string().contains("m_axi_a_WSTRB"), "{error}");
-
-        let unknown = VerilogModule::parse(&source.replace("2*64", "$bits(int)*4")).unwrap();
-        let error = master_widths(&unknown, path, []).unwrap_err();
-        assert!(error.to_string().contains("m_axi_a_WDATA"), "{error}");
+        for (old, new, pin) in [
+            ("[63:0]", "[31:0]", "ARADDR"),
+            ("[7:0]", "[3:0]", "ARLEN"),
+            ("[2:0] m_axi_a_RID", "m_axi_a_RID", "RID"),
+            ("BUS/8", "BUS/16", "WSTRB"),
+            ("2*64", "$bits(int)*4", "WDATA"),
+            ("input [BUS-1:0]", "output [BUS-1:0]", "RDATA"),
+        ] {
+            let module = VerilogModule::parse(&source.replace(old, new)).unwrap();
+            let error = master_widths(&module, path, []).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("m_axi_a_{pin}")),
+                "{error}"
+            );
+        }
 
         let bad =
             VerilogModule::parse(&source.replace("2*64-1:0] m_axi_a", "63:0] m_axi_a")).unwrap();
@@ -884,7 +895,7 @@ mod tests {
     fn an_unknown_m_axi_suffix_fails_the_projection() {
         for pin in ["m_axi_a_ARFUTURE", "m_axi_undeclared_TDATA"] {
             let module = VerilogModule::parse(&format!(
-                "module Top(input m_axi_a_ARVALID, input {pin}); endmodule"
+                "module Top(output m_axi_a_ARVALID, input {pin}); endmodule"
             ))
             .unwrap();
             let err = master_widths(&module, Path::new("Top.v"), ["m_axi_a".into()]).unwrap_err();

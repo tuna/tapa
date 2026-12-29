@@ -14,7 +14,6 @@ use std::collections::{btree_map::Entry, BTreeMap};
 use tapa_ir::task::{Invocation, TaskLevel};
 use tapa_ir::{MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
-use tapa_rtl::port::Direction;
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::routing_id_bits;
@@ -332,35 +331,20 @@ impl<'g> crate::state::Interfaces<'g> {
         for (entry, pin) in crate::m_axi::declared_axi(pins, master) {
             let Some((pin, bits)) = pin else { continue };
             let name = &pin.name;
-            let expected = Direction::from(entry.direction);
-            if pin.direction != expected {
-                return Err(invalid(format!(
-                    "port `{child}.{name}` has direction {:?}, expected {expected:?}",
-                    pin.direction
-                )));
-            }
+            // A generated upper interface supplies its own widths below.
+            pin.check_axi(entry, bits.filter(|_| upper.is_none()))
+                .map_err(invalid)?;
             let rule = entry.width_rule();
-            if upper.is_some() && !matches!(rule, AxiWidth::Id { .. }) {
-                continue;
-            }
-            match rule {
-                AxiWidth::Id { .. } if bits.is_none() => {
+            if matches!(rule, AxiWidth::Id { .. }) {
+                if bits.is_none() {
                     return Err(invalid(format!(
                         "cannot resolve ID width of child RTL port `{child}.{name}`"
-                    )))
+                    )));
                 }
-                AxiWidth::Address | AxiWidth::Fixed(_) => {
-                    let expected = entry.width(0, AXI_ADDR_WIDTH, 0);
-                    if let Some(actual) = bits.filter(|&n| n != expected) {
-                        return Err(invalid(format!(
-                            "port `{child}.{name}` has width {actual}, expected {expected}"
-                        )));
-                    }
-                }
-                AxiWidth::Id { .. } | AxiWidth::Data | AxiWidth::Strobe => {
-                    widths.observe(name, rule, bits).map_err(invalid)?;
-                }
+            } else if upper.is_some() {
+                continue;
             }
+            widths.observe(name, rule, bits).map_err(invalid)?;
         }
         let id_widths = widths
             .ids
