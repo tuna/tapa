@@ -169,14 +169,6 @@ fn assign_wires<'a>(
     } else {
         Vec::new()
     };
-    let declared = task
-        .ports
-        .iter()
-        .map(|p| p.name.as_str())
-        .chain(task.fifos.keys().map(String::as_str))
-        // Child bindings can introduce masters absent from the shell.
-        .chain(task.arguments().filter_map(|(_, _, arg)| arg.name()))
-        .map(rtl_array_name);
     let fixed = || {
         source
             .map(|s| s.module)
@@ -184,8 +176,10 @@ fn assign_wires<'a>(
             .flat_map(VerilogModule::declared_names)
             .chain(instances.keys().map(AsRef::as_ref))
     };
-    wires.prefix =
-        tapa_ir::port::private_prefix("__tapa_", declared.chain(fixed().map(Cow::Borrowed)));
+    wires.prefix = tapa_ir::port::private_prefix(
+        "__tapa_",
+        task.reserved_rtl_names().chain(fixed().map(Cow::Borrowed)),
+    );
     // Placed queues and frame views keep their storage names in either
     // declaration order. A ring's element buffer has no placement key.
     let is_ring = |fifo: &FifoBindings<'_>| fifo.port.is_some_and(|p| p.ring.is_some());

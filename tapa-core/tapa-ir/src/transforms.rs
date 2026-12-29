@@ -436,6 +436,18 @@ impl Task {
         })
     }
 
+    /// RTL names that can collide with a private `__tapa` identifier.
+    /// Bound arguments include masters omitted from a partial shell.
+    pub fn reserved_rtl_names(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        self.ports
+            .iter()
+            .map(|p| p.name.as_str())
+            .chain(self.fifos.keys().map(String::as_str))
+            .chain(self.arguments().filter_map(|(_, _, arg)| arg.name()))
+            .filter(|name| name.starts_with("__tapa"))
+            .map(rtl_array_name)
+    }
+
     /// Reserve the whole storage family, including frame halves and
     /// crossing pipelines. Only conflicts need a private prefix.
     pub(crate) fn assign_fifo_names<'a>(
@@ -447,14 +459,7 @@ impl Task {
             let calls = self.invocations().map(|(def, i, call)| {
                 Cow::Owned(sanitize_identifier_name(&call.canonical_name(def, i)))
             });
-            let pins = self
-                .ports
-                .iter()
-                .map(|p| p.name.as_str())
-                .chain(self.fifos.keys().map(String::as_str))
-                .chain(self.arguments().filter_map(|(_, _, arg)| arg.name()))
-                .map(rtl_array_name);
-            private_prefix("__tapa_fifo_", calls.chain(pins))
+            private_prefix("__tapa_fifo_", calls.chain(self.reserved_rtl_names()))
         });
         for (i, raw) in renamed {
             aliases.insert(

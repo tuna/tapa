@@ -3243,6 +3243,7 @@ pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::fifo_conflicts(&self) -> impl core::iter::traits::iterator::Iterator<Item = (usize, &str)>
 pub fn tapa_ir::task::Task::frame_storage_aliases(&self, &alloc::collections::btree::map::BTreeMap<&str, tapa_ir::bindings::FifoBindings<'_>>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn tapa_ir::task::Task::reserved_rtl_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
 impl core::cmp::Eq for tapa_ir::task::Task
@@ -6222,6 +6223,7 @@ pub fn tapa_ir::task::Task::port(&self, &str) -> core::option::Option<&tapa_ir::
 impl tapa_ir::task::Task
 pub fn tapa_ir::task::Task::fifo_conflicts(&self) -> impl core::iter::traits::iterator::Iterator<Item = (usize, &str)>
 pub fn tapa_ir::task::Task::frame_storage_aliases(&self, &alloc::collections::btree::map::BTreeMap<&str, tapa_ir::bindings::FifoBindings<'_>>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn tapa_ir::task::Task::reserved_rtl_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = alloc::borrow::Cow<'_, str>>
 impl core::clone::Clone for tapa_ir::task::Task
 pub fn tapa_ir::task::Task::clone(&self) -> tapa_ir::task::Task
 impl core::cmp::Eq for tapa_ir::task::Task
