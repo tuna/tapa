@@ -1,7 +1,8 @@
 use crate::context::{DpiContext, DpiStream};
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 impl DpiStream {
     /// Visit one PLIO beat, least significant first. Neither the queue's
@@ -16,11 +17,17 @@ impl DpiStream {
     }
 
     fn retry_later(&self, port: &str, misses: &AtomicU64) -> bool {
-        misses.fetch_add(1, Ordering::Relaxed);
-        maybe_report_progress(port, &self.queue);
+        if report_due(&LAST_REPORT, misses.fetch_add(1, Ordering::Relaxed)) {
+            let rok = READ_OK.load(Ordering::Relaxed);
+            let rmiss = READ_MISS.load(Ordering::Relaxed);
+            let wok = WRITE_OK.load(Ordering::Relaxed);
+            let wfull = WRITE_FULL.load(Ordering::Relaxed);
+            let (head, tail) = self.queue.head_tail();
+            eprintln!("frt-dpi: progress[{port}]: read_ok={rok} read_empty={rmiss} write_ok={wok} write_full={wfull} q_head={head} q_tail={tail}");
+        }
         if *YIELD {
             // Let the peer run. Several simulators can otherwise starve it.
-            std::thread::sleep(std::time::Duration::from_micros(1));
+            std::thread::sleep(Duration::from_micros(1));
         }
         false
     }
@@ -80,38 +87,22 @@ static READ_OK: AtomicU64 = AtomicU64::new(0);
 static READ_MISS: AtomicU64 = AtomicU64::new(0);
 static WRITE_OK: AtomicU64 = AtomicU64::new(0);
 static WRITE_FULL: AtomicU64 = AtomicU64::new(0);
-static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
-/// Counter-based pre-check: only call `SystemTime::now()` every N misses.
-static MISS_COUNTER: AtomicU64 = AtomicU64::new(0);
-const MISS_CHECK_INTERVAL: u64 = 1_000_000;
+static LAST_REPORT: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn maybe_report_progress(port: &str, q: &frt_shm::SharedMemoryQueue) {
-    // Fast path: only check the wall clock every MISS_CHECK_INTERVAL misses.
-    if !MISS_COUNTER
-        .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(MISS_CHECK_INTERVAL)
-    {
-        return;
+// Sample the clock infrequently in a busy simulation, but often enough
+// that yielding to a blocked peer cannot defer reports for a minute.
+fn report_due(timer: &Mutex<Option<Instant>>, misses: u64) -> bool {
+    if !misses.is_multiple_of(1024) {
+        return false;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let last = LAST_REPORT.load(Ordering::Relaxed);
-    if now > last + 10
-        && LAST_REPORT
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        let rok = READ_OK.load(Ordering::Relaxed);
-        let rmiss = READ_MISS.load(Ordering::Relaxed);
-        let wok = WRITE_OK.load(Ordering::Relaxed);
-        let wfull = WRITE_FULL.load(Ordering::Relaxed);
-        let (head, tail) = q.head_tail();
-        if rok + rmiss + wok + wfull > 0 {
-            eprintln!("frt-dpi: progress[{port}]: read_ok={rok} read_empty={rmiss} write_ok={wok} write_full={wfull} q_head={head} q_tail={tail}");
-        }
+    let Ok(mut last) = timer.try_lock() else {
+        return false;
+    };
+    if last.is_some_and(|t| t.elapsed().as_secs() < 10) {
+        return false;
     }
+    *last = Some(Instant::now());
+    true
 }
 
 /// The stream for `port` with its state locked, or None after reporting.
@@ -202,6 +193,16 @@ mod tests {
     use frt_shm::config::{DpiConfig, StreamEntry};
     use frt_shm::SharedMemoryQueue;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn yielding_stalls_report_without_a_million_misses() {
+        let mut timer = Mutex::new(None);
+        let count = |timer: &_| (1..10_000).filter(|&n| report_due(timer, n)).count();
+        assert_eq!(count(&timer), 1);
+        assert_eq!(count(&timer), 0);
+        *timer.get_mut().unwrap() = Instant::now().checked_sub(Duration::from_secs(11));
+        assert_eq!(count(&timer), 1);
+    }
 
     struct Stream {
         ctx: DpiContext,

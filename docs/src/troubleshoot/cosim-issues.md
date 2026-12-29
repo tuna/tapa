@@ -190,11 +190,13 @@ Running `run_cosim.tcl` again starts a new simulation.
 
 ## Stream diagnostics
 
-After repeated stalled operations, the DPI runtime can report stream
-progress roughly every 10 seconds. These messages appear on stderr and
-include the stalled port name and its queue state. The success and miss
-counters cover **all ports in the simulator process**. They cannot identify
-how many transfers one particular queue completed.
+The DPI runtime reports stalled streams on stderr at most once every
+10 seconds. It checks a monotonic clock on the first empty read or full
+write and every 1,024 misses of each kind. When retries are infrequent,
+reports can be farther apart. Each message names a stalled port and shows
+its queue state. The success and miss counters cover **all ports in the
+simulator process**. They cannot identify how many transfers one particular
+queue completed.
 
 ```
 frt-dpi: progress[a_fifo_s]: read_ok=16 read_empty=40000000 write_ok=0 write_full=0 q_head=8 q_tail=8
