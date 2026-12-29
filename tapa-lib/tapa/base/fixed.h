@@ -236,13 +236,7 @@ class fixed_base {
   /// Except where the vendor's own result overflows, as hardware's does: a
   /// signed type with no integer bits (I <= 0) builds the part in one signed
   /// bit, so a negative value gives -1.
-  int64_t to_int64() const {
-    if constexpr (I <= 0) {
-      return S && V.get_bit(W - 1) ? -1 : 0;
-    } else {
-      return internal::quantize<i<64>>(V, I - W, q_mode::trn_zero).to_int64();
-    }
-  }
+  int64_t to_int64() const { return integer_part<i<64>>().to_int64(); }
   /// An `int`, as the vendor's: the integer part's low 32 bits.
   int to_int() const { return static_cast<int>(to_int64()); }
   uint64_t to_uint64() const { return static_cast<uint64_t>(to_int64()); }
@@ -291,6 +285,17 @@ class fixed_base {
   bool operator!() const { return V.is_zero(); }
 
  private:
+  template <int, bool>
+  friend class int_base;
+
+  template <typename Dest>
+  Dest integer_part() const {
+    if constexpr (I <= 0)
+      return S && V.get_bit(W - 1) ? -1 : 0;
+    else
+      return internal::quantize<Dest>(V, I - W, q_mode::trn_zero);
+  }
+
   static auto one() {
     return fixed_base<fwidth + 1, 1, false, q_mode::trn, o_mode::wrap, 0>(1);
   }

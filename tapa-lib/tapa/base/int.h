@@ -243,19 +243,26 @@ struct limbs {
 // Detection also runs in C++14, before std::void_t.
 template <typename...>
 using void_t = void;
-template <typename T, typename = void>
-struct has_tapa_int_marker : std::false_type {};
-template <typename T>
-struct has_tapa_int_marker<T, void_t<typename T::tapa_int_base>>
-    : std::true_type {};
+template <typename, template <typename> class, typename = void>
+constexpr bool supports = false;
+template <typename T, template <typename> class Feature>
+constexpr bool supports<T, Feature, void_t<Feature<T>>> = true;
 
-template <typename T, typename = void>
-struct has_vendor_bits : std::false_type {};
 template <typename T>
-struct has_vendor_bits<T, void_t<decltype(std::declval<const T&>().test(0)),
-                                 decltype(std::declval<const T&>().length()),
-                                 decltype(std::declval<const T&>().sign())>>
-    : std::true_type {};
+using tapa_int_marker = typename T::tapa_int_base;
+template <typename T>
+using vendor_bit_methods =
+    void_t<decltype(std::declval<const T&>().test(0)),
+           decltype(std::declval<const T&>().length()),
+           decltype(std::declval<const T&>().sign()),
+           decltype(std::declval<const T&>().to_uint64())>;
+template <typename T>
+using vendor_bits = vendor_bit_methods<std::remove_reference_t<T>>;
+template <typename T>
+using vendor_slice = vendor_bits<decltype(std::declval<const T&>().get())>;
+template <typename T>
+using vendor_fixed =
+    vendor_bits<decltype(std::declval<const T&>().to_ap_int_base())>;
 
 // __int128 is an extension type: is_integral is false for it, yet it must
 // mix like any builtin integer (native arithmetic would silently lose the
@@ -341,7 +348,7 @@ inline F scaled_float(const int_base<W, S>& x) {
 template <int W, bool S>
 class int_base {
  public:
-  using tapa_int_base = void;  // marker: see internal::has_tapa_int_marker
+  using tapa_int_base = void;  // marker for the vendor bridge
   static constexpr int width = W;
   static constexpr bool sign_flag = S;
   using storage = internal::limbs<W>;
@@ -363,25 +370,29 @@ class int_base {
     set_int(shift < 0 ? static_cast<int64_t>(x) : bits);
     if (shift > 0) v_ = storage::read(*this, -shift);
   }
-  // Duck-typed bridge from vendor arbitrary-precision types and their slice
-  // references (anything exposing to_uint64() and not already a tapa or
-  // builtin type), so programs mixing kept vendor types (e.g. AXIS packet
-  // payloads) interoperate without tapa including vendor headers.
+  // Keep the to_uint64 bridge independent of the vendor headers. For wider
+  // destinations, materialize the integer value of a fixed-point number
+  // or selection before copying its bits.
   template <
       typename T,
       typename std::enable_if<
           !std::is_integral<T>::value && !std::is_floating_point<T>::value &&
-              !internal::has_tapa_int_marker<T>::value,
+              !internal::supports<T, internal::tapa_int_marker>,
           decltype(std::declval<const T&>().to_uint64())>::type* = nullptr>
   int_base(const T& x) {
-    // The vendor sign-extends a narrow source into its 64-bit accessor.
-    // For a wider destination, copy or sign-extend only the remaining bits.
-    set_int(x.to_uint64());
-    if constexpr (W > 64 && internal::has_vendor_bits<T>::value) {
-      const int width = static_cast<int>(x.length());
-      const bool fill = x.sign();
-      for (int bit = 64; bit < W; ++bit)
-        set_bit(bit, bit < width ? x.test(bit) : fill);
+    using internal::supports;
+    if constexpr (W <= 64) {
+      set_int(x.to_uint64());
+    } else if constexpr (supports<T, internal::vendor_bits>) {
+      set_vendor_bits(x);
+    } else if constexpr (supports<T, fixed_part>) {
+      *this = x.template integer_part<int_base>();
+    } else if constexpr (supports<T, internal::vendor_slice>) {
+      set_vendor_bits(x.get());
+    } else if constexpr (supports<T, internal::vendor_fixed>) {
+      set_vendor_bits(x.to_ap_int_base());
+    } else {
+      set_int(x.to_uint64());
     }
   }
 #ifdef __SIZEOF_INT128__
@@ -618,6 +629,20 @@ class int_base {
   // The ABI alignment belongs to the integer. Scratch limbs can use
   // native alignment even for a very wide product.
   alignas(storage::bytes) storage v_;
+
+  template <typename T>
+  using fixed_part =
+      decltype(std::declval<const T&>().template integer_part<int_base>());
+
+  template <typename T>
+  void set_vendor_bits(const T& x) {
+    // The low word includes any sign extension up to bit 63.
+    set_int(x.to_uint64());
+    const int width = static_cast<int>(x.length());
+    const bool fill = x.sign();
+    for (int bit = 64; bit < W; ++bit)
+      set_bit(bit, bit < width ? x.test(bit) : fill);
+  }
 
   template <typename T>
   void set_int(T x) {

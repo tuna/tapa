@@ -927,6 +927,12 @@ fixed-point value, use `x(W - 1, 0) = bits`. Vitis HLS 2025.2 can truncate
 `to_int()`, `to_int64()` and `to_uint64()` truncate toward zero regardless
 of `Q`. A negative signed value with `I <= 0` gives −1, as in hardware.
 
+Construct `tapa::i<N>` or `tapa::u<N>` directly to keep an integer part
+wider than 64 bits. For example, `tapa::i<96>(tapa::fixed<16, 8>(-2.75))`
+gives −2. A slice supplies the selected raw bits as an unsigned integer.
+These conversions also work with Vitis fixed-point numbers and slices
+of Vitis integer and fixed-point values.
+
 In software simulation with the default rounding mode, `to_float()` and
 `to_double()` round the scaled value directly to the requested precision,
 with ties to even. For example, setting every bit of `tapa::ufixed<1024, 0>`

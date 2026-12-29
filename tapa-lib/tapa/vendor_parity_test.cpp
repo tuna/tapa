@@ -628,6 +628,9 @@ void CheckRanges(uint64_t& state, int rounds) {
         EXPECT_EQ(TapaBits(u<W>(ca.range(hi, lo))),
                   VendorBits(ap_uint<W>(cva.range(hi, lo))))
             << "range(), " << where;
+        EXPECT_EQ(TapaBits(u<W>(cva.range(hi, lo))),
+                  VendorBits(ap_uint<W>(cva.range(hi, lo))))
+            << "vendor range, " << where;
         // The mutable proxy assigns the same bits back.
         auto [lhs, vlhs] = IntegerPair<W>(bits);
         lhs(hi, lo) = ~u<W>(0);
@@ -962,6 +965,12 @@ TEST(VendorParity, FixedToInteger) {
     EXPECT_EQ((fixed<48, 40>(big)).to_int(), (ap_fixed<48, 40>(big)).to_int())
         << "to_int " << big;
   }
+  // The number truncates toward zero. A selection returns the raw bits.
+  const ap_fixed<131, 121> wide = -33.875;
+  EXPECT_EQ(TapaBits(i<150>(wide)), VendorBits(ap_int<150>(wide)));
+  EXPECT_EQ(TapaBits(u<150>(wide(127, 3))),
+            VendorBits(ap_uint<150>(wide(127, 3))));
+
   // No integer bits, and fewer than none.
   uint64_t state = 0x70;
   for (int r = 0; r < 32; ++r) {

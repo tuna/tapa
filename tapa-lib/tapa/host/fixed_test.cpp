@@ -206,6 +206,12 @@ TEST(FixedTest, RoundsOnceAtTheDestinationPrecision) {
   fraction.V = -1;  // 1 - 2^-1024
   EXPECT_EQ(fraction.to_double(), 1.0);
 
+  // A wide integer takes the entire truncated value, including its sign.
+  EXPECT_EQ(i<129>(fixed<16, 8>(-2.75)), -2);
+  ufixed<130, 100> large;
+  large[125] = true;
+  EXPECT_EQ(u<129>(large), u<129>(1) << 95);
+
   // A subnormal rounds in units of 2^-149. Rounding the raw integer
   // first would put this value exactly on a midpoint.
   fixed<27, -125> tiny;
