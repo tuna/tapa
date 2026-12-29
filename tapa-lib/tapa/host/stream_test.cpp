@@ -699,8 +699,9 @@ TEST(StreamCompletionTest, OnlyTheBoundKernelCanEndATransfer) {
   internal::frt_queue<int> queue(1, "fresh");
   queue.set_kernel_bound(true);
   // Another kernel runs to completion before this one starts.
-  internal::note_frt_instance_scheduled();
-  internal::note_frt_instance_finished();
+  {
+    internal::device_wait other;
+  }
   queue.check_wait(/*reads=*/true);
   queue.mark_peer_done();
   EXPECT_TRUE(queue.peer_done());

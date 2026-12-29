@@ -27,7 +27,6 @@ struct invoke_slot {
 // copying the ports.
 void submit(bool detach, std::function<void()> body,
             const invoke_slot* slot = nullptr);
-void schedule_cleanup(const std::function<void()>&);
 
 // The path of the running task instance, whose body is the function
 // `function` (as `__builtin_FUNCTION` names it): empty in the top-level
@@ -100,8 +99,5 @@ void note_blocked_poll(const std::string& channel_name, const char* state);
 // the warning. Exposed for testing; `text` may be null or empty for "unset".
 uint64_t parse_stall_warn_seconds(const char* text);
 
-// Suppress stall warnings while the host waits for a device.
-void note_frt_instance_scheduled();
-void note_frt_instance_finished();
 }  // namespace internal
 }  // namespace tapa

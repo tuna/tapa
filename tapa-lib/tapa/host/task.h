@@ -81,18 +81,19 @@ struct accessor<T, seq> {
 void* allocate_aligned(size_t length, size_t alignment);
 void deallocate(void* addr, size_t length);
 
+// Suppress stall warnings for the lifetime of the scheduled work. Copies
+// can wait in the queue, and a detached parent can end the wait at yield.
+struct device_wait {
+  explicit device_wait(std::function<void()> cleanup = {});
+  device_wait(const device_wait&) : device_wait() {}
+  ~device_wait();
+};
+
 // Runs the kernel instance as a task.
 template <typename InstancePtr>
 void schedule_frt_instance(InstancePtr instance) {
-  schedule_cleanup([instance]() { instance->Kill(); });
-  // Suppress stall warnings for the lifetime of the scheduled work. Copies
-  // can wait in the queue, and a detached parent can end the wait at yield.
-  struct device_wait {
-    device_wait() { note_frt_instance_scheduled(); }
-    device_wait(const device_wait&) : device_wait() {}
-    ~device_wait() { note_frt_instance_finished(); }
-  };
-  submit(/*detach=*/false, [instance, wait = device_wait{}]() {
+  auto cleanup = [instance] { instance->Kill(); };
+  submit(/*detach=*/false, [instance, wait = device_wait{std::move(cleanup)}] {
     instance->WriteToDevice();
     instance->Exec();
     instance->ReadFromDevice();

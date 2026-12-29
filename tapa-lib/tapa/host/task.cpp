@@ -199,14 +199,6 @@ std::atomic<int> frt_instances_in_flight{0};
 
 }  // namespace
 
-void note_frt_instance_scheduled() {
-  frt_instances_in_flight.fetch_add(1, std::memory_order_relaxed);
-}
-
-void note_frt_instance_finished() {
-  frt_instances_in_flight.fetch_sub(1, std::memory_order_relaxed);
-}
-
 uint64_t parse_stall_warn_seconds(const char* text) {
   // Ten seconds sits far below the multi-hour hangs this exists to catch and
   // far above any legitimate gap between two stream operations in software
@@ -722,11 +714,16 @@ void yield(const char* reason, const std::string* channel) {
   reschedule_this_thread();
 }
 
-// Only the coroutine scheduler has a SIGINT cleanup flow.
-void schedule_cleanup(const std::function<void()>& f) {
+device_wait::device_wait(std::function<void()> cleanup) {
 #if TAPA_ENABLE_COROUTINE
-  pool->add_cleanup_task(f);
+  // Keep the kill action with the pool, even after the task finishes.
+  if (cleanup) pool->add_cleanup_task(std::move(cleanup));
 #endif
+  frt_instances_in_flight.fetch_add(1, std::memory_order_relaxed);
+}
+
+device_wait::~device_wait() {
+  frt_instances_in_flight.fetch_sub(1, std::memory_order_relaxed);
 }
 
 }  // namespace internal

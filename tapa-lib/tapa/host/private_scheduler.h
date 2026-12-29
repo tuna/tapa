@@ -107,9 +107,9 @@ class thread_pool {
     if (++next == workers.size()) next = 0;
   }
 
-  void add_cleanup_task(const std::function<void()>& f) {
+  void add_cleanup_task(std::function<void()> f) {
     std::lock_guard lock(cleanup_mtx);
-    cleanup_tasks.push_back(f);
+    cleanup_tasks.push_back(std::move(f));
   }
 
   void run_cleanup_tasks() {
