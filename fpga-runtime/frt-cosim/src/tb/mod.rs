@@ -523,11 +523,7 @@ fn classify_args<'a>(
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for name in [status, transfer] {
-            if let Some(bits) = dut.width(name).filter(|&n| n != 1) {
-                return Err(CosimError::Metadata(format!(
-                    "HLS FIFO handshake pin '{name}' has {bits} bits, expected one"
-                )));
-            }
+            backend.check_handshake(dut, name)?;
         }
         claimed.insert(pin).then_some(()).ok_or_else(|| {
             CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
@@ -738,13 +734,27 @@ enum Backend<'a> {
 }
 
 impl Backend<'_> {
+    fn check_handshake(self, dut: &Dut, name: &str) -> Result<()> {
+        let width = match self {
+            Self::Verilator(h) => h.width(name).map(|bits| bits as usize),
+            Self::Xsim => None,
+        }
+        .or_else(|| dut.width(name));
+        if let Some(bits) = width.filter(|&bits| bits != 1) {
+            return Err(CosimError::Metadata(format!(
+                "handshake pin '{name}' has {bits} bits, expected one"
+            )));
+        }
+        Ok(())
+    }
+
     fn render(self, spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
         // Keep only resolved pin widths while rendering the testbench.
         let args;
         let testbench = {
             let top;
             let (dut, control_width) = match self {
-                Self::Verilator(pins) if spec.mode == Mode::Vitis => {
+                Self::Verilator(pins) if spec.mode == Mode::Vitis && !pins.widths.is_empty() => {
                     (Dut::default(), pins.width("s_axi_control_AWADDR"))
                 }
                 Self::Xsim | Self::Verilator(..) => {
@@ -841,6 +851,10 @@ fn mmap_buses<'a>(
             name.truncate(port.axi.len());
             name.push_str(pin.suffix);
             let declared = match (rule, backend) {
+                (AxiWidth::Fixed(1), _) => {
+                    backend.check_handshake(dut, &name)?;
+                    continue;
+                }
                 (AxiWidth::Id { .. }, Backend::Verilator(h)) => h.pin(&name),
                 // XML owns the data width. A ZIP records the element width.
                 (AxiWidth::Id { .. }, _) => dut.pin(&name),

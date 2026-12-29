@@ -101,8 +101,11 @@ mod tests {
                 VL_IN(&a_b,31,0);
                 VL_IN64(&m_axi_a___05F0_ARADDR,63,0);
                 VL_IN8(&m_axi_chan__05b0__05d_BID,2,0);
+                VL_OUT8(&m_axi_chan__05b0__05d_WLAST,0,0);
                 VL_OUT8(&m_axi_chan__05b0__05d_AWID,2,0);";
         let tb = bind(header).unwrap();
+        let wide = bind(&header.replace("_WLAST,0", "_WLAST,1")).unwrap_err();
+        assert!(wide.to_string().contains("m_axi_chan[0]_WLAST"), "{wide}");
         let error = bind(&header.replace("_BID,2", "_BID,1")).unwrap_err();
         assert!(
             error.to_string().contains("conflicting ID widths"),

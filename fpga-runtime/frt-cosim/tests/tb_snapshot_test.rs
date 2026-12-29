@@ -300,7 +300,7 @@ fn xsim_hls_escapes_banked_mmap_names() {
 /// A compact master can drop waveform outputs while retaining, for
 /// example, its own lock width. Keep every simulated channel connected.
 #[test]
-fn xsim_connects_only_declared_optional_axi_outputs() {
+fn axi_handshakes_are_single_bits_and_optional_outputs_can_vary() {
     use std::fmt::Write;
     use tapa_protocol::{m_axi_compact_ports, PortDir};
 
@@ -328,7 +328,7 @@ fn xsim_connects_only_declared_optional_axi_outputs() {
         .unwrap();
     }
     code.push_str("endmodule");
-    std::fs::write(rtl.path(), code).unwrap();
+    std::fs::write(rtl.path(), &code).unwrap();
     spec.verilog_files.push(rtl.path().to_owned());
     let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
     tb.require("`TAPA_COSIM_ACTIVE(m_axi_a, a)");
@@ -341,6 +341,14 @@ fn xsim_connects_only_declared_optional_axi_outputs() {
     tb.require("`TAPA_COSIM_PIN(m_axi_a_ARLOCK, m_axi_a_ARLOCK,");
     tb.require("$bits(dut.PORT )");
     assert!(!tb.contains("`TAPA_COSIM_PIN(m_axi_a_AWLOCK,"));
+
+    // WVALID = 2'b10 writes memory in Verilator and does nothing in XSim.
+    let wide = code.replace("[0:0] m_axi_a_WVALID", "[1:0] m_axi_a_WVALID");
+    std::fs::write(rtl.path(), wide).unwrap();
+    for render in [verilator::render_tb, xsim::render_tb] {
+        let err = render(&spec, &CosimContext::default()).unwrap_err();
+        assert!(err.to_string().contains("m_axi_a_WVALID"), "{err}");
+    }
 }
 
 #[test]
