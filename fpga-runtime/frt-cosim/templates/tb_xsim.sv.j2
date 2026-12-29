@@ -1,19 +1,16 @@
-{%- macro master_net(pin, name) -%}
-{%- let (kind, init) = xsim::drive(pin, tapa_protocol::PortDir::Input) -%}
-{{ name }}{{ pin.suffix }}, {{ kind }}, {{ init }}
-{%- endmacro -%}
-{%- macro declare(port, width, name, driven) -%}
-{%- let (kind, init) = xsim::drive(port, *driven) -%}
-{{ kind }} {{ width }}{{ name }}{{ port.suffix }}{{ init }};
-{%- endmacro -%}
 `timescale 1ns/1ps
 {% let memory %}tb_{{ spec.top_name }}$axi{% endlet -%}
 {% if !buses.is_empty() %}
-// N counts bytes, R and W count ID bits. Reference ports update the
-// original testbench registers in the nonblocking assignment phase.
+// N counts transfer lanes. The RTL bus can have extra padding.
+// Use separate read and write ID widths and hold each offer until accepted.
 interface {{ memory }} #(int N, R, W) (
-{% for pin in self::axi_signals() %}  {% if pin.direction == tapa_protocol::PortDir::Input %}ref logic {% else %}input wire {% endif -%}
-{{ xsim::pin_range(pin) }}{{ pin.suffix.trim_start_matches('_') }}{% if !loop.last %},{% endif %}
+{% for pin in self::axi_signals() -%}
+{% let name = pin.suffix.trim_start_matches('_') -%}
+{% let drive = pin.direction == tapa_protocol::PortDir::Input %}
+  {% if drive %}output logic {% else %}input wire {% endif -%}
+{{ xsim::pin_range(pin) }}{{ name }}
+{%- if drive %} = {% if name == "ARREADY" || name == "AWREADY" %}1{% else %}0{% endif %}{% endif -%}
+{% if !loop.last %},{% endif %}
 {% endfor %});
 
   localparam int M = {{ max_axi_bytes() }};
@@ -141,7 +138,8 @@ wire ap_idle;
 {% if !hls %}
 {% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS -%}
 {% let (port, width) = self.control_port(signal) -%}
-{{ declare(port, width, tapa_protocol::S_AXI_NAME, tapa_protocol::PortDir::Output) }}
+{% let drive = port.direction == tapa_protocol::PortDir::Output -%}
+{% if drive %}reg{% else %}wire{% endif %} {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }}{% if drive %} = 0{% endif %};
 {% endfor -%}
 wire interrupt;
 
@@ -202,7 +200,7 @@ bit control_finished = 1'b0;
 {% else %}`define TAPA_COSIM_PINS(BUS, ARG) \
   `TAPA_COSIM_ACTIVE(BUS, ARG) \
 {% endif -%}
-{% for pin in tapa_protocol::m_axi_ports() %}{% if self::simulated(pin) == *active %}  `TAPA_COSIM_PIN(BUS``{{ pin.suffix }}, {{ master_net(pin, name) }}) \
+{% for pin in tapa_protocol::m_axi_ports() %}{% if self::simulated(pin) == *active %}  `TAPA_COSIM_PIN(BUS``{{ pin.suffix }}, {{ name }}{{ pin.suffix }}) \
 {% endif %}{% endfor %}
 {% endfor -%}
 `define TAPA_COSIM_MASTERS \
@@ -211,18 +209,29 @@ bit control_finished = 1'b0;
 {% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.host.id }}) \
 {% endif -%}
 {% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.host.id }}{% endlet -%}
-{% for pin in pins %}  `TAPA_COSIM_PIN({{ backend.signal(arg.axi, pin.suffix) }}, {{ master_net(pin, prefix) }}) \
+{% for pin in pins %}  `TAPA_COSIM_PIN({{ backend.signal(arg.axi, pin.suffix) }}, {{ prefix }}{{ pin.suffix }}) \
 {% endfor -%}
 {% else %}  `TAPA_COSIM_PINS({{ arg.axi }}, {{ arg.host.id }}) \
 {% endif -%}
 {% endfor %}
-`define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) KIND [$bits(dut.PORT )-1:0] NET INIT;
+`define TAPA_COSIM_PIN(PORT, NET) wire [$bits(dut.PORT )-1:0] NET;
 `TAPA_COSIM_MASTERS
 `undef TAPA_COSIM_PIN
 
+// Make padding explicit. A narrow output port can leave high bits undriven.
 `define TAPA_COSIM_AXI(ARG, N, R, W) \
+  wire [8*N-1:0] read_``ARG; \
+  assign {{ name }}_RDATA = $bits({{ name }}_RDATA)'(read_``ARG); \
   {{ memory }} #(N, R, W) axi_``ARG``_bus ( \
-{% for pin in self::axi_signals() %}    .{{ pin.suffix.trim_start_matches('_') }}({{ name }}{{ pin.suffix }}){% if !loop.last %},{% endif %} \
+{% for pin in self::axi_signals() -%}
+{% let net %}{{ name }}{{ pin.suffix }}{% endlet -%}
+    .{{ pin.suffix.trim_start_matches('_') }}(
+{%- match pin.suffix -%}
+{% when "_RDATA" %}read_``ARG
+{%- when "_WDATA" %}(8*N)'({{ net }})
+{%- when "_WSTRB" %}N'({{ net }})
+{%- else %}{{ net }}
+{%- endmatch -%}){% if !loop.last %},{% endif %} \
 {% endfor %}  );
 {% for bus in buses -%}
 {% let base %}{{ tapa_protocol::M_AXI_PREFIX }}{{ bus.port.host.id }}{% endlet -%}
@@ -267,7 +276,7 @@ bit control_finished = 1'b0;
 \{{ spec.top_name }} dut (
 
 {% if !buses.is_empty() -%}
-`define TAPA_COSIM_PIN(PORT, NET, KIND, INIT) .PORT (NET),
+`define TAPA_COSIM_PIN(PORT, NET) .PORT (NET),
 `TAPA_COSIM_MASTERS
 `undef TAPA_COSIM_PIN
 `undef TAPA_COSIM_MASTERS

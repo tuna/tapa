@@ -538,6 +538,9 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
     let transfer = |xsim, offset| -> Result<(), String> {
         let mut ctx = CosimContext::new(&spec).expect("create cosim context");
         ctx.resize_buffer("a", 4).expect("resize mmap");
+        // A 32-bit XML bus uses the low lanes even at offset four on
+        // the padded 64-bit pins.
+        ctx.buffers.get_mut("a").unwrap().base_addr += 4;
         ctx.streams["s"]
             .queue
             .try_push(&pack_stream_elem_u32(7, false))

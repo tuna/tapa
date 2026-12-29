@@ -361,10 +361,10 @@ fn simulated_axi_pins_follow_the_catalog_and_optional_outputs_can_vary() {
     tb.require("`TAPA_COSIM_AXI(0, 8, 7, 3)");
     for suffix in ["_AWLEN", "_ARBURST", "_AWBURST"] {
         tb.require(&format!(
-            "`TAPA_COSIM_PIN(m_axi_a{suffix}, m_axi_0{suffix},"
+            "`TAPA_COSIM_PIN(m_axi_a{suffix}, m_axi_0{suffix})"
         ));
     }
-    tb.require("`TAPA_COSIM_PIN(m_axi_a_ARLOCK, m_axi_0_ARLOCK,");
+    tb.require("`TAPA_COSIM_PIN(m_axi_a_ARLOCK, m_axi_0_ARLOCK)");
     tb.require("$bits(dut.PORT )");
     assert!(!tb.contains("`TAPA_COSIM_PIN(m_axi_a_AWLOCK,"));
 
@@ -399,7 +399,7 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let render_sv = |spec: &KernelSpec| xsim::render_tb(spec, &ctx).unwrap();
     let sv = render_sv(&spec);
     assert_eq!(sv.matches("`TAPA_COSIM_PINS(m_axi_gmem, 0)").count(), 1);
-    sv.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR,");
+    sv.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR)");
     assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
     cpp.require(r#"bind_axi<4>("a", 0,"#);
     let lower = cpp.require(r#"tapa_axi_bind("result", 0, 0x0000000000001000ULL);"#);

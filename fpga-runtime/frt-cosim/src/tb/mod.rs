@@ -150,38 +150,6 @@ impl<'src> Dut<'src> {
         })
     }
 
-    /// XML owns the host frame. An RTL pin can carry the exact payload
-    /// or pad it to a whole byte. Opaque declarations leave XML in charge.
-    fn check_axis(&self, base: &str, width: u32, writes: bool, name: &mut String) -> Result<()> {
-        let capacity = data_bytes(base, width)? * 8;
-        base.clone_into(name);
-        for pin in axis_ports(writes) {
-            name.truncate(base.len());
-            name.push_str(pin.suffix);
-            // A conditional declaration can also change direction.
-            let Some(declared) = self.pin(name) else {
-                continue;
-            };
-            let Some(bits) = declared.bits else {
-                continue;
-            };
-            if declared.direction.is_some_and(|dir| dir != pin.direction) {
-                return Err(CosimError::Metadata(format!(
-                    "AXIS pin '{name}' has the wrong direction (expected {:?})",
-                    pin.direction
-                )));
-            }
-            let min = pin.width(width) as usize;
-            let max = if pin.is_data { capacity } else { 1 };
-            if !(min..=max).contains(&bits) {
-                return Err(CosimError::Metadata(format!(
-                    "AXIS pin '{name}' has {bits} bits, incompatible with the expected {min}-bit signal"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// A primary needs all three pins. A peek needs only data and
     /// availability. Never take a pin from a different group.
     fn fifo_groups<'a>(
@@ -386,6 +354,44 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     Ok(())
 }
 
+/// XML owns the host frame. An RTL pin can carry the exact payload
+/// or pad it to a whole byte. Opaque declarations leave XML in charge.
+fn check_axis<'a>(
+    base: &str,
+    width: u32,
+    writes: bool,
+    name: &mut String,
+    lookup: impl Fn(&str) -> Option<Pin<'a>>,
+) -> Result<()> {
+    let capacity = data_bytes(base, width)? * 8;
+    base.clone_into(name);
+    for pin in axis_ports(writes) {
+        name.truncate(base.len());
+        name.push_str(pin.suffix);
+        // A conditional declaration can also change direction.
+        let Some(declared) = lookup(name) else {
+            continue;
+        };
+        let Some(bits) = declared.bits else {
+            continue;
+        };
+        if declared.direction.is_some_and(|dir| dir != pin.direction) {
+            return Err(CosimError::Metadata(format!(
+                "AXIS pin '{name}' has the wrong direction (expected {:?})",
+                pin.direction
+            )));
+        }
+        let min = pin.width(width) as usize;
+        let max = if pin.is_data { capacity } else { 1 };
+        if !(min..=max).contains(&bits) {
+            return Err(CosimError::Metadata(format!(
+                "AXIS pin '{name}' has {bits} bits, incompatible with the expected {min}-bit signal"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
 /// Verilog. Resolve explicit XML ports before both placement and rendering.
 /// Exact spellings win. Only a unique match can establish different case.
@@ -434,7 +440,9 @@ pub(crate) fn resolve_interfaces(
                     )));
                 }
             }
-            dut.check_axis(base, *width, *dir == StreamDir::Out, &mut pin)?;
+            check_axis(base, *width, *dir == StreamDir::Out, &mut pin, |name| {
+                dut.pin(name)
+            })?;
         }
     }
     Ok(())
@@ -494,6 +502,7 @@ fn classify_args<'a>(
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
     let mut inputs = Vec::new();
+    let mut axis_name = String::new();
     let mut claimed = HashSet::new();
     let mut claim = |[pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
@@ -616,6 +625,12 @@ fn classify_args<'a>(
                     let [data, valid, ready] = group.map(|pin| backend.port(pin).into_owned());
                     [data, valid, ready, String::new()]
                 } else {
+                    // Conditional pins become definite at elaboration.
+                    if let Backend::Verilator(header) = backend {
+                        check_axis(base, *width, writes, &mut axis_name, |name| {
+                            header.pin(name)
+                        })?;
+                    }
                     axis_ports(writes).map(|pin| backend.signal(base, pin.suffix))
                 };
                 let s = StreamArg {
@@ -837,6 +852,13 @@ fn mmap_buses<'a>(
                 widths
                     .observe(declared.name, rule, bits)
                     .map_err(CosimError::Metadata)?;
+            } else if let Some(bits) = declared.bits {
+                let needed = pin.width(port.data_width, 0, 0);
+                if bits < needed as usize {
+                    return Err(CosimError::Metadata(format!(
+                        "pin '{name}' has {bits} bits, but kernel.xml needs at least {needed}"
+                    )));
+                }
             }
         }
         let width = widths.data_width().map_err(CosimError::Metadata)?;

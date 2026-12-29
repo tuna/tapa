@@ -1,7 +1,7 @@
 use askama::Template;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
+use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -56,15 +56,6 @@ pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort
         }
     };
     Some(m_axi_ports().filter(explicit).collect())
-}
-
-pub(super) fn drive(port: &AxiPort, driven: PortDir) -> (&'static str, &'static str) {
-    match (port.direction == driven, port.suffix) {
-        (false, _) => ("wire", ""),
-        // An idle bus accepts addresses and waits for AW before taking data.
-        (true, "_ARREADY" | "_AWREADY") => ("reg", " = 1"),
-        (true, _) => ("reg", " = 0"),
-    }
 }
 
 fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {

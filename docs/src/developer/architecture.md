@@ -1682,16 +1682,20 @@ must have a known whole-byte width. Both must agree when present. If
 the master also declares `WSTRB`, its width must be one bit per data byte.
 Only when both data pins are absent does the graph supply the width.
 Packages with `kernel.xml` use the bus width in that file. A port's
-`dataWidth` takes precedence over the argument width. Both simulators
-reject a resolved data width of zero for a memory or stream argument.
+`dataWidth` takes precedence over the argument width. Each resolved
+data pin must hold that payload and `WSTRB` must have at least one bit
+per byte. Extra high lanes are padding. Reads zero them and writes
+ignore them. Both simulators reject a resolved data width of zero for
+a memory or stream argument.
 
 For AXI streams, fast cosimulation checks the resolved RTL pins against
 the same directions and handshake widths that RTL generation uses.
 `TVALID`, `TREADY` and `TLAST` each carry one bit. `TDATA` must hold the
 declared payload and fit in its whole-byte frame. For example, nine bits
 in XML permit a 9-bit or 16-bit custom RTL pin. A missing, conditional or
-unresolved declaration leaves XML in charge. Verilator also checks that
-the C++ data member can hold the full payload before copying bytes.
+unresolved declaration leaves XML in charge. Verilator checks the
+directions and exact bounds again after elaboration, including pins
+that the source scanner could not resolve.
 
 For bounds, defaults and addresses, the reader evaluates parentheses,
 unary plus, `$clog2`, products, integer divisions, sums and differences.
@@ -1769,8 +1773,7 @@ beat it freezes these tables for the rest of the simulation. For each
 beat it selects the greatest base at or below the address, falling back
 to the first buffer below its base. It clips the beat to that segment's
 mapped size. Bytes outside the segment read as zero and ignore writes.
-Verilator checks at compile time that the data and strobe pins have
-enough storage for the bus. A write touches only the mapped bytes
+A write touches only the mapped bytes
 enabled by `WSTRB`, preserving host updates to other lanes. The host and
 device still need to synchronize access to the same bytes.
 Both generators use the same M-AXI pin catalog and crossbar queue limit

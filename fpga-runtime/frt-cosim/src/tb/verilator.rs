@@ -148,6 +148,28 @@ mod tests {
     }
 
     #[test]
+    fn xml_payloads_must_fit_the_elaborated_pins_even_inside_padded_storage() {
+        use crate::fixtures::stream32;
+        use crate::metadata::{Register, StreamDir};
+
+        let args = vec![mmap(0, "a", 96), stream32(1, "q", StreamDir::In, 2)];
+        let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, args);
+        spec.args[0].register = Register::Decoded(0x10);
+        let bind = |src: &str| bind_header(&spec, &CosimContext::default(), src);
+        bind("VL_INW(&m_axi_a_RDATA,127,0,4);").unwrap();
+        for (pin, header) in [
+            ("m_axi_a_RDATA", "VL_INW(&m_axi_a_RDATA,94,0,3);"),
+            ("m_axi_a_WDATA", "VL_OUTW(&m_axi_a_WDATA,94,0,3);"),
+            ("m_axi_a_WSTRB", "VL_OUT16(&m_axi_a_WSTRB,10,0);"),
+            ("q_TDATA", "VL_IN(&q_TDATA,30,0);"),
+            ("q_TREADY", "VL_IN8(&q_TREADY,0,0);"),
+        ] {
+            let error = bind(header).unwrap_err();
+            assert!(error.to_string().contains(pin), "{error}");
+        }
+    }
+
+    #[test]
     fn control_write_address_does_not_truncate_large_offsets() {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![scalar(0, "value", 32)]);
         spec.args[0].register = crate::metadata::Register::Decoded(0x100);
