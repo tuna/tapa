@@ -312,6 +312,13 @@ void CheckStreamFrame() {
   EXPECT_TRUE(queue.empty());
 }
 
+// The fixed-point format describes just the bits field.
+template <int W, int I, int Q, int O, int N>
+struct TaggedSample {
+  static constexpr int width = W, iwidth = I, qmode = Q, omode = O;
+  uint32_t bits, tag;
+};
+
 TEST(StringifyTest, StreamFramesKeepPayloadAndEotSeparate) {
   CheckStreamFrame<u<7>>();
   CheckStreamFrame<u<17>>();
@@ -321,6 +328,14 @@ TEST(StringifyTest, StreamFramesKeepPayloadAndEotSeparate) {
   CheckStreamFrame<fixed<17, 5>>();
   CheckStreamFrame<ufixed<80, 32>>();
   CheckStreamFrame<u<512>>();
+
+  using Sample = TaggedSample<32, 12, 1, 2, 0>;
+  internal::elem_t<Sample> sample{{7, 42}, false};
+  const auto frame = internal::frt::ToBinaryString(sample);
+  ASSERT_EQ(frame.size(), sizeof(Sample) + 1);
+  EXPECT_EQ(internal::frt::FromBinaryString<decltype(sample)>(frame).val.tag,
+            42u);
+
 #ifdef __BITINT_MAXWIDTH__
   using Native = _BitInt(17);
   static_assert(widthof<Native>() == 17);

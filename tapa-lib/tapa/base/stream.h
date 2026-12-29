@@ -126,19 +126,16 @@ using stream_slot = typename StreamStorage<T>::type;
 // Only the host and AI Engine codecs need this C++17 matcher. This
 // header is also used by the C++14 HLS compiler.
 #if __cplusplus >= 201703L
-template <typename T, typename = void>
-struct StreamWidth : IntegerWidth<T> {};
-
-// The vendor's unscoped mode enums cannot be forward declared. Match the
-// fixed-point signature and its format constants for both implementations.
-template <template <int, int, auto, auto, int> class F, int W, int I, auto Q,
-          auto O, int N>
+// Vendor mode enums cannot be forward declared. A fixed-point result
+// names its original signed or unsigned family with the default modes.
+// A record can advertise the same format and still carry extra fields.
+template <template <int, int, auto...> class F, int W, int I, auto Q, auto O,
+          int N>
 struct StreamWidth<
     F<W, I, Q, O, N>,
-    std::enable_if_t<
-        F<W, I, Q, O, N>::width == W && F<W, I, Q, O, N>::iwidth == I &&
-        F<W, I, Q, O, N>::qmode == Q && F<W, I, Q, O, N>::omode == O>>
-    : std::integral_constant<int, W> {};
+    std::enable_if_t<std::is_same_v<
+        typename F<W, I, Q, O, N>::Base::template RType<1, 1, false>::arg1,
+        F<W, I>>>> : std::integral_constant<int, W> {};
 
 // Numeric streams omit the padding of each lane. An ordinary record
 // transfers its full object representation, even if it declares a width.

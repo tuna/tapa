@@ -47,5 +47,8 @@ using is_builtin_int =
 template <typename T, typename = void>
 struct IntegerWidth : bitint_width<T> {};
 
+template <typename T, typename = void>
+struct StreamWidth : IntegerWidth<T> {};
+
 }  // namespace internal
 }  // namespace tapa

@@ -171,6 +171,8 @@ TEST(VendorParity, StreamFrames) {
   CheckStreamFrame<u<544>, ap_uint<544> >();
   CheckStreamFrame<i<544>, ap_int<544> >();
   CheckStreamFrame<fixed<17, 5>, ap_fixed<17, 5> >();
+  CheckStreamFrame<fixed<17, 5, q_mode::rnd, o_mode::sat, 2>,
+                   ap_fixed<17, 5, AP_RND, AP_SAT, 2> >();
   CheckStreamFrame<ufixed<80, 32>, ap_ufixed<80, 32> >();
 }
 

@@ -338,6 +338,11 @@ class ufixed : public fixed_base<W, I, false, Q, O, N> {
 
 namespace internal {
 
+template <int W, int I, q_mode Q, o_mode O, int N>
+struct StreamWidth<fixed<W, I, Q, O, N>> : std::integral_constant<int, W> {};
+template <int W, int I, q_mode Q, o_mode O, int N>
+struct StreamWidth<ufixed<W, I, Q, O, N>> : std::integral_constant<int, W> {};
+
 // The integer operations already determine the width and sign of the exact
 // result. Restore its binary point with the default modes, without quantizing.
 template <int F, typename Raw>
