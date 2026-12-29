@@ -377,6 +377,13 @@ directly and its child uses its own bindings. Unused output-stream and
 write-data peek inputs receive zero at the declared pin width, including
 padding. Unresolved ranges use an unsized zero.
 
+For a Vitis or SLASH kernel the replacement shell exports the AXIS names
+in the kernel signature. For example, HLS may assign `in_r` to `in` and
+`in_r_r` to `in_r`. Resolve the two groups together from the same report
+before replacing the body. Check the data, valid, ready and last directions
+and carry the optional keep pin with its group. The control slave and
+the discarded HLS body require no edits.
+
 For a PL leaf with `async_mmap`, use that same report to bind the two
 address bases and the unused write-data peek together with the leaf's
 scalars and direct memory ports. For example, a scalar named

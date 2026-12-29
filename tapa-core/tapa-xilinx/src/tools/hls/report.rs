@@ -6,7 +6,7 @@
 //! Vivado's hierarchical ASCII table.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -16,19 +16,7 @@ use tapa_ir::{Area, Resource};
 
 use crate::error::{Result, XilinxError};
 
-/// Vitis names the data and peek groups independently. The aggregate
-/// report lists all data lanes followed by all peek lanes for each FIFO.
-///
-/// Resolve logical arguments using the hardware references of the matching
-/// module. Ignore incomplete interfaces so old reports can use declarations.
-pub fn port_bindings(
-    bytes: &[u8],
-    name: &str,
-    task: &tapa_ir::Task,
-    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
-) -> Result<(tapa_ir::port::HlsFifos, Option<tapa_ir::port::HlsLeafPorts>)> {
-    use tapa_ir::port::{HlsFifo, HlsFifos};
-
+fn argument_ports(bytes: &[u8], name: &str) -> Result<HashMap<String, Vec<Interface>>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Report {
@@ -54,20 +42,80 @@ pub fn port_bindings(
     }
     let report: Report = quick_xml::de::from_reader(bytes)
         .map_err(|error| XilinxError::HlsReportParse(format!("invalid csynth.xml: {error}")))?;
-    let mut fifos = HlsFifos::new();
     let user = report.user_assignments;
     // Keep literal names accepted by direct callers of this reader.
     let matches = user.top() == Some(name)
         || user.top_model_name.or(user.top_module_name).as_deref() == Some(name);
     if !matches {
-        return Ok((fifos, None));
+        return Ok(HashMap::new());
     }
-    let mut args: HashMap<_, _> = report
+    Ok(report
         .args
         .into_iter()
         .flat_map(|a| a.list)
         .filter_map(|arg| Some((arg.name, arg.ports?.list)))
-        .collect();
+        .collect())
+}
+
+/// Restore kernel argument names in the AXIS shell, before replacing its
+/// dummy body. HLS can use another argument's source name as an alias.
+pub fn axis_renames(
+    bytes: &[u8],
+    name: &str,
+    task: &tapa_ir::Task,
+    target: tapa_ir::Target,
+    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
+) -> Result<BTreeMap<String, String>> {
+    use tapa_protocol::{axis_ports, hls_input_matches, stream_signals};
+    let args = argument_ports(bytes, name)?;
+    let controls = task.control_names(target);
+    let mut renames = BTreeMap::new();
+    for port in &task.ports {
+        if !port.cat.is_stream() || port.ring.is_some() || port.aie_plio.is_some() {
+            continue;
+        }
+        let pins = axis_ports(port.cat.is_output_stream());
+        for lane in controls.kernel_arg_names(port, target) {
+            let Some([interface]) = args.get(&lane).map(Vec::as_slice) else {
+                continue;
+            };
+            let base = &interface.name;
+            if base == &lane
+                || interface.kind != "interface"
+                || interface.usage != "data"
+                || !hls_input_matches(&lane, base)
+                || !stream_signals(base, &pins).all(|(n, p)| has_pin(&n, p.direction))
+            {
+                continue;
+            }
+            for suffix in pins.iter().map(|p| p.suffix).chain(["_TKEEP"]) {
+                let pin = format!("{base}{suffix}");
+                if renames.insert(pin, format!("{lane}{suffix}")).is_some() {
+                    return Err(XilinxError::HlsReportParse(format!(
+                        "shared AXIS interface `{base}`"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(renames)
+}
+
+/// Vitis names the data and peek groups independently. The aggregate
+/// report lists all data lanes followed by all peek lanes for each FIFO.
+///
+/// Resolve logical arguments using the hardware references of the matching
+/// module. Ignore incomplete interfaces so old reports can use declarations.
+pub fn port_bindings(
+    bytes: &[u8],
+    name: &str,
+    task: &tapa_ir::Task,
+    has_pin: impl Fn(&str, tapa_protocol::PortDir) -> bool,
+) -> Result<(tapa_ir::port::HlsFifos, Option<tapa_ir::port::HlsLeafPorts>)> {
+    use tapa_ir::port::{HlsFifo, HlsFifos};
+
+    let mut args = argument_ports(bytes, name)?;
+    let mut fifos = HlsFifos::new();
     for port in &task.ports {
         if !port.cat.is_stream() || port.cat.is_frames() {
             continue;

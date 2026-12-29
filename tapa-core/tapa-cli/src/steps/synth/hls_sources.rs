@@ -11,17 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use camino::Utf8PathBuf;
-use tapa_ir::{Design, Task, TaskLevel};
+use tapa_ir::{Design, Task};
 
 use crate::error::{CliError, Result};
 use crate::util::{is_tree_relative, source_path};
 
-/// Argument names that Vitis HLS treats as reserved keywords. Using one
-/// of these as a port name produces inconsistent AXI/interface naming
-/// downstream, so reject up front.
-const RESERVED_PORT_NAMES: &[&str] = &[
-    "begin", "end", "in", "input", "out", "output", "reg", "wire",
-];
 pub(super) const TREE_MANIFEST_NAME: &str = ".tapa-tree-manifest";
 pub(super) const TREE_MANIFEST_HEADER: &str = "tapa-tree-ownership-v1\n";
 
@@ -61,7 +55,7 @@ pub(super) fn optional_mtime(path: impl AsRef<Path>) -> Option<SystemTime> {
 }
 
 /// Verify every task's manifest and resolve it against the work dir's
-/// `rewritten/` tree, keeping the reserved-port-name rejection.
+/// `rewritten/` tree.
 ///
 /// Include dirs and guard defines are additionally restricted to
 /// `[A-Za-z0-9_/]` and `[A-Za-z0-9_]` respectively. Both land in the
@@ -71,7 +65,6 @@ pub(super) fn optional_mtime(path: impl AsRef<Path>) -> Option<SystemTime> {
 /// and rejects anything outside it with a clear error.
 pub fn stage_hls_sources(work_dir: &Path, design: &Design) -> Result<TaskSources> {
     const REBUILD: &str = "re-run `tapa analyze` to rebuild the rewritten tree";
-    check_reserved_port_names(design)?;
     let tree = work_dir.join(crate::tapacc::REWRITTEN_DIR);
     let manifest = tree.join(TREE_MANIFEST_NAME);
     let problem = |action: &str, reason: &dyn std::fmt::Display| {
@@ -169,32 +162,11 @@ fn is_identifier_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn check_reserved_port_names(design: &Design) -> Result<()> {
-    for (task_name, task) in &design.tasks {
-        if task.level != TaskLevel::Upper {
-            continue;
-        }
-        for port in &task.ports {
-            if RESERVED_PORT_NAMES.contains(&port.name.as_str()) {
-                return Err(CliError::InvalidArg(format!(
-                    "task `{task_name}` argument `{}` is a reserved keyword \
-                     ({RESERVED_PORT_NAMES:?}); rename it before running synth — \
-                     Vitis HLS would otherwise emit inconsistent AXI/interface \
-                     naming.",
-                    port.name,
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::steps::synth::fixtures::{design, set_mtime, staged, write_manifest, write_sources};
     use crate::testutil::task;
-    use tapa_ir::port::ArgCategory;
 
     #[test]
     fn only_translation_units_compile_but_all_owned_files_affect_freshness() {
@@ -298,21 +270,5 @@ mod tests {
         reject("not listed");
         write_manifest(work, &["Add.cpp", "missing.h"]);
         reject("owned file `missing.h` does not exist");
-    }
-
-    #[test]
-    fn rejects_reserved_upper_port_name() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_sources(dir.path(), &["Top"]);
-        let mut top = task("Top");
-        top.level = TaskLevel::Upper;
-        top.ports = vec![crate::testutil::port("in", ArgCategory::Mmap, "int*", 32)];
-        let d = design([("Top", top)]);
-        let err = stage_hls_sources(dir.path(), &d).expect_err("must reject reserved name");
-        assert!(
-            matches!(err, crate::error::CliError::InvalidArg(ref m)
-                if m.contains("reserved keyword") && m.contains("`in`")),
-            "expected reserved-keyword diagnostic: {err:?}"
-        );
     }
 }
