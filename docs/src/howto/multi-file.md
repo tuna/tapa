@@ -139,6 +139,10 @@ as inline functions in the same header.
   treats `""` as an omitted name. It checks each shared upper body for
   computation and calls outside its invocation chain before replacing
   the body with a hardware interface.
+- If a source is listed more than once, or its compilation database gives
+  `tapacc` several commands for it, each command must agree on the shared
+  task graph. The compiler emits one copy of the source and one set of
+  hardware instances.
 - Repeated inclusions of a header share one rewritten file. Separate
   conditional branches can define different tasks. If two inclusions need
   different rewrites of the same text, put those definitions in separate

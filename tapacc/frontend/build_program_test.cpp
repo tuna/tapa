@@ -48,22 +48,24 @@ TEST(BuildProgram, TopAndTaskSet) {
 
 TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   const auto check = [](const std::string& before, const std::string& after,
-                        const std::string& error) {
+                        const std::string& error, bool repeated = false) {
     ProgramBuilder builder("probe", FlowTarget::kXilinxHls,
                            {testing::TempDir(), {"input.cc"}});
     CollectingDiagConsumer diags;
     bool index = true;
-    EXPECT_FALSE(builder.Run({}, /*single=*/false, /*vendor_scan=*/false,
-                             &diags, [&](auto& factory) {
-                               const auto& code = index ? before : after;
-                               index = false;
-                               clang::tooling::runToolOnCodeWithArgs(
-                                   factory.create(),
-                                   std::string(kTapaStubDecls) + "\n" + code +
-                                       "\n",
-                                   {"-std=c++17"}, "input.cc");
-                               return diags.errors.empty();
-                             }));
+    const auto run = [&](auto& factory) {
+      const auto compile = [&](const std::string& code) {
+        clang::tooling::runToolOnCodeWithArgs(
+            factory.create(), std::string(kTapaStubDecls) + "\n" + code + "\n",
+            {"-std=c++17"}, "input.cc");
+      };
+      if (repeated) compile(before);
+      compile(index ? before : after);
+      index = false;
+      return diags.errors.empty();
+    };
+    EXPECT_FALSE(
+        builder.Run({}, /*single=*/false, /*vendor_scan=*/false, &diags, run));
     ASSERT_EQ(diags.errors.size(), 1u) << before << after;
     EXPECT_NE(diags.errors.front().find(error), std::string::npos)
         << diags.errors.front();
@@ -89,6 +91,10 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
     check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",
           "task 'probe' changed its invokes between compiler passes");
+  // A second command still has to agree after the owner built the graph.
+  check(prefix + "tapa::task().invoke(A);}",
+        prefix + "tapa::task().invoke(B);}",
+        "task 'probe' changed its invokes between compiler passes", true);
   const std::string call =
       "void Worker(int n) {} void probe() { tapa::task().invoke";
   // An empty name keeps the same bindings but changes the owner's arity.

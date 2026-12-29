@@ -46,6 +46,11 @@ std::string PresumedLocString(const clang::ASTContext& ctx,
       .str();
 }
 
+llvm::StringRef MainFile(const clang::ASTContext& ctx) {
+  const auto& sm = ctx.getSourceManager();
+  return sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID()));
+}
+
 const char* LevelStr(TaskLevel level) {
   return level == TaskLevel::kUpper ? "upper" : "lower";
 }
@@ -291,11 +296,10 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
 
 ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
     const clang::ASTContext& ctx, bool index) {
-  const auto& sm = ctx.getSourceManager();
-  auto file = sm.getFilename(sm.getLocForStartOfFile(sm.getMainFileID())).str();
+  const auto file = MainFile(ctx);
   for (auto& unit : units_)
     if (unit.file == file) return unit;
-  if (index) return units_.emplace_back(TranslationUnit{std::move(file), {}});
+  if (index) return units_.emplace_back(TranslationUnit{file.str(), {}});
   llvm::report_fatal_error(
       "ProgramBuilder: rewriting an unindexed translation unit");
 }
@@ -929,24 +933,35 @@ std::optional<std::string> ProgramBuilder::Run(const TaskTargets& targets,
                                                bool single, bool vendor_scan,
                                                clang::DiagnosticConsumer* diags,
                                                RunTool run) {
-  bool rewritten = false;
+  std::vector<std::string> commands;
   const auto parse = [&](SourcePass pass) {
     bool ok = true;
+    size_t command = 0;
     const auto inspect = [&](auto& ctx, const auto& log, const auto* tokens) {
+      const auto ordinal = command++;
+      if (single) {
+        if (ordinal) return;
+      } else if (pass != SourcePass::kRewrite) {
+        commands.emplace_back(MainFile(ctx));
+      } else if (ordinal >= commands.size() ||
+                 commands[ordinal] != MainFile(ctx)) {
+        ok = Fail("compile command changed between compiler passes for '" +
+                  MainFile(ctx).str() + "'");
+        return;
+      }
       const bool done =
           ProcessTu(ctx, pass, log, tokens, single ? &targets : nullptr);
-      if (single || pass == SourcePass::kRewrite) {
-        rewritten = true;
-        ok &= done;
-      }
+      if (single || pass == SourcePass::kRewrite) ok &= done;
     };
-    return RunSource(run, pass, single, diags, inspect) && ok;
+    if (!RunSource(run, pass, single, diags, inspect) || !ok) return false;
+    return command == (single ? 1 : commands.size()) ||
+           Fail("compile command count changed between compiler passes");
   };
   if (!parse(vendor_scan ? SourcePass::kVendorIndex : SourcePass::kIndex))
     return std::nullopt;
   if (!single && (!MergeAndDiscover(targets) || !parse(SourcePass::kRewrite)))
     return std::nullopt;
-  return rewritten ? Emit() : std::nullopt;
+  return Emit();
 }
 
 bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,

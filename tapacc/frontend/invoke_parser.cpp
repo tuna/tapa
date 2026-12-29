@@ -777,6 +777,9 @@ bool ProgramBuilder::ParseTaskBody(const TuIndex::Binding& source) {
   if (!source.chain) return !task.body && task.invokes.empty();
   if (!task.body || source.changed_graph || source.invalid_chain.isValid())
     return false;
+  // A source can have several compile commands. Check each one from an
+  // empty graph, retaining the stable body address used by the hierarchy.
+  *task.body = {};
   const auto* body = source.decl->getBody();
   UpperTaskContext uc{source.decl, task, task.name == top_};
   VisitStatements(

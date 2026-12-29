@@ -868,7 +868,8 @@ TEST(Merge, SingleTuTemplateSpecialization) {
 // The two movers have the same flattened task/port spelling. Both that
 // spelling and Foo<int>'s ordinary wrapper name are also user task names.
 TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
-  const auto run = RunTwoTus(
+  const test_support::VirtualTu a{
+      "/proj/a.cpp",
       R"cpp(
         [[tapa::target("aie")]] void X(tapa::async_mmap<int>& Y_src) {
           int data[4];
@@ -885,17 +886,21 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
               .invoke(X, a)
               .invoke(X_Y, b)
               .invoke(tapa_mover_X_Y_src_reads, 1)
-              .invoke(tapa_mangled_Z3FooIiEvT_, 2)
+              .invoke(tapa_mangled_Z3FooIiEvT_, VALUE)
               .invoke(Foo<int>, 3);
         }
       )cpp",
+      {"-std=c++17", "-DVALUE=2"}};
+  const test_support::VirtualTu b{
+      "/proj/b.cpp",
       R"cpp(
         [[tapa::target("aie")]] void X_Y(tapa::async_mmap<float>& src) {
           float data[4];
           src.read_addr.write({0, 4});
           src.read_data.read(data, 4);
         }
-      )cpp");
+      )cpp"};
+  const auto run = test_support::RunTreePipeline({a, b}, "Top");
   ASSERT_TRUE(run.ok);
   const auto tasks = run.GraphTasks();
   const auto& calls = tasks.at("Top").at("tasks");
@@ -915,6 +920,17 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
     EXPECT_EQ(task["defines"][0], guard);
     EXPECT_THAT(code, HasSubstr("#ifdef " + guard + "\n")) << guard;
   }
+
+  // Another command for the same source must agree without adding
+  // instances or changing which sources compile the movers.
+  const auto repeated = test_support::RunTreePipeline({a, b, a}, "Top");
+  ASSERT_TRUE(repeated.ok);
+  EXPECT_EQ(repeated.json, run.json);
+  EXPECT_EQ(repeated.files, run.files);
+  auto other = a;
+  other.own_args.back() = "-DVALUE=3";
+  ExpectMergeError(test_support::RunTreePipeline({a, b, other}, "Top"),
+                   {"'Top' builds a different task graph"});
 }
 
 // ── The mirrored tree of a multi-TU composition ────────────────────────

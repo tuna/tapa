@@ -19,6 +19,7 @@
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -451,6 +452,10 @@ std::string TreeLayout::IncludeReplacement(
 
 static std::vector<std::string> CanonicalPaths(std::vector<std::string> paths) {
   for (auto& path : paths) path = CanonicalPath(path);
+  std::set<std::string> seen;
+  if (paths.size() > 1)
+    llvm::erase_if(paths,
+                   [&](const auto& p) { return !seen.insert(p).second; });
   return paths;
 }
 
