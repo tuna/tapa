@@ -398,6 +398,26 @@ pub enum AxiChannel {
 }
 
 impl AxiChannel {
+    pub const READ: [Self; 2] = [Self::ReadAddress, Self::ReadData];
+    pub const WRITE: [Self; 3] = [Self::WriteAddress, Self::WriteData, Self::WriteResponse];
+
+    /// FIFO and physical routing order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::READ.into_iter().chain(Self::WRITE)
+    }
+
+    /// Master pins in RTL declaration order.
+    #[must_use]
+    pub const fn info(self) -> &'static tapa_protocol::AxiChannelInfo {
+        match self {
+            Self::ReadAddress => &tapa_protocol::AXI_AR,
+            Self::ReadData => &tapa_protocol::AXI_R,
+            Self::WriteAddress => &tapa_protocol::AXI_AW,
+            Self::WriteData => &tapa_protocol::AXI_W,
+            Self::WriteResponse => &tapa_protocol::AXI_B,
+        }
+    }
+
     /// Whether the payload and VALID travel from the task to the memory
     /// terminal. READY always travels in the opposite direction.
     #[must_use]
@@ -467,49 +487,98 @@ pub fn local_controller_instance_name(instance: &str) -> String {
     ["__tapa_local_controller_", &rtl_identifier(instance)].concat()
 }
 
-/// Physical bit widths of the five independent AXI ready/valid channels.
-///
-/// Each enabled value includes the channel payload plus its `VALID` and
-/// `READY` bits. A zero value disables that channel; this represents the
-/// read-only or write-only half pruned by an async mmap bridge. Plain mmap
-/// interfaces enable all five channels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AxiChannelWidths {
-    pub read_address: u32,
-    pub read_data: u32,
-    pub write_address: u32,
-    pub write_data: u32,
-    pub write_response: u32,
+/// AXI halves enabled on a FIFO-to-AXI bridge after tie-off analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AxiDirections {
+    pub read: bool,
+    pub write: bool,
 }
 
-impl AxiChannelWidths {
-    /// Return the physical width of `channel`, including handshake bits.
+impl AxiDirections {
     #[must_use]
-    pub const fn physical_width(self, channel: AxiChannel) -> u32 {
-        match channel {
-            AxiChannel::ReadAddress => self.read_address,
-            AxiChannel::ReadData => self.read_data,
-            AxiChannel::WriteAddress => self.write_address,
-            AxiChannel::WriteData => self.write_data,
-            AxiChannel::WriteResponse => self.write_response,
+    pub fn enabled(self, channel: AxiChannel) -> bool {
+        if AxiChannel::READ.contains(&channel) {
+            self.read
+        } else {
+            self.write
         }
     }
+}
 
-    /// Iterate in stable protocol order.
-    #[must_use]
-    pub const fn channels(self) -> [(AxiChannel, u32); 5] {
-        [
-            (AxiChannel::ReadAddress, self.read_address),
-            (AxiChannel::ReadData, self.read_data),
-            (AxiChannel::WriteAddress, self.write_address),
-            (AxiChannel::WriteData, self.write_data),
-            (AxiChannel::WriteResponse, self.write_response),
-        ]
+/// One compact M-AXI bus. Physical widths include VALID and READY.
+/// A bridge can prune a whole read or write group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AxiBus {
+    pub endpoint: AxiEndpoint,
+    widths: [u32; 5],
+    data_width: u32,
+    id_width: u32,
+    bridge_instance: Option<String>,
+}
+
+impl AxiBus {
+    /// Derive the five routed widths from the compact pins. A FIFO bridge
+    /// supplies its enabled directions and the instance name emitted in RTL.
+    pub fn compact(
+        endpoint: AxiEndpoint,
+        data_width: u32,
+        id_width: u32,
+        bridge: Option<(AxiDirections, String)>,
+    ) -> Result<Self, String> {
+        if id_width == 0 || data_width == 0 || !data_width.is_multiple_of(8) {
+            return Err(format!(
+                "invalid M-AXI data/ID widths {data_width}/{id_width}"
+            ));
+        }
+        let mut widths = [0; 5];
+        for channel in AxiChannel::all() {
+            if bridge.as_ref().is_none_or(|(b, _)| b.enabled(channel)) {
+                widths[channel as usize] = channel
+                    .info()
+                    .compact_width(data_width, tapa_protocol::AXI_ADDR_WIDTH, id_width)
+                    .ok_or_else(|| {
+                        let name = channel.rtl_name().to_ascii_uppercase();
+                        format!("a channel width exceeding u32 on {name}")
+                    })?;
+            }
+        }
+        Ok(Self {
+            endpoint,
+            widths,
+            data_width,
+            id_width,
+            bridge_instance: bridge.map(|(_, name)| name),
+        })
     }
 
-    /// Iterate over channels that exist in generated RTL.
-    pub fn enabled_channels(self) -> impl Iterator<Item = (AxiChannel, u32)> {
-        self.channels().into_iter().filter(|(_, width)| *width != 0)
+    #[must_use]
+    pub fn bridge_instance(&self) -> Option<&str> {
+        self.bridge_instance.as_deref()
+    }
+
+    #[must_use]
+    pub const fn data_width(&self) -> u32 {
+        self.data_width
+    }
+
+    #[must_use]
+    pub const fn id_width(&self) -> u32 {
+        self.id_width
+    }
+
+    #[must_use]
+    pub const fn physical_width(&self, channel: AxiChannel) -> u32 {
+        self.widths[channel as usize]
+    }
+
+    /// Include pruned bridge channels with width zero, in routing order.
+    pub fn channels(&self) -> impl Iterator<Item = (AxiChannel, u32)> + '_ {
+        AxiChannel::all().map(move |channel| (channel, self.physical_width(channel)))
+    }
+
+    /// Only channels present in the placement and routing graph.
+    pub fn enabled_channels(&self) -> impl Iterator<Item = (AxiChannel, u32)> + '_ {
+        self.channels().filter(|(_, width)| *width != 0)
     }
 }
 

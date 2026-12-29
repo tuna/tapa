@@ -1,6 +1,6 @@
 //! Shared validation for every `FloorGraph` build mode: sanitized-name
 //! collision rejection, generated-RTL name reservation, memory-binding
-//! expectations, and interface-shape checks.
+//! expectations, and bridge hierarchy checks.
 
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
@@ -39,16 +39,16 @@ pub(super) fn generated_aliases(
         });
     };
     for binding in interfaces {
-        let interface = binding.interface;
+        let interface = &binding.interface.bus;
         let port = &interface.endpoint.top_port;
         let bus = names.memory(port);
-        for (channel, _) in interface.channel_widths.enabled_channels() {
+        for (channel, _) in interface.enabled_channels() {
             occupied.claim(
                 channel.pipeline_instance_name(&bus),
                 NameOwner::Axi(channel, port),
             )?;
         }
-        if let Some(bridge) = interface.bridge_instance.as_deref() {
+        if let Some(bridge) = interface.bridge_instance() {
             // A bridge's local FIFO stays with the leaf. Only AXI crosses.
             occupied.claim(bridge, NameOwner::Bridge(port))?;
             alias(bridge.to_owned(), binding.task_vertex);
@@ -247,7 +247,7 @@ pub(super) fn validate_bus(
     binding: &MemoryBinding<'_>,
     names: &ControlNames<'_>,
 ) -> Result<(), GraphError> {
-    let interface = binding.interface;
+    let interface = &binding.interface.bus;
     let AxiEndpoint {
         instance,
         port,
@@ -257,44 +257,25 @@ pub(super) fn validate_bus(
         port: top_port.clone(),
         detail,
     };
-    if let Some(actual) = &interface.bridge_instance {
+    if let Some(actual) = interface.bridge_instance() {
         if binding.category != tapa_ir::ArgCategory::AsyncMmap {
             return Err(unsupported(format!(
                 "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
             )));
         }
         let stable = async_mmap_bridge_instance_name(&names.memory(top_port));
-        if *actual != stable {
+        if actual != stable {
             return Err(unsupported(format!(
                 "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
             )));
         }
     }
 
-    let widths = interface.channel_widths;
-    let partial = |group| {
-        unsupported(format!(
-            "endpoint `{instance}.{port}` has a partial {group} channel group"
-        ))
-    };
-    let read = widths.read_address != 0;
-    let write = widths.write_address != 0;
-    if read != (widths.read_data != 0) {
-        return Err(partial("read"));
-    }
-    if write != (widths.write_data != 0) || write != (widths.write_response != 0) {
-        return Err(partial("write"));
-    }
-    if interface.bridge_instance.is_none() && (!read || !write) {
-        return Err(unsupported(format!(
-            "direct compact M-AXI endpoint `{instance}.{port}` must expose all five channels"
-        )));
-    }
     Ok(())
 }
 
 /// Pair every physical interface with one declared endpoint before
-/// checking bus shapes or materializing placement vertices.
+/// checking bridge names or materializing placement vertices.
 pub(super) fn matched_memory_interfaces<'a, 'g>(
     bindings: impl Iterator<Item = (usize, &'g str, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
@@ -328,7 +309,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
     expected.sort_unstable_by_key(|&(instance, port, top, ..)| (instance, port, top));
     let mut provided = BTreeMap::new();
     for interface in memory {
-        let ep = &interface.endpoint;
+        let ep = &interface.bus.endpoint;
         let key = (ep.instance.as_str(), ep.port.as_str(), ep.top_port.as_str());
         if provided.insert(key, interface).is_some() {
             return Err(GraphError::DuplicateMemoryInterface {
@@ -353,7 +334,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         });
     }
     if let Some(interface) = provided.into_values().next() {
-        let endpoint = &interface.endpoint;
+        let endpoint = &interface.bus.endpoint;
         return Err(GraphError::UnknownMemoryInterface {
             instance: endpoint.instance.clone(),
             port: endpoint.port.clone(),
@@ -585,5 +566,24 @@ mod tests {
                 Err(GraphError::UnsupportedMemoryInterface { port, .. }) if port == "mem"
             ));
         }
+        // An edited projection can leave the bridge in a different hierarchy.
+        let flat = async_mmap_graph("Reader_0");
+        let mut interface = async_mmap_interface("Reader_0", true, false);
+        let directions = tapa_ir::AxiDirections {
+            read: true,
+            write: false,
+        };
+        interface.bus = tapa_ir::AxiBus::compact(
+            interface.bus.endpoint,
+            32,
+            1,
+            Some((directions, "old__m_axi".into())),
+        )
+        .unwrap();
+        assert!(matches!(
+            FloorGraph::build_with_memory(&flat, &[interface]),
+            Err(GraphError::UnsupportedMemoryInterface { detail, .. })
+                if detail.contains("old__m_axi") && detail.contains("mem__m_axi")
+        ));
     }
 }

@@ -18,17 +18,8 @@ use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::Port;
 use tapa_rtl::BuilderError;
 
-use super::m_axi::channel_info;
 use crate::rtl_state::routing_id_bits;
 use crate::state::ModulePorts;
-
-const READ: [AxiChannel; 2] = [ReadAddress, ReadData];
-const WRITE: [AxiChannel; 3] = [WriteAddress, WriteData, WriteResponse];
-
-/// FIFO-side order shared with port-only custom RTL shells.
-pub fn fifo_channels() -> impl Iterator<Item = AxiChannel> {
-    READ.into_iter().chain(WRITE)
-}
 
 pub type FifoMembers<'a> = HashMap<(&'a str, AxiChannel), FifoChannel<'a>>;
 
@@ -76,8 +67,8 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         for (i, _) in name.rmatch_indices('_') {
             let base = &name[..i];
             let member = &name[i + 1..];
-            let Some((channel, tail)) = fifo_channels()
-                .find_map(|c| member.strip_prefix(channel_info(c).fifo).map(|t| (c, t)))
+            let Some((channel, tail)) =
+                AxiChannel::all().find_map(|c| member.strip_prefix(c.info().fifo).map(|t| (c, t)))
             else {
                 continue;
             };
@@ -125,7 +116,7 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
 
 // The ring and AXI passes already supply a physical wire prefix.
 fn signal_name(base: &str, channel: AxiChannel, suffix: &str) -> String {
-    [base, "_", channel_info(channel).fifo, "_", suffix].concat()
+    [base, "_", channel.info().fifo, "_", suffix].concat()
 }
 
 /// The request includes any element count. Other payloads exclude
@@ -213,22 +204,13 @@ fn child_connection_expr(base: &str, channel: AxiChannel, pin: StreamPort, paddi
 #[derive(Default)]
 pub struct Bridge {
     // The five protocol channels have contiguous discriminants.
-    widths: [Option<u32>; READ.len() + WRITE.len()],
-    read: bool,
-    write: bool,
+    widths: [Option<u32>; AxiChannel::READ.len() + AxiChannel::WRITE.len()],
+    pub(crate) active: tapa_ir::AxiDirections,
     data_width: u32,
     request_width: u32,
 }
 
 impl Bridge {
-    pub(crate) fn enabled(&self, channel: AxiChannel) -> bool {
-        if READ.contains(&channel) {
-            self.read
-        } else {
-            self.write
-        }
-    }
-
     /// Look up, check and optionally wire a physical child in protocol order.
     pub(crate) fn from_fifo(
         module: &ModulePorts<'_>,
@@ -249,7 +231,7 @@ impl Bridge {
             request_width,
             ..Self::default()
         };
-        for channel in fifo_channels() {
+        for channel in AxiChannel::all() {
             let Some(group) = group(channel) else {
                 continue;
             };
@@ -298,7 +280,11 @@ impl Bridge {
             request_width,
             ..Self::default()
         };
-        for &channel in if read { &READ[..] } else { &WRITE[..] } {
+        for &channel in if read {
+            &AxiChannel::READ[..]
+        } else {
+            &AxiChannel::WRITE[..]
+        } {
             bridge.enable(channel, true, None);
         }
         bridge
@@ -312,10 +298,10 @@ impl Bridge {
             ReadData | WriteResponse => payload,
         };
         self.widths[channel as usize] = Some(width);
-        if READ.contains(&channel) {
-            self.read |= active;
+        if AxiChannel::READ.contains(&channel) {
+            self.active.read |= active;
         } else {
-            self.write |= active;
+            self.active.write |= active;
         }
     }
 
@@ -326,12 +312,10 @@ impl Bridge {
         base: &'a str,
         input: PortDir,
     ) -> impl Iterator<Item = PortArg> + 'a {
-        fifo_channels().flat_map(move |channel| {
-            stream_signals(
-                channel_info(channel).fifo,
-                stream_ports(channel.flows_to_memory()),
+        AxiChannel::all().flat_map(move |channel| {
+            stream_signals(channel.info().fifo, stream_ports(channel.flows_to_memory())).map(
+                move |(name, pin)| PortArg::new(name, self.connection(base, channel, pin, input)),
             )
-            .map(move |(name, pin)| PortArg::new(name, self.connection(base, channel, pin, input)))
         })
     }
 
@@ -357,7 +341,7 @@ impl Bridge {
     }
 
     fn signals<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (String, u32)> + 'a {
-        fifo_channels()
+        AxiChannel::all()
             .filter_map(|channel| self.widths[channel as usize].map(|width| (channel, width)))
             .flat_map(move |(channel, width)| {
                 super::fifos::stream_wires(
@@ -399,8 +383,8 @@ impl Bridge {
             ParamArg::int("MaxWaitTime", 3u32),
             ParamArg::int("BurstLenWidth", 8u32),
             ParamArg::int("MaxBurstLen", max_burst_len),
-            ParamArg::int("EnableReadChannel", self.read),
-            ParamArg::int("EnableWriteChannel", self.write),
+            ParamArg::int("EnableReadChannel", self.active.read),
+            ParamArg::int("EnableWriteChannel", self.active.write),
         ];
         if request_width > AXI_ADDR_WIDTH {
             params.push(ParamArg::int("ReqLenWidth", request_width - AXI_ADDR_WIDTH));
@@ -412,13 +396,13 @@ impl Bridge {
         ];
 
         // The bridge's AXI side lists writes first.
-        for channel in WRITE.into_iter().chain(READ) {
-            let channel_prefix = if self.enabled(channel) {
+        for channel in AxiChannel::WRITE.into_iter().chain(AxiChannel::READ) {
+            let channel_prefix = if self.active.enabled(channel) {
                 active
             } else {
                 direct
             };
-            for port in channel_info(channel).ports {
+            for port in channel.info().ports {
                 let connection = if port.tie_off.is_none() || ring {
                     super::m_axi::slave_signal(
                         module,
@@ -497,7 +481,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(bridge.read && !bridge.write);
+        assert!(bridge.active.read && !bridge.active.write);
     }
 
     #[test]
@@ -516,7 +500,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(bridge.read);
+        assert!(bridge.active.read);
     }
 
     #[test]
@@ -551,7 +535,7 @@ mod tests {
             );
             let bridge = bridge(&source).unwrap();
             assert!(
-                bridge.read && !bridge.write,
+                bridge.active.read && !bridge.active.write,
                 "only unconditional ties can disable a direction:\n{source}"
             );
         }
@@ -626,7 +610,7 @@ mod tests {
                 "{32'b0, chan_read_data__dout}"
             );
             assert_eq!(ports[1].connection.to_string(), "chan_read_data__dout");
-            assert!(bridge.read);
+            assert!(bridge.active.read);
             module.ports.reverse();
         }
     }
@@ -698,7 +682,7 @@ mod tests {
     #[test]
     fn add_bridge_signals_creates_wires() {
         let mut bridge = Bridge::ring(true, 64, AXI_ADDR_WIDTH);
-        for channel in WRITE {
+        for channel in AxiChannel::WRITE {
             bridge.enable(channel, true, None);
         }
         let emitted = instantiate(&bridge, "m_axi_chan");

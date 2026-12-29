@@ -2936,7 +2936,7 @@ fn scalar_pins_cannot_select_or_drive_a_memory_interface() {
         let state = async_mmap_state(tasks, &rtl);
         let plan = fifo.then(|| async_plan("mem"));
         let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
-        assert_eq!(bus[0].bridge_instance.is_some(), fifo);
+        assert_eq!(bus[0].bridge_instance().is_some(), fifo);
         let manifest = render_rtl(&state, plan.as_ref()).unwrap();
         let top = rtl_file(&manifest, "top.v");
         assert_eq!(top.matches(".mem_read_addr_tag_din(").count(), 1, "{top}");
@@ -2988,7 +2988,7 @@ fn direct_memory_and_scalar_aliases_follow_signature_order() {
     );
     let state = prepare(hls(tasks), &[&stub("top"), &rtl]);
     let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
-    assert_eq!(bus[0].id_width, 3);
+    assert_eq!(bus[0].id_width(), 3);
     let manifest = generate_manifest(&state);
     rtl_file(&manifest, "top.v").assert_contains(&[
         ".m_axi_MEM_r_r_ARID(m_axi_data_ARID)",
@@ -3046,7 +3046,9 @@ fn test_generate_rtl_instantiates_async_mmap_bridge() {
     let state = prepare(hls(tasks), &[&top, &rtl]);
     let bus = state.interfaces().direct_mmap_interfaces("top").unwrap();
     assert_eq!(bus.len(), 2);
-    assert!(bus.iter().all(|b| b.channel_widths.write_data == 0));
+    assert!(bus
+        .iter()
+        .all(|b| b.physical_width(AxiChannel::WriteData) == 0));
     let manifest = generate_manifest(&state);
 
     let top_v = rtl_file(&manifest, "top.v");

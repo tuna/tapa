@@ -17,8 +17,7 @@
 )]
 
 use tapa_floorplan::{ControlInterface, MemoryInterface, PlanInputs, PlanOptions};
-use tapa_ir::{AxiChannelWidths, AxiEndpoint, FlowSettings, MemoryBank, TaskGraph, WorkState};
-use tapa_protocol::{m_axi_channel, AXI_ADDR_WIDTH};
+use tapa_ir::{AxiBus, AxiEndpoint, FlowSettings, MemoryBank, TaskGraph, WorkState};
 
 /// One golden floorplanned case: its directory under `testdata/golden/`
 /// and its `--connectivity` story, one `((instance, port, top port),
@@ -84,14 +83,18 @@ impl Case {
                 .memory
                 .iter()
                 .map(|&((instance, port, top_port), bank)| MemoryInterface {
-                    endpoint: AxiEndpoint {
-                        instance: instance.to_string(),
-                        port: port.to_string(),
-                        top_port: top_port.to_string(),
-                    },
+                    bus: AxiBus::compact(
+                        AxiEndpoint {
+                            instance: instance.to_string(),
+                            port: port.to_string(),
+                            top_port: top_port.to_string(),
+                        },
+                        32,
+                        1,
+                        None,
+                    )
+                    .unwrap(),
                     bank: bank.parse::<MemoryBank>().expect("bank tag"),
-                    channel_widths: direct_mmap_channel_widths(32, 1),
-                    bridge_instance: None,
                 })
                 .collect(),
             control: Some(ControlInterface {
@@ -109,23 +112,5 @@ pub fn case_plan_options() -> PlanOptions {
         max_seconds: 60,
         threads: 1,
         ..PlanOptions::default()
-    }
-}
-
-/// Share the compact protocol geometry with codegen without depending on it.
-fn direct_mmap_channel_widths(data_width: u32, id_width: u32) -> AxiChannelWidths {
-    let physical_width = |channel: &str| {
-        m_axi_channel(channel)
-            .expect("known AXI channel")
-            .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
-            .expect("fixture AXI channel width fits in u32")
-    };
-
-    AxiChannelWidths {
-        read_address: physical_width("AR"),
-        read_data: physical_width("R"),
-        write_address: physical_width("AW"),
-        write_data: physical_width("W"),
-        write_response: physical_width("B"),
     }
 }

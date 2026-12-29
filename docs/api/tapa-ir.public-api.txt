@@ -1396,7 +1396,11 @@ pub tapa_ir::floorplan::AxiChannel::WriteAddress
 pub tapa_ir::floorplan::AxiChannel::WriteData
 pub tapa_ir::floorplan::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
+pub const tapa_ir::floorplan::AxiChannel::READ: [Self; 2]
+pub const tapa_ir::floorplan::AxiChannel::WRITE: [Self; 3]
+pub fn tapa_ir::floorplan::AxiChannel::all() -> impl core::iter::traits::iterator::Iterator<Item = Self>
 pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
+pub const fn tapa_ir::floorplan::AxiChannel::info(self) -> &'static tapa_protocol::AxiChannelInfo
 pub fn tapa_ir::floorplan::AxiChannel::pipeline_instance_name(self, &str) -> alloc::string::String
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
@@ -1735,54 +1739,98 @@ pub unsafe fn tapa_ir::floorplan::Area::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::floorplan::Area
 pub fn tapa_ir::floorplan::Area::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::Area where T: for<'de> serde_core::de::Deserialize<'de>
-pub struct tapa_ir::floorplan::AxiChannelWidths
-pub tapa_ir::floorplan::AxiChannelWidths::read_address: u32
-pub tapa_ir::floorplan::AxiChannelWidths::read_data: u32
-pub tapa_ir::floorplan::AxiChannelWidths::write_address: u32
-pub tapa_ir::floorplan::AxiChannelWidths::write_data: u32
-pub tapa_ir::floorplan::AxiChannelWidths::write_response: u32
-impl tapa_ir::floorplan::AxiChannelWidths
-pub const fn tapa_ir::floorplan::AxiChannelWidths::channels(self) -> [(tapa_ir::floorplan::AxiChannel, u32); 5]
-pub fn tapa_ir::floorplan::AxiChannelWidths::enabled_channels(self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)>
-pub const fn tapa_ir::floorplan::AxiChannelWidths::physical_width(self, tapa_ir::floorplan::AxiChannel) -> u32
-impl core::clone::Clone for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::clone(&self) -> tapa_ir::floorplan::AxiChannelWidths
-impl core::cmp::Eq for tapa_ir::floorplan::AxiChannelWidths
-impl core::cmp::PartialEq for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::eq(&self, &tapa_ir::floorplan::AxiChannelWidths) -> bool
-impl core::fmt::Debug for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Freeze for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Send for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Sync for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Unpin for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannelWidths
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::From<T>
-pub fn tapa_ir::floorplan::AxiChannelWidths::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::Into<T>
-pub type tapa_ir::floorplan::AxiChannelWidths::Error = core::convert::Infallible
-pub fn tapa_ir::floorplan::AxiChannelWidths::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::TryFrom<T>
-pub type tapa_ir::floorplan::AxiChannelWidths::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::floorplan::AxiChannelWidths::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiChannelWidths where T: core::clone::Clone
-pub type tapa_ir::floorplan::AxiChannelWidths::Owned = T
-pub fn tapa_ir::floorplan::AxiChannelWidths::clone_into(&self, &mut T)
-pub fn tapa_ir::floorplan::AxiChannelWidths::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::floorplan::AxiChannelWidths where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiChannelWidths where T: ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiChannelWidths where T: ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiChannelWidths where T: core::clone::Clone
-pub unsafe fn tapa_ir::floorplan::AxiChannelWidths::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::from(T) -> T
+pub struct tapa_ir::floorplan::AxiBus
+pub tapa_ir::floorplan::AxiBus::endpoint: tapa_ir::floorplan::AxiEndpoint
+impl tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::bridge_instance(&self) -> core::option::Option<&str>
+pub fn tapa_ir::floorplan::AxiBus::channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
+pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32, core::option::Option<(tapa_ir::floorplan::AxiDirections, alloc::string::String)>) -> core::result::Result<Self, alloc::string::String>
+pub const fn tapa_ir::floorplan::AxiBus::data_width(&self) -> u32
+pub fn tapa_ir::floorplan::AxiBus::enabled_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
+pub const fn tapa_ir::floorplan::AxiBus::id_width(&self) -> u32
+pub const fn tapa_ir::floorplan::AxiBus::physical_width(&self, tapa_ir::floorplan::AxiChannel) -> u32
+impl core::clone::Clone for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::clone(&self) -> tapa_ir::floorplan::AxiBus
+impl core::cmp::Eq for tapa_ir::floorplan::AxiBus
+impl core::cmp::PartialEq for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::eq(&self, &tapa_ir::floorplan::AxiBus) -> bool
+impl core::fmt::Debug for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiBus
+impl core::marker::Freeze for tapa_ir::floorplan::AxiBus
+impl core::marker::Send for tapa_ir::floorplan::AxiBus
+impl core::marker::Sync for tapa_ir::floorplan::AxiBus
+impl core::marker::Unpin for tapa_ir::floorplan::AxiBus
+impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiBus
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiBus
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiBus
+impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiBus where U: core::convert::From<T>
+pub fn tapa_ir::floorplan::AxiBus::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiBus where U: core::convert::Into<T>
+pub type tapa_ir::floorplan::AxiBus::Error = core::convert::Infallible
+pub fn tapa_ir::floorplan::AxiBus::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiBus where U: core::convert::TryFrom<T>
+pub type tapa_ir::floorplan::AxiBus::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::floorplan::AxiBus::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiBus where T: core::clone::Clone
+pub type tapa_ir::floorplan::AxiBus::Owned = T
+pub fn tapa_ir::floorplan::AxiBus::clone_into(&self, &mut T)
+pub fn tapa_ir::floorplan::AxiBus::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::floorplan::AxiBus where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiBus where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiBus where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiBus where T: core::clone::Clone
+pub unsafe fn tapa_ir::floorplan::AxiBus::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::from(T) -> T
+pub struct tapa_ir::floorplan::AxiDirections
+pub tapa_ir::floorplan::AxiDirections::read: bool
+pub tapa_ir::floorplan::AxiDirections::write: bool
+impl tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::enabled(self, tapa_ir::floorplan::AxiChannel) -> bool
+impl core::clone::Clone for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::clone(&self) -> tapa_ir::floorplan::AxiDirections
+impl core::cmp::Eq for tapa_ir::floorplan::AxiDirections
+impl core::cmp::PartialEq for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::eq(&self, &tapa_ir::floorplan::AxiDirections) -> bool
+impl core::default::Default for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::default() -> tapa_ir::floorplan::AxiDirections
+impl core::fmt::Debug for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_ir::floorplan::AxiDirections
+impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiDirections
+impl core::marker::Freeze for tapa_ir::floorplan::AxiDirections
+impl core::marker::Send for tapa_ir::floorplan::AxiDirections
+impl core::marker::Sync for tapa_ir::floorplan::AxiDirections
+impl core::marker::Unpin for tapa_ir::floorplan::AxiDirections
+impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiDirections
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiDirections
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiDirections
+impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::From<T>
+pub fn tapa_ir::floorplan::AxiDirections::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::Into<T>
+pub type tapa_ir::floorplan::AxiDirections::Error = core::convert::Infallible
+pub fn tapa_ir::floorplan::AxiDirections::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::TryFrom<T>
+pub type tapa_ir::floorplan::AxiDirections::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::floorplan::AxiDirections::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiDirections where T: core::clone::Clone
+pub type tapa_ir::floorplan::AxiDirections::Owned = T
+pub fn tapa_ir::floorplan::AxiDirections::clone_into(&self, &mut T)
+pub fn tapa_ir::floorplan::AxiDirections::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::floorplan::AxiDirections where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiDirections where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiDirections where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiDirections where T: core::clone::Clone
+pub unsafe fn tapa_ir::floorplan::AxiDirections::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::from(T) -> T
 pub struct tapa_ir::floorplan::AxiEndpoint
 pub tapa_ir::floorplan::AxiEndpoint::instance: alloc::string::String
 pub tapa_ir::floorplan::AxiEndpoint::port: alloc::string::String
@@ -3838,7 +3886,11 @@ pub tapa_ir::AxiChannel::WriteAddress
 pub tapa_ir::AxiChannel::WriteData
 pub tapa_ir::AxiChannel::WriteResponse
 impl tapa_ir::floorplan::AxiChannel
+pub const tapa_ir::floorplan::AxiChannel::READ: [Self; 2]
+pub const tapa_ir::floorplan::AxiChannel::WRITE: [Self; 3]
+pub fn tapa_ir::floorplan::AxiChannel::all() -> impl core::iter::traits::iterator::Iterator<Item = Self>
 pub const fn tapa_ir::floorplan::AxiChannel::flows_to_memory(self) -> bool
+pub const fn tapa_ir::floorplan::AxiChannel::info(self) -> &'static tapa_protocol::AxiChannelInfo
 pub fn tapa_ir::floorplan::AxiChannel::pipeline_instance_name(self, &str) -> alloc::string::String
 pub const fn tapa_ir::floorplan::AxiChannel::rtl_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::floorplan::AxiChannel
@@ -5084,54 +5136,98 @@ pub unsafe fn tapa_ir::instance::Arg::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::instance::Arg
 pub fn tapa_ir::instance::Arg::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::instance::Arg where T: for<'de> serde_core::de::Deserialize<'de>
-pub struct tapa_ir::AxiChannelWidths
-pub tapa_ir::AxiChannelWidths::read_address: u32
-pub tapa_ir::AxiChannelWidths::read_data: u32
-pub tapa_ir::AxiChannelWidths::write_address: u32
-pub tapa_ir::AxiChannelWidths::write_data: u32
-pub tapa_ir::AxiChannelWidths::write_response: u32
-impl tapa_ir::floorplan::AxiChannelWidths
-pub const fn tapa_ir::floorplan::AxiChannelWidths::channels(self) -> [(tapa_ir::floorplan::AxiChannel, u32); 5]
-pub fn tapa_ir::floorplan::AxiChannelWidths::enabled_channels(self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)>
-pub const fn tapa_ir::floorplan::AxiChannelWidths::physical_width(self, tapa_ir::floorplan::AxiChannel) -> u32
-impl core::clone::Clone for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::clone(&self) -> tapa_ir::floorplan::AxiChannelWidths
-impl core::cmp::Eq for tapa_ir::floorplan::AxiChannelWidths
-impl core::cmp::PartialEq for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::eq(&self, &tapa_ir::floorplan::AxiChannelWidths) -> bool
-impl core::fmt::Debug for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Freeze for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Send for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Sync for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::Unpin for tapa_ir::floorplan::AxiChannelWidths
-impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiChannelWidths
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiChannelWidths
-impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::From<T>
-pub fn tapa_ir::floorplan::AxiChannelWidths::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::Into<T>
-pub type tapa_ir::floorplan::AxiChannelWidths::Error = core::convert::Infallible
-pub fn tapa_ir::floorplan::AxiChannelWidths::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiChannelWidths where U: core::convert::TryFrom<T>
-pub type tapa_ir::floorplan::AxiChannelWidths::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::floorplan::AxiChannelWidths::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiChannelWidths where T: core::clone::Clone
-pub type tapa_ir::floorplan::AxiChannelWidths::Owned = T
-pub fn tapa_ir::floorplan::AxiChannelWidths::clone_into(&self, &mut T)
-pub fn tapa_ir::floorplan::AxiChannelWidths::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::floorplan::AxiChannelWidths where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiChannelWidths where T: ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiChannelWidths where T: ?core::marker::Sized
-pub fn tapa_ir::floorplan::AxiChannelWidths::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiChannelWidths where T: core::clone::Clone
-pub unsafe fn tapa_ir::floorplan::AxiChannelWidths::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiChannelWidths
-pub fn tapa_ir::floorplan::AxiChannelWidths::from(T) -> T
+pub struct tapa_ir::AxiBus
+pub tapa_ir::AxiBus::endpoint: tapa_ir::floorplan::AxiEndpoint
+impl tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::bridge_instance(&self) -> core::option::Option<&str>
+pub fn tapa_ir::floorplan::AxiBus::channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
+pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32, core::option::Option<(tapa_ir::floorplan::AxiDirections, alloc::string::String)>) -> core::result::Result<Self, alloc::string::String>
+pub const fn tapa_ir::floorplan::AxiBus::data_width(&self) -> u32
+pub fn tapa_ir::floorplan::AxiBus::enabled_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
+pub const fn tapa_ir::floorplan::AxiBus::id_width(&self) -> u32
+pub const fn tapa_ir::floorplan::AxiBus::physical_width(&self, tapa_ir::floorplan::AxiChannel) -> u32
+impl core::clone::Clone for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::clone(&self) -> tapa_ir::floorplan::AxiBus
+impl core::cmp::Eq for tapa_ir::floorplan::AxiBus
+impl core::cmp::PartialEq for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::eq(&self, &tapa_ir::floorplan::AxiBus) -> bool
+impl core::fmt::Debug for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiBus
+impl core::marker::Freeze for tapa_ir::floorplan::AxiBus
+impl core::marker::Send for tapa_ir::floorplan::AxiBus
+impl core::marker::Sync for tapa_ir::floorplan::AxiBus
+impl core::marker::Unpin for tapa_ir::floorplan::AxiBus
+impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiBus
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiBus
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiBus
+impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiBus where U: core::convert::From<T>
+pub fn tapa_ir::floorplan::AxiBus::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiBus where U: core::convert::Into<T>
+pub type tapa_ir::floorplan::AxiBus::Error = core::convert::Infallible
+pub fn tapa_ir::floorplan::AxiBus::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiBus where U: core::convert::TryFrom<T>
+pub type tapa_ir::floorplan::AxiBus::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::floorplan::AxiBus::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiBus where T: core::clone::Clone
+pub type tapa_ir::floorplan::AxiBus::Owned = T
+pub fn tapa_ir::floorplan::AxiBus::clone_into(&self, &mut T)
+pub fn tapa_ir::floorplan::AxiBus::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::floorplan::AxiBus where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiBus where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiBus where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiBus::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiBus where T: core::clone::Clone
+pub unsafe fn tapa_ir::floorplan::AxiBus::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::from(T) -> T
+pub struct tapa_ir::AxiDirections
+pub tapa_ir::AxiDirections::read: bool
+pub tapa_ir::AxiDirections::write: bool
+impl tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::enabled(self, tapa_ir::floorplan::AxiChannel) -> bool
+impl core::clone::Clone for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::clone(&self) -> tapa_ir::floorplan::AxiDirections
+impl core::cmp::Eq for tapa_ir::floorplan::AxiDirections
+impl core::cmp::PartialEq for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::eq(&self, &tapa_ir::floorplan::AxiDirections) -> bool
+impl core::default::Default for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::default() -> tapa_ir::floorplan::AxiDirections
+impl core::fmt::Debug for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_ir::floorplan::AxiDirections
+impl core::marker::StructuralPartialEq for tapa_ir::floorplan::AxiDirections
+impl core::marker::Freeze for tapa_ir::floorplan::AxiDirections
+impl core::marker::Send for tapa_ir::floorplan::AxiDirections
+impl core::marker::Sync for tapa_ir::floorplan::AxiDirections
+impl core::marker::Unpin for tapa_ir::floorplan::AxiDirections
+impl core::marker::UnsafeUnpin for tapa_ir::floorplan::AxiDirections
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::floorplan::AxiDirections
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::floorplan::AxiDirections
+impl<T, U> core::convert::Into<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::From<T>
+pub fn tapa_ir::floorplan::AxiDirections::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::Into<T>
+pub type tapa_ir::floorplan::AxiDirections::Error = core::convert::Infallible
+pub fn tapa_ir::floorplan::AxiDirections::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::floorplan::AxiDirections where U: core::convert::TryFrom<T>
+pub type tapa_ir::floorplan::AxiDirections::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::floorplan::AxiDirections::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::floorplan::AxiDirections where T: core::clone::Clone
+pub type tapa_ir::floorplan::AxiDirections::Owned = T
+pub fn tapa_ir::floorplan::AxiDirections::clone_into(&self, &mut T)
+pub fn tapa_ir::floorplan::AxiDirections::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::floorplan::AxiDirections where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::floorplan::AxiDirections where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::floorplan::AxiDirections where T: ?core::marker::Sized
+pub fn tapa_ir::floorplan::AxiDirections::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::floorplan::AxiDirections where T: core::clone::Clone
+pub unsafe fn tapa_ir::floorplan::AxiDirections::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::floorplan::AxiDirections
+pub fn tapa_ir::floorplan::AxiDirections::from(T) -> T
 pub struct tapa_ir::AxiEndpoint
 pub tapa_ir::AxiEndpoint::instance: alloc::string::String
 pub tapa_ir::AxiEndpoint::port: alloc::string::String

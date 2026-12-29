@@ -6,7 +6,7 @@ use std::fmt;
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
-    m_axi_compact_ports, m_axi_ports, AxiChannelInfo, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
+    m_axi_compact_ports, m_axi_ports, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
     M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
@@ -84,17 +84,6 @@ pub(crate) fn build_m_axi_ports(
             Width::bits(entry.width(data_width, addr_width, id_width)),
         )
     })
-}
-
-/// Translate the IR's channel name to the RTL protocol vocabulary.
-pub(crate) const fn channel_info(channel: AxiChannel) -> &'static AxiChannelInfo {
-    match channel {
-        AxiChannel::ReadAddress => &tapa_protocol::AXI_AR,
-        AxiChannel::ReadData => &tapa_protocol::AXI_R,
-        AxiChannel::WriteAddress => &tapa_protocol::AXI_AW,
-        AxiChannel::WriteData => &tapa_protocol::AXI_W,
-        AxiChannel::WriteResponse => &tapa_protocol::AXI_B,
-    }
 }
 
 pub(crate) fn wire_prefix(name: &str) -> String {
@@ -255,7 +244,7 @@ fn crossbar_side(
         args.push(PortArg::new(pin(port.suffix), value));
     }
     // USER follows the payload. Tie inputs low and leave outputs open.
-    for channel in super::async_mmap::fifo_channels() {
+    for channel in AxiChannel::all() {
         let field = |suffix| [side, "_", channel.rtl_name(), suffix].concat();
         let value = if channel.flows_to_memory() == master {
             Expr::lit("")

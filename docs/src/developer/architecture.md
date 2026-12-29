@@ -612,8 +612,12 @@ checks known pairs and can defer symbolic IDs to elaboration.
 child's `id_widths` records read and write widths in that order. A bus
 carries the wider ID, plus source bits at a crossbar. Drive unused
 request bits low and return only the matching bits to the child.
-The direct floorplan catalog also requires a complete compact master
-or a generated bridge.
+The direct floorplan catalog requires a complete compact master or a
+generated bridge. `AxiBus::compact` in `tapa-ir` derives all five channel
+widths from those transport widths and the pins in `tapa-protocol`.
+Only a bridge can omit a read or write group. `MemoryInterface` pairs
+the same bus with a bank. The planner checks the generated bridge name
+against the flattened top, including any memory aliases.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low

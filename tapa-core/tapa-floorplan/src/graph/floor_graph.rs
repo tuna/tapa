@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use tapa_ir::{Area, AxiChannel, AxiChannelWidths, AxiEndpoint, ControlChannel, MemoryBank};
+use tapa_ir::{Area, AxiBus, AxiChannel, AxiEndpoint, ControlChannel, MemoryBank};
 
 pub(crate) const CONTROL_S_AXI_INSTANCE: &str = "control_s_axi_U";
 
@@ -20,12 +20,8 @@ pub(crate) const CONTROL_S_AXI_INSTANCE: &str = "control_s_axi_U";
 /// configuration. It is never stored in the work-state graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryInterface {
-    pub endpoint: AxiEndpoint,
+    pub bus: AxiBus,
     pub bank: MemoryBank,
-    pub channel_widths: AxiChannelWidths,
-    /// Stable generated bridge hierarchy for FIFO-style async mmap. Direct
-    /// compact M-AXI children have no bridge.
-    pub bridge_instance: Option<String>,
 }
 
 /// Opt-in metadata for the transient distributed-control planning graph.

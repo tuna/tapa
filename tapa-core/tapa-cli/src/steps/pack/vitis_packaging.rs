@@ -158,7 +158,7 @@ pub fn slash_bindings(
     platform: &tapa_xilinx::SlashPlatform,
     work: &Path,
     design: &Design,
-    interfaces: &[tapa_codegen::rtl_state::DirectMmapInterface],
+    interfaces: &[tapa_ir::AxiBus],
 ) -> std::result::Result<tapa_ir::MemoryBindings, String> {
     let top = design.tasks.get(&design.top);
     let controls = top

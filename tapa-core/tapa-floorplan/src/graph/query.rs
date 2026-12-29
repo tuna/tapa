@@ -303,9 +303,9 @@ mod tests {
     #[test]
     fn exact_memory_terminal_adds_five_directed_channels_but_is_not_published() {
         let flat = tapa_ir::flatten(&mmap_graph()).expect("flatten mmap graph");
-        let bus = mmap_interface();
+        let interface = mmap_interface();
         let graph =
-            FloorGraph::build_with_memory(&flat, std::slice::from_ref(&bus)).expect("build");
+            FloorGraph::build_with_memory(&flat, std::slice::from_ref(&interface)).expect("build");
         let task = graph.index_of("Reader_0").expect("reader");
         let bank = graph.index_of("__tapa_bank_hbm_0").expect("bank");
 
@@ -323,7 +323,7 @@ mod tests {
                     assert_eq!((net.src, net.dst), (bank, task));
                 }
             }
-            assert_eq!(net.width, bus.channel_widths.physical_width(channel));
+            assert_eq!(net.width, interface.bus.physical_width(channel));
         }
         assert_eq!(
             graph.placement_edges,

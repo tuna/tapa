@@ -3,9 +3,8 @@
 use super::{DirectedNet, FloorGraph, MemoryInterface, NetKind};
 use std::collections::BTreeMap;
 use tapa_ir::{
-    async_mmap_bridge_instance_name, Area, Arg, ArgCategory, AxiChannelWidths, AxiEndpoint,
-    EndpointRef, InterconnectDefinition, MemoryBank, Target, Task, TaskGraph, TaskInstance,
-    TaskLevel,
+    Area, Arg, ArgCategory, AxiBus, AxiDirections, AxiEndpoint, EndpointRef,
+    InterconnectDefinition, MemoryBank, Target, Task, TaskGraph, TaskInstance, TaskLevel,
 };
 
 #[path = "../../../tapa-ir/tests/common/document.rs"]
@@ -135,14 +134,14 @@ pub fn readers<const N: usize>(
             reader
                 .args
                 .insert(child.into(), Arg::named(&parent, ArgCategory::Mmap));
+            let endpoint = AxiEndpoint {
+                instance: reader.canonical_name(name, instances.len()).into_owned(),
+                port: child.into(),
+                top_port: parent,
+            };
             memory.push(MemoryInterface {
-                endpoint: AxiEndpoint {
-                    instance: reader.canonical_name(name, instances.len()).into_owned(),
-                    port: child.into(),
-                    top_port: parent,
-                },
+                bus: AxiBus::compact(endpoint, 32, 1, None).unwrap(),
                 bank: bank.parse().unwrap(),
-                ..mmap_interface()
             });
         }
         instances.push(reader);
@@ -159,33 +158,20 @@ pub fn mmap_graph() -> TaskGraph {
     .0
 }
 
-/// Physical widths follow the AXI channel order AR, R, AW, W, B.
-pub fn hbm(
-    instance: &str,
-    port: &str,
-    index: u32,
-    [read_address, read_data, write_address, write_data, write_response]: [u32; 5],
-) -> MemoryInterface {
+pub fn hbm(instance: &str, port: &str, index: u32, data_width: u32) -> MemoryInterface {
+    let endpoint = AxiEndpoint {
+        instance: instance.into(),
+        port: port.into(),
+        top_port: "mem".into(),
+    };
     MemoryInterface {
-        endpoint: AxiEndpoint {
-            instance: instance.into(),
-            port: port.into(),
-            top_port: "mem".to_string(),
-        },
+        bus: AxiBus::compact(endpoint, data_width, 1, None).unwrap(),
         bank: MemoryBank::Hbm { index },
-        channel_widths: AxiChannelWidths {
-            read_address,
-            read_data,
-            write_address,
-            write_data,
-            write_response,
-        },
-        bridge_instance: None,
     }
 }
 
 pub fn mmap_interface() -> MemoryInterface {
-    hbm("Reader_0", "data", 0, [80, 38, 80, 39, 5])
+    hbm("Reader_0", "data", 0, 32)
 }
 
 pub fn async_mmap_graph(instance_name: &str) -> TaskGraph {
@@ -200,20 +186,18 @@ pub fn async_mmap_graph(instance_name: &str) -> TaskGraph {
 }
 
 pub fn async_mmap_interface(instance: &str, read: bool, write: bool) -> MemoryInterface {
-    let mut interface = mmap_interface();
-    interface.endpoint.instance = instance.into();
-    interface.bridge_instance = Some(async_mmap_bridge_instance_name("mem"));
-    let widths = &mut interface.channel_widths;
-    if !read {
-        widths.read_address = 0;
-        widths.read_data = 0;
+    let bridge = (
+        AxiDirections { read, write },
+        tapa_ir::async_mmap_bridge_instance_name("mem"),
+    );
+    let endpoint = AxiEndpoint {
+        instance: instance.into(),
+        ..mmap_interface().bus.endpoint
+    };
+    MemoryInterface {
+        bus: AxiBus::compact(endpoint, 32, 1, Some(bridge)).unwrap(),
+        bank: MemoryBank::Hbm { index: 0 },
     }
-    if !write {
-        widths.write_address = 0;
-        widths.write_data = 0;
-        widths.write_response = 0;
-    }
-    interface
 }
 
 pub fn distributed_control_graph() -> TaskGraph {
@@ -238,7 +222,7 @@ pub fn distributed_control_graph() -> TaskGraph {
 
 pub fn control_memory_interface() -> MemoryInterface {
     let mut interface = mmap_interface();
-    interface.endpoint.instance = "worker#0".into();
+    interface.bus.endpoint.instance = "worker#0".into();
     interface
 }
 

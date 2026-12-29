@@ -5,7 +5,6 @@
 
 use std::borrow::Borrow;
 
-pub use crate::state::mmap::direct::DirectMmapInterface;
 #[cfg(test)]
 pub(crate) use crate::state::mmap::MMapSlave;
 pub(crate) use crate::state::mmap::{child_memory_channels, Connections, MMapConnection};

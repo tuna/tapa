@@ -681,7 +681,7 @@ mod tests {
                 .clone();
             let plan_bank = |bank| {
                 let mut interface = fixtures::mmap_interface();
-                interface.endpoint.port = "mem".into();
+                interface.bus.endpoint.port = "mem".into();
                 interface.bank = bank;
                 let inputs = PlanInputs {
                     memory: vec![interface],

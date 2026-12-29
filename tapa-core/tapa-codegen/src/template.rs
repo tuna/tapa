@@ -51,8 +51,8 @@ pub fn frame_ports(name: &str, port: &tapa_ir::Port, frame: u32) -> impl Iterato
 
 fn add_async_mmap_ports(ports: &mut Vec<Port>, name: &str, data_width: u32) {
     let name = rtl_array_name(name);
-    for channel in async_mmap::fifo_channels() {
-        let info = crate::m_axi::channel_info(channel);
+    for channel in AxiChannel::all() {
+        let info = channel.info();
         let bits = async_mmap::payload_width(channel, data_width, AXI_ADDR_WIDTH);
         let width = match channel {
             AxiChannel::ReadAddress | AxiChannel::WriteAddress => bits,

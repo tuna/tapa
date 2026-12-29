@@ -255,14 +255,14 @@ impl FloorGraphBuilder<'_> {
             validate_bus(binding, names)?;
             let interface = binding.interface;
             if matches!(banks[&interface.bank], BankPlacement::Fabric(_)) {
-                count += interface.channel_widths.enabled_channels().count();
+                count += interface.bus.enabled_channels().count();
             }
         }
         self.nets.reserve_exact(count);
         for binding in interfaces {
             let interface = binding.interface;
             let task_vertex = binding.task_vertex;
-            let endpoint = &interface.endpoint;
+            let endpoint = &interface.bus.endpoint;
             let BankPlacement::Fabric(terminal) =
                 banks.get_mut(&interface.bank).expect("validated bank")
             else {
@@ -270,7 +270,7 @@ impl FloorGraphBuilder<'_> {
                 continue;
             };
             let mut bus = None;
-            for (channel, width) in interface.channel_widths.enabled_channels() {
+            for (channel, width) in interface.bus.enabled_channels() {
                 let terminal = *terminal.get_or_insert_with(|| {
                     let id = self.vertices.len();
                     let tag = interface.bank.to_string();

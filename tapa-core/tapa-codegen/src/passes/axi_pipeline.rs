@@ -1,21 +1,20 @@
 //! Direct M-AXI channel pipeline validation and RTL generation.
 
+use tapa_ir::floorplan::AXI_PIPELINE_DEPTH;
 use tapa_ir::port::rtl_identifier;
-use tapa_ir::AxiChannel;
+use tapa_ir::{AxiBus, AxiChannel};
 use tapa_rtl::builder::{Expr, PortArg};
+use tapa_rtl::mutation::Declarations;
 
 use super::{add_wire, invalid_floorplan};
 use crate::error::CodegenError;
-use crate::rtl_state::DirectMmapInterface;
-use tapa_ir::floorplan::AXI_PIPELINE_DEPTH;
-use tapa_rtl::mutation::Declarations;
 
 /// One direct M-AXI crossing. A co-located endpoint needs no pipeline.
 /// Index routes and Body levels by the five AXI channels. Only enabled
 /// channels of an async bridge get a pipeline.
 #[derive(Debug)]
 pub(super) struct AxiPipeline<'a> {
-    interface: &'a DirectMmapInterface,
+    interface: &'a AxiBus,
     bus: std::borrow::Cow<'a, str>,
     child_prefix: String,
     body_levels: [u32; 5],
@@ -23,7 +22,7 @@ pub(super) struct AxiPipeline<'a> {
 
 impl<'a> AxiPipeline<'a> {
     pub(super) fn take_routes(
-        interfaces: &'a [DirectMmapInterface],
+        interfaces: &'a [AxiBus],
         plan: &mut tapa_ir::floorplan::RoutedFloorplan,
         wire_prefix: &str,
         source: Option<&'a super::ModulePorts<'_>>,
@@ -64,7 +63,7 @@ impl<'a> AxiPipeline<'a> {
             let endpoint = &interface.endpoint;
             let mut missing = Vec::new();
             let mut body_levels = [0; 5];
-            for (channel, width) in interface.channel_widths.channels() {
+            for (channel, width) in interface.channels() {
                 let i = channel as usize;
                 match (width, paths[i]) {
                     (0, None) => {}
@@ -103,7 +102,7 @@ impl<'a> AxiPipeline<'a> {
 
     pub(super) fn instantiate(&self, module: &mut Declarations<'_>) -> Result<(), CodegenError> {
         let top = super::m_axi::wire_prefix(&self.bus);
-        for (channel, width) in self.interface.channel_widths.enabled_channels() {
+        for (channel, width) in self.interface.enabled_channels() {
             self.add_channel(module, &top, channel, width)?;
         }
         Ok(())
@@ -118,15 +117,15 @@ impl<'a> AxiPipeline<'a> {
     ) -> Result<(), CodegenError> {
         let interface = self.interface;
         let child_prefix = self.child_prefix.as_str();
-        let info = super::m_axi::channel_info(channel);
+        let info = channel.info();
         // Declare child wires and pack the two buses in a single protocol order.
         let mut child = Vec::new();
         let mut top = Vec::new();
         for pin in info.compact_ports() {
             let width = pin.width(
-                interface.data_width,
-                interface.addr_width,
-                interface.id_width,
+                interface.data_width(),
+                tapa_protocol::AXI_ADDR_WIDTH,
+                interface.id_width(),
             );
             let suffix = pin.suffix;
             let wire = [child_prefix, suffix].concat();

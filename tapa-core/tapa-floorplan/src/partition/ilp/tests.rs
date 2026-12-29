@@ -264,8 +264,7 @@ fn mmap_floor_graph() -> FloorGraph {
         }),
     );
     let flat = tapa_ir::flatten(&graph).expect("flatten");
-    FloorGraph::build_with_memory(&flat, &[hbm("R_0", "m", 7, [80, 518, 80, 579, 5])])
-        .expect("floor graph")
+    FloorGraph::build_with_memory(&flat, &[hbm("R_0", "m", 7, 512)]).expect("floor graph")
 }
 
 #[test]

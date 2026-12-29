@@ -468,11 +468,11 @@ mod tests {
     }
 
     fn read_data_route(scheme: PipelineScheme, reg_regions: Vec<Cell>) -> PipelineRoute {
-        let bus = mmap_interface();
+        let interface = mmap_interface();
         PipelineRoute {
             channel: RoutedChannel::Axi {
-                endpoint: bus.endpoint,
-                bank: bus.bank,
+                endpoint: interface.bus.endpoint,
+                bank: interface.bank,
                 channel: tapa_ir::AxiChannel::ReadData,
             },
             route: vec![(0, 0), (1, 0)],
@@ -1004,7 +1004,10 @@ mod tests {
         assert_eq!(
             realized[&(1, 0)].lut - baseline[&(1, 0)].lut,
             area(
-                mmap_interface().channel_widths.read_data - 2,
+                mmap_interface()
+                    .bus
+                    .physical_width(tapa_ir::AxiChannel::ReadData)
+                    - 2,
                 codegen_rtl_tail_depth(2, 2)
             )
             .lut,

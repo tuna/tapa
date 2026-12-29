@@ -45,7 +45,7 @@ pub use floorplan::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
     floorplanned_fifo_storage_depth, frame_channel_half_instance_names,
     global_controller_instance_name, local_controller_instance_name,
-    scope_controller_instance_name, Area, AxiChannel, AxiChannelWidths, AxiEndpoint,
+    scope_controller_instance_name, Area, AxiBus, AxiChannel, AxiDirections, AxiEndpoint,
     ControlChannel, Coor, FloorplanResult, PipelineRoute, PipelineScheme, Resource, RoutedChannel,
 };
 pub use graph::{

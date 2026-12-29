@@ -10,14 +10,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
-use tapa_codegen::rtl_state::DirectMmapInterface;
 use tapa_floorplan::{
     dse::{explore_with_stream_widths, DseCandidate, DseOptions},
     plan_with_stream_widths, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
     PlanOptions,
 };
 use tapa_ir::transforms::flatten_with_origins;
-use tapa_ir::{MemoryBindings, PipelineScheme, WorkState};
+use tapa_ir::{AxiBus, MemoryBindings, PipelineScheme, WorkState};
 use tapa_xilinx::connectivity::parse_vitis_config;
 
 use crate::context::CliContext;
@@ -47,7 +46,7 @@ fn render_xdc(result: &tapa_ir::FloorplanResult, design: &tapa_ir::Design) -> Re
 fn read_connectivity(
     path: Option<&Path>,
     top: &str,
-    interfaces: Vec<DirectMmapInterface>,
+    interfaces: Vec<AxiBus>,
     slash: Option<(&tapa_xilinx::SlashPlatform, &Path, &tapa_ir::Design)>,
 ) -> Result<(Vec<MemoryInterface>, Option<Vec<u8>>)> {
     let Some(path) = path else {
@@ -84,7 +83,7 @@ fn read_connectivity(
 
 fn memory_plan_inputs(
     top: &str,
-    interfaces: Vec<DirectMmapInterface>,
+    interfaces: Vec<AxiBus>,
     bindings: &MemoryBindings,
 ) -> Result<Vec<MemoryInterface>> {
     let ports = || interfaces.iter().map(|i| i.endpoint.top_port.as_str());
@@ -122,15 +121,9 @@ fn memory_plan_inputs(
     interfaces
         .into_iter()
         .zip(banks)
-        .map(|(interface, bank)| {
-            let endpoint = interface.endpoint;
-            let bank = bank.ok_or_else(|| missing(&endpoint))?;
-            Ok(MemoryInterface {
-                endpoint,
-                bank,
-                channel_widths: interface.channel_widths,
-                bridge_instance: interface.bridge_instance,
-            })
+        .map(|(bus, bank)| {
+            let bank = bank.ok_or_else(|| missing(&bus.endpoint))?;
+            Ok(MemoryInterface { bus, bank })
         })
         .collect()
 }
@@ -488,7 +481,7 @@ pub(crate) fn run_from(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use tapa_ir::{AxiChannelWidths, AxiEndpoint, MemoryBank};
+    use tapa_ir::{AxiEndpoint, MemoryBank};
 
     use crate::testutil::{arg, ctx_at, synthed_vadd_state, typed_port, vitis_state};
     use serde_json::json;
@@ -522,35 +515,21 @@ mod tests {
         fs_err::write(dir.join(format!("{task}.v")), src).expect("hls verilog");
     }
 
-    fn direct_mmap_interface(
-        instance: &str,
-        child_port: &str,
-        top_port: &str,
-    ) -> DirectMmapInterface {
-        DirectMmapInterface {
-            endpoint: AxiEndpoint {
+    fn direct_mmap_interface(instance: &str, child_port: &str, top_port: &str) -> AxiBus {
+        AxiBus::compact(
+            AxiEndpoint {
                 instance: instance.to_string(),
                 port: child_port.to_string(),
                 top_port: top_port.to_string(),
             },
-            data_width: 32,
-            addr_width: 64,
-            id_width: 1,
-            channel_widths: AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 80,
-                write_data: 39,
-                write_response: 5,
-            },
-            bridge_instance: None,
-        }
+            32,
+            1,
+            None,
+        )
+        .unwrap()
     }
 
-    fn plan_memory(
-        interfaces: Vec<DirectMmapInterface>,
-        assignment: &str,
-    ) -> Result<Vec<MemoryInterface>> {
+    fn plan_memory(interfaces: Vec<AxiBus>, assignment: &str) -> Result<Vec<MemoryInterface>> {
         let text = format!("[connectivity]\nsp={assignment}\n");
         let bindings = parse_vitis_config(&text).expect("parse connectivity");
         memory_plan_inputs("Top", interfaces, &bindings)
@@ -563,10 +542,8 @@ mod tests {
         assert_eq!(
             inputs,
             vec![MemoryInterface {
-                endpoint: interfaces[0].endpoint.clone(),
+                bus: interfaces[0].clone(),
                 bank: MemoryBank::Hbm { index: 7 },
-                channel_widths: interfaces[0].channel_widths,
-                bridge_instance: None,
             }]
         );
     }

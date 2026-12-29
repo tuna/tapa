@@ -1,40 +1,16 @@
 //! Direct M-AXI interface catalog.
 //!
-//! [`DirectMmapInterface`] describes a child M-AXI interface connected
+//! [`AxiBus`] describes a child M-AXI interface connected
 //! directly to a top-level mmap port: a read-only projection of the topology
 //! validated against the attached child RTL, including per-port width
 //! resolution for the protocol channels.
 
 use tapa_ir::task::TaskLevel;
-use tapa_ir::{AxiChannel, AxiChannelWidths, AxiEndpoint};
-use tapa_protocol::AXI_ADDR_WIDTH;
+use tapa_ir::{AxiBus, AxiEndpoint};
 
 use crate::error::CodegenError;
 use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::state::mmap::{Connections, MMapConnection};
-
-/// One child M-AXI interface connected directly to a top-level mmap port.
-///
-/// This is a read-only projection of the topology and attached child RTL. It
-/// deliberately contains no mutable RTL or physical-device state, so the
-/// floorplanner can consume it without depending on code-generation details.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectMmapInterface {
-    /// Canonical flattened child endpoint.
-    pub endpoint: AxiEndpoint,
-    /// AXI data width in bits, from topology metadata.
-    pub data_width: u32,
-    /// AXI address width in bits.
-    pub addr_width: u32,
-    /// Bus ID width in bits. Carries the wider of the read and write IDs.
-    pub id_width: u32,
-    /// Physical widths of the independently routed channels. Zero-valued
-    /// channels are pruned by a read-only or write-only async mmap bridge.
-    pub channel_widths: AxiChannelWidths,
-    /// Generated FIFO-to-AXI bridge hierarchy, or `None` when the child
-    /// exposes a complete compact M-AXI interface itself.
-    pub bridge_instance: Option<String>,
-}
 
 impl crate::state::Interfaces<'_> {
     /// Catalog child M-AXI interfaces connected directly to ports of
@@ -44,10 +20,7 @@ impl crate::state::Interfaces<'_> {
     /// require a crossbar and are rejected. A FIFO-style async mmap
     /// is represented by its generated bridge and only the AXI directions
     /// that survive conservative RTL tie-off analysis.
-    pub fn direct_mmap_interfaces(
-        &self,
-        task_name: &str,
-    ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
+    pub fn direct_mmap_interfaces(&self, task_name: &str) -> Result<Vec<AxiBus>, CodegenError> {
         self.catalog_direct_interfaces(task_name, &self.connections(task_name)?)
     }
 
@@ -56,7 +29,7 @@ impl crate::state::Interfaces<'_> {
         &self,
         task_name: &str,
         connections: &Connections<'_>,
-    ) -> Result<Vec<DirectMmapInterface>, CodegenError> {
+    ) -> Result<Vec<AxiBus>, CodegenError> {
         connections
             .values()
             .map(|connection| {
@@ -75,7 +48,7 @@ impl crate::state::Interfaces<'_> {
         &self,
         task_name: &str,
         connection: &MMapConnection,
-    ) -> Result<DirectMmapInterface, String> {
+    ) -> Result<AxiBus, String> {
         let [slave] = connection.ports.as_slice() else {
             return Err(format!(
                 "is shared by {} child ports; shared memory interfaces are not supported",
@@ -121,46 +94,26 @@ impl crate::state::Interfaces<'_> {
                 }
                 None
             }
-            MmapPins::Fifo => Some(Bridge::from_fifo(ports, child_port, data_width, None).map_err(|e| format!("is invalid: {e}"))?
+            MmapPins::Fifo => {
+                let bridge=Bridge::from_fifo(ports, child_port, data_width, None)
+                    .map_err(|e|format!("is invalid: {e}"))?
                     .ok_or_else(|| format!(
                         "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
-                    ))?),
-        };
-
-        let width = |channel: AxiChannel| {
-            if bridge.as_ref().is_some_and(|b| !b.enabled(channel)) {
-                return Ok(0);
-            }
-            crate::m_axi::channel_info(channel)
-                .compact_width(data_width, AXI_ADDR_WIDTH, id_width)
-                .ok_or_else(|| {
-                    let name = channel.rtl_name().to_ascii_uppercase();
-                    format!("has a channel width exceeding u32 on {name}")
-                })
-        };
-        Ok(DirectMmapInterface {
-            endpoint: AxiEndpoint {
-                instance: instance.into_owned(),
-                port: port.to_owned(),
-                top_port: parent.name.clone(),
-            },
-            data_width,
-            addr_width: AXI_ADDR_WIDTH,
-            id_width,
-            channel_widths: AxiChannelWidths {
-                read_address: width(AxiChannel::ReadAddress)?,
-                read_data: width(AxiChannel::ReadData)?,
-                write_address: width(AxiChannel::WriteAddress)?,
-                write_data: width(AxiChannel::WriteData)?,
-                write_response: width(AxiChannel::WriteResponse)?,
-            },
-            bridge_instance: bridge.map(|_| {
-                tapa_ir::async_mmap_bridge_instance_name(&crate::state::ModulePorts::memory(
-                    self.get(task_name),
-                    &parent.name,
+                    ))?;
+                let bus = crate::state::ModulePorts::memory(self.get(task_name), &parent.name);
+                Some((
+                    bridge.active,
+                    tapa_ir::async_mmap_bridge_instance_name(&bus),
                 ))
-            }),
-        })
+            }
+        };
+        let endpoint = AxiEndpoint {
+            instance: instance.into_owned(),
+            port: port.to_owned(),
+            top_port: parent.name.clone(),
+        };
+        AxiBus::compact(endpoint, data_width, id_width, bridge)
+            .map_err(|detail| format!("has {detail}"))
     }
 }
 
@@ -172,7 +125,7 @@ mod tests {
     };
     use crate::state::mmap::check_mmap_error;
     use crate::state::rtl_state::TopologyWithRtl;
-    use tapa_protocol::{m_axi_compact_ports, AXI_ID_WIDTH};
+    use tapa_protocol::m_axi_compact_ports;
     use tapa_rtl::VerilogModule;
 
     fn direct_mmap_program(
@@ -222,7 +175,7 @@ mod tests {
         name: Option<&str>,
         category: &str,
         module: VerilogModule,
-    ) -> Result<DirectMmapInterface, CodegenError> {
+    ) -> Result<AxiBus, CodegenError> {
         let design = direct_mmap_program(name, 1, category, false);
         let mut state = TopologyWithRtl::from(design);
         state.attach_module(module).unwrap();
@@ -238,26 +191,19 @@ mod tests {
 
     #[test]
     fn direct_mmap_catalog_resolves_symbolic_id_and_physical_widths() {
+        let interface = catalog(Some("reader"), "mmap", compact_m_axi_module(32, 3)).unwrap();
+        assert_eq!((interface.data_width(), interface.id_width()), (32, 3));
         assert_eq!(
-            catalog(Some("reader"), "mmap", compact_m_axi_module(32, 3)).unwrap(),
-            DirectMmapInterface {
-                endpoint: AxiEndpoint {
-                    instance: "reader_0".to_owned(),
-                    port: "data".to_owned(),
-                    top_port: "elems".to_owned(),
-                },
-                data_width: 32,
-                addr_width: 64,
-                id_width: 3,
-                channel_widths: AxiChannelWidths {
-                    read_address: 82,
-                    read_data: 40,
-                    write_address: 82,
-                    write_data: 39,
-                    write_response: 7,
-                },
-                bridge_instance: None,
+            interface.endpoint,
+            AxiEndpoint {
+                instance: "reader_0".to_owned(),
+                port: "data".to_owned(),
+                top_port: "elems".to_owned(),
             }
+        );
+        assert_eq!(
+            interface.channels().map(|(_, w)| w).collect::<Vec<_>>(),
+            [82, 40, 82, 39, 7]
         );
     }
 
@@ -323,31 +269,19 @@ mod tests {
     fn direct_mmap_catalog_models_read_only_async_bridge() {
         let interface =
             catalog(Some("reader"), "async_mmap", fifo_style_async_module(true)).unwrap();
-        assert_eq!(interface.id_width, AXI_ID_WIDTH);
-        assert_eq!(interface.addr_width, AXI_ADDR_WIDTH);
+        assert_eq!(interface.bridge_instance(), Some("elems__m_axi"));
         assert_eq!(
-            interface.channel_widths,
-            AxiChannelWidths {
-                read_address: 80,
-                read_data: 38,
-                write_address: 0,
-                write_data: 0,
-                write_response: 0,
-            }
+            interface.channels().map(|(_, w)| w).collect::<Vec<_>>(),
+            [80, 38, 0, 0, 0]
         );
-        assert_eq!(interface.bridge_instance.as_deref(), Some("elems__m_axi"));
     }
 
     #[test]
     fn direct_mmap_catalog_preserves_complete_direct_axi_async_child() {
         let interface = catalog(None, "async_mmap", compact_m_axi_module(32, 3)).unwrap();
-        assert_eq!(interface.id_width, 3);
-        assert!(interface
-            .channel_widths
-            .channels()
-            .into_iter()
-            .all(|(_, width)| width != 0));
-        assert_eq!(interface.bridge_instance, None);
+        assert_eq!(interface.id_width(), 3);
+        assert!(interface.channels().all(|(_, width)| width != 0));
+        assert_eq!(interface.bridge_instance(), None);
     }
 
     #[test]
