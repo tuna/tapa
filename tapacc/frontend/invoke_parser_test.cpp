@@ -818,6 +818,14 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
 #define assert(condition) ((void)(condition))
     void Producer(tapa::ostream<int>& out, int n) {}
     void Consumer(tapa::istream<int>& in, int n) {}
+    void External(int* n);
+    struct Enter {
+      explicit Enter(int& n);
+    };
+    struct Leave {
+      int& n;
+      ~Leave();
+    };
     int Twice(int n) { return 2 * n; }
     void Top(int n) {
       using Word = int;
@@ -830,28 +838,42 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       int m = n + kCopies;
       for (int i = 0; i < n; ++i) m += i;
       Twice(m);
+      tapa::seq other{(External(&n), 0)};
+      tapa::seq before{(Enter(n), 0)};
+      tapa::seq after{(Leave{n}, 0)};
       tapa::task().invoke(Producer, q, n).invoke(Consumer, q, n);
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(3));
+  ASSERT_THAT(run.diags, SizeIs(6));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
 
 TEST(InvokeParser, UpperStatementsCannotChangeLaterBindings) {
-  // Simulation passes 4 and 19 and uses the same queue twice. Dropping the
+  // Simulation passes 4 and 22 and uses the same queue twice. Dropping the
   // writes would bind 3, the original input and two separate FIFOs.
   const auto run = Analyze("initializer_writes", R"cpp(
 #define ADVANCE(counter) ++(counter).pos
+    constexpr int Advance(int& n) {
+      return __builtin_is_constant_evaluated() ? 3 : ++n;
+    }
+    template <class F>
+    void Twice(F f) {
+      f();
+      f();
+    }
     void Send(tapa::ostream<int>& out, int value) {}
     void Read(tapa::istream<int>& in) {}
     void Top(int n) {
-      tapa::seq next{3};
+      const int start = Advance(n);
+      tapa::seq next{start};
       tapa::seq first{ADVANCE(next)};
       tapa::seq second{n = 17};
       tapa::seq third{[&] { return ++n; }()};
-      tapa::seq inert{false ? ++n : 0};
+      tapa::seq fourth{Advance(n)};
+      tapa::seq fifth{(Twice([&] { ++n; }), 0)};
+      tapa::seq inert{false ? Advance(n) : 0};
       tapa::stream<int> q, r;
       const int ignored = (q = r, 0);
       (++n, tapa::task())
@@ -861,7 +883,7 @@ TEST(InvokeParser, UpperStatementsCannotChangeLaterBindings) {
           .invoke(Read, r);
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(5));
+  ASSERT_THAT(run.diags, SizeIs(7));
   EXPECT_THAT(run.diags, Each(HasSubstr("computes outside its invokes")));
 }
 
@@ -994,7 +1016,7 @@ TEST(InvokeParser, OnlyAChannelSubscriptSelectsALane) {
           .invoke(Snk, q + 0);
     }
   )tapa");
-  ASSERT_THAT(run.diags, MessageSubstrings("cannot bind"));
+  ASSERT_THAT(run.diags, MessageSubstrings("cannot run calls", "cannot bind"));
   const auto& calls = run.Instances("Top", "Count");
   EXPECT_EQ(BoundArg<ConstantArg>(calls.at(0), "n").value, 3u);
   EXPECT_EQ(BoundArg<ConstantArg>(calls.at(1), "n").value, 5u);
@@ -1126,8 +1148,9 @@ TEST(InvokeParser, AnUnknownHandleCannotCreateAFifo) {
       tapa::task().invoke(Send, a).invoke(Read, a).invoke(Send, b).invoke(Read, b);
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(4));
-  EXPECT_THAT(run.diags, Each(HasSubstr("cannot determine which stream")));
+  constexpr auto kUnknown = "cannot determine which stream";
+  EXPECT_THAT(run.diags, MessageSubstrings("cannot run calls", kUnknown,
+                                           kUnknown, kUnknown, kUnknown));
 }
 
 TEST(InvokeParser, SameSpellingDoesNotIdentifyAStream) {

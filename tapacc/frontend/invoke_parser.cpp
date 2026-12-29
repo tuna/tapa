@@ -10,7 +10,6 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
-#include "clang/Lex/Lexer.h"
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -431,38 +430,6 @@ struct UpperTaskContext {
   }
 };
 
-// Hardware keeps channels, constants and the task statement. Assertions
-// disappear as in an NDEBUG build. Executed writes can change a later
-// binding even when an initializer appears to yield a constant.
-bool IsPassiveStmt(const SourceFunction& source, const clang::Stmt* stmt) {
-  const auto& ctx = source.decl->getASTContext();
-  if (llvm::isa<clang::NullStmt>(stmt)) return true;
-  const auto begin = stmt->getBeginLoc();
-  if (begin.isMacroID() &&
-      clang::Lexer::getImmediateMacroName(begin, ctx.getSourceManager(),
-                                          ctx.getLangOpts()) == "assert")
-    return true;
-  if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(stmt))
-    return ret->getRetValue() == nullptr;
-  if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
-    for (const auto* decl : decls->decls()) {
-      const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
-      if (!var || var->isConstexpr()) continue;
-      const bool constant = var->hasConstantInitialization();
-      const auto* init = var->getInit();
-      if (ClassifyTapaType(var->getType()) == TapaKind::kNotTapa &&
-          (!var->getType().isConstQualified() || !init ||
-           (!constant && !init->isEvaluatable(ctx))))
-        return false;
-      if (init && source.WritesBinding(init, constant)) return false;
-    }
-    return true;
-  }
-  const auto* expr = llvm::dyn_cast<clang::Expr>(stmt);
-  return expr && ClassifyTapaType(expr->getType()) == TapaKind::kTask &&
-         !source.WritesBinding(expr);
-}
-
 // Each declarator of a top-level statement can introduce a FIFO or a FIFO
 // array. A nested declaration is invisible to hardware.
 void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
@@ -738,11 +705,14 @@ void DiagnoseTaskBody(const SourceFunction& function) {
                 "so chain every invoke onto one tapa::task() statement")
             .AddString(func->getNameAsString());
       });
-    if (!first || IsPassiveStmt(function, child)) continue;
-    ErrorAt(ctx, child->getBeginLoc(),
-            "upper task '%0' computes outside its invokes; hardware "
-            "keeps only its channel declarations and invokes, so "
-            "move this into a leaf task")
+    if (!first) continue;
+    const auto* computation = function.Computation(child);
+    if (!computation) continue;
+    ErrorAt(ctx, computation->getBeginLoc(),
+            "upper task '%0' computes outside its invokes. Hardware wires "
+            "ports and constants directly and cannot run calls or assignments "
+            "to prepare a binding. Use a constant expression or move this "
+            "computation into a leaf task")
         .AddString(func->getNameAsString());
   }
   if (!first) return;

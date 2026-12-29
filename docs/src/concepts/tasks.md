@@ -104,7 +104,9 @@ visible body may return unless it is marked `[[noreturn]]`.
   `assert`s, and one `tapa::task()` statement chaining every
   `.invoke(...)` call. Hardware instantiates every child in the chain.
   Each invoke site must execute exactly once, before replication. This
-  applies inside lambdas too. A lambda consumes stream lanes when called.
+  applies inside lambdas too. Call each lambda directly, including
+  copies. Passing a lambda to a helper can hide or repeat its invokes.
+  A lambda consumes stream lanes when called.
   `tapa analyze` rejects an early return before the chain and calls that
   control flow can skip or repeat, including calls in the arms of `?:` or
   the right operand of `&&` or `||`. Put runtime choices in a leaf task.
@@ -113,7 +115,11 @@ visible body may return unless it is marked `[[noreturn]]`.
   discarded lambda never runs, so the analyzer rejects it too. A comma
   expression such as `(t.invoke(A), t.invoke(B))` runs both calls.
   Keep the bindings unchanged. For example, `(++n, t.invoke(A, n))`
-  increments `n` only in simulation, so the analyzer rejects it.
+  increments `n` only in simulation, so the analyzer rejects it. Hardware
+  wires parent ports, channels and constants directly to the children.
+  A helper may calculate a constant, but hardware cannot call it at run
+  time to prepare an argument or initialize a sequence. Move that work
+  into a leaf task. This also applies to calls inside a comma expression.
   The analyzer also rejects loops, arithmetic, other computation,
   and invokes outside that one statement (in a second `tapa::task()`
   statement, a nested block, or a leaf task). Hardware drops the `assert`s,

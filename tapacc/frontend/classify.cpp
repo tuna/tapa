@@ -69,6 +69,11 @@ const clang::Expr* SelectedOperand(const clang::Expr* expr,
   return nullptr;
 }
 
+bool IsAddressOf(const clang::FunctionDecl* fn) {
+  return fn && (fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof ||
+                (!fn->isVariadic() && StdName(fn) == "addressof"));
+}
+
 // Follow builtins and known forwarding calls. Only a reference wrapper
 // can be passed by value without copying the referenced object.
 const clang::Expr* ForwardedOperand(const clang::Expr* expr,
@@ -87,17 +92,14 @@ const clang::Expr* ForwardedOperand(const clang::Expr* expr,
   const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
   if (!call || call->getNumArgs() != 1) return nullptr;
   const auto* fn = call->getDirectCallee();
-  if (!fn) return nullptr;
-  if (deref && fn->getBuiltinID() == clang::Builtin::BI__builtin_addressof)
-    return call->getArg(0);
+  if (deref) return IsAddressOf(fn) ? call->getArg(0) : nullptr;
   // -ffreestanding and -fno-builtin hide std::move's builtin ID.
-  if (fn->isVariadic()) return nullptr;
+  if (!fn || fn->isVariadic()) return nullptr;
   const auto name = StdName(fn);
-  if (!deref && expr->isPRValue())
+  if (expr->isPRValue())
     return name == "ref" || name == "cref" ? call->getArg(0) : nullptr;
-  if (deref ? name == "addressof"
-            : name == "move" || name == "forward" || name == "forward_like" ||
-                  name == "as_const" || name == "move_if_noexcept")
+  if (name == "move" || name == "forward" || name == "forward_like" ||
+      name == "as_const" || name == "move_if_noexcept")
     return call->getArg(0);
   return nullptr;
 }
@@ -129,6 +131,19 @@ const clang::Expr* ReferenceOperand(const clang::Expr* expr,
 }
 
 }  // namespace
+
+bool IsBindingOperation(const clang::Expr* expr, const clang::ASTContext& ctx) {
+  const auto type = expr->getType();
+  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expr)) {
+    return ClassifyTapaType(type) == TapaKind::kExecutable ||
+           IsAddressOf(call->getDirectCallee()) || GetNamedSource(call) ||
+           (call->isPRValue() ? ForwardedOperand(call, ctx)
+                              : ReferenceOperand(call, ctx));
+  }
+  const auto name = StdName(type->getAsRecordDecl());
+  return ClassifyTapaType(type) != TapaKind::kNotTapa ||
+         name == "reference_wrapper" || name == "basic_string";
+}
 
 const clang::Expr* Referent(const clang::Expr* expr,
                             const clang::ASTContext& ctx) {

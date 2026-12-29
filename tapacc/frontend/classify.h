@@ -105,6 +105,8 @@ struct NamedSource {
 };
 std::optional<uint32_t> FixedLane(const clang::ValueDecl* decl,
                                   const clang::Expr* subscript);
+// Binding a channel or host override can require calls and construction.
+bool IsBindingOperation(const clang::Expr* expr, const clang::ASTContext& ctx);
 // Sequences and stream references follow the same C++ forwarding forms.
 const clang::Expr* Referent(const clang::Expr* expr,
                             const clang::ASTContext& ctx);

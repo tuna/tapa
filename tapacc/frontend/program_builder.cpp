@@ -638,8 +638,9 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
       return Fail(
           caller.invalid_chain + ": upper task '" + caller.name +
           (caller.hidden
-               ? "' has an invoke that never executes. Check early returns, "
-                 "unevaluated operands and discarded lambda bodies"
+               ? "' has an invoke that never executes directly in the task "
+                 "statement. Check early returns and unevaluated operands. "
+                 "Call lambdas directly instead of passing them to helpers"
                : "' invokes a child conditionally or repeatedly. Hardware "
                  "instantiates every child, so execute each invoke exactly "
                  "once and move runtime choices into a leaf task"));

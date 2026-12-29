@@ -19,8 +19,8 @@
 namespace tapa::cc {
 
 // Minimal stand-in declarations for the TAPA types, prepended to test snippets
-// so unit tests don't pull in the full tapa-lib headers. Only the qualified
-// record names and template arity matter to the frontend.
+// so unit tests don't pull in the full tapa-lib headers. A stream must
+// carry state so assignment cannot look like a constant no-op.
 // Tests pin line numbers past these declarations, so keep them as written.
 // clang-format off
 inline constexpr char kTapaStubDecls[] = R"cpp(
@@ -41,7 +41,7 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
     void close(); ostream& operator<<(const T&);
   };
   template <typename T, int Depth = 2>
-  struct stream : istream<T>, ostream<T> {};
+  struct stream : istream<T>, ostream<T> { int handle = 0; };
   template <typename T, int N, int Depth = 2>
   struct streams { stream<T, Depth> operator[](int) const; };
   template <typename T, int N>

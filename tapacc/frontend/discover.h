@@ -58,10 +58,10 @@ struct SourceFunction {
   // The first control or unevaluated context enclosing an invoke.
   clang::SourceLocation invalid_chain;
   bool hidden = false;
-  bool writes_binding = false;
+  const clang::Stmt* computation = nullptr;
 
-  // Neither a discarded initializer nor a task statement may change a binding.
-  bool WritesBinding(const clang::Expr* expr, bool constant = false) const;
+  // Point at the computation that hardware would drop from this statement.
+  const clang::Stmt* Computation(const clang::Stmt* stmt) const;
 
   // Indirect calls remain available for diagnostics but have no graph edge.
   auto DirectCalls() const {

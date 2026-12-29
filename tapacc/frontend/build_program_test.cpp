@@ -144,6 +144,11 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
     extern Poly p;
     void A() {}
     void B() {}
+    template <class F>
+    void Twice(F f) {
+      f();
+      f();
+    }
     void probe(int n) {
       tapa::task t;
   )cpp";
@@ -153,7 +158,7 @@ TEST(BuildProgram, OnlyExecutedInvokesBuildHardware) {
         "__builtin_constant_p((t.invoke(A), 0))",
         "__builtin_choose_expr(false, t.invoke(A), t)",
         "_Generic(0, int: t, default: t.invoke(A))", "[&]{ t.invoke(A); }",
-        "[&]{ [&]{ t.invoke(A); }; }()",
+        "Twice([&]{ t.invoke(A); })", "[&]{ [&]{ t.invoke(A); }; }()",
         "[&]{ auto f = [&]{ t.invoke(A); }; (void)noexcept(f()); }()",
         "[&]{ if constexpr (false) t.invoke(A); }()",
         "(void)(n, [&]{ t.invoke(A); })"}) {
@@ -191,7 +196,8 @@ TEST(BuildProgram, LambdaCallsConsumeStreamLanesInExecutionOrder) {
                   auto p = [&] { t.invoke(P, q); };
                   (void) noexcept(p());
                   t.invoke(R, q);
-                  if constexpr (true) p();
+                  auto copy = p;
+                  if constexpr (true) copy();
                 }(),
                 t.invoke(Done));
           }
