@@ -120,6 +120,7 @@ pub struct ScalarArg {
 /// The host bindings of the compiled graph under `Work/`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Manifest {
+    #[serde(deserialize_with = "crate::error::label")]
     pub simulator: AieSimulation,
     /// One argument per line of `rtp.txt`, in graph update order.
     pub runtime_parameters: Vec<ScalarArg>,

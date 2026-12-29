@@ -801,6 +801,11 @@ its nested `TaskGraph`. Checkpoint version 6 stores the original hierarchy
 as the source of execution order. Readers reject unsupported versions.
 Reanalyze and rebuild packaged kernels and hosts together.
 
+Use strings for task levels and synthesis policies, route channels
+and register schemes, and the simulator in an AI Engine manifest.
+For example, write `"synth": "hls"`. A one-key object such as
+`{"hls": null}` is invalid.
+
 Every `istreams` and `ostreams` declaration carries `chan_count` in
 the graph, including an array of one channel. That channel keeps its
 index in both graph bindings and kernel argument names. An empty

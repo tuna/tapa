@@ -1285,6 +1285,15 @@ mod tests {
     }
 
     #[test]
+    fn task_labels_are_strings_in_graphs_and_checkpoints() {
+        for (field, label) in [("level", "lower"), ("synth", "hls")] {
+            let mut doc = hls("T", json!({"T": {"level": "lower"}}));
+            doc["tasks"]["T"][field] = json!({(label): null});
+            reject(&doc, &format!("tasks.T.{field}"), "expected a string");
+        }
+    }
+
+    #[test]
     fn graph_version_is_checked_before_the_task_hierarchy() {
         let mut doc = hls("T", json!({"T": {"level": "lower", "srcs": []}}));
         doc["schema_version"] = json!(4);

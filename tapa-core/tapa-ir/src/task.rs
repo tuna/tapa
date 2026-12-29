@@ -46,6 +46,7 @@ pub struct AieLocation {
 #[serde(deny_unknown_fields)]
 pub struct Task {
     /// Task level: `"lower"` (leaf) or `"upper"` (composite).
+    #[serde(deserialize_with = "crate::error::label")]
     pub level: TaskLevel,
     /// The rewritten translation units this task compiles, as paths
     /// relative to the work dir's `rewritten/` source tree. An AI Engine
@@ -71,6 +72,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aie_entry: Option<String>,
     /// Per-task synthesis policy (`"hls"` / `"ignore"` / `"aie"`).
+    #[serde(deserialize_with = "crate::error::label")]
     pub synth: SynthTarget,
     /// AI Engine tile pins (`tapa analyze --aie-location`); empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

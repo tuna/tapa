@@ -73,6 +73,13 @@ pub fn parse_json<T: DeserializeOwned>(json: &str) -> Result<T, ParseError> {
 #[serde(transparent)]
 pub struct WireText<'a>(#[serde(borrow)] pub std::borrow::Cow<'a, str>);
 
+/// A unit enum also accepts objects such as `{"hls": null}` by default.
+/// Graph, placement and simulator labels are strings.
+pub fn label<'de, D: Deserializer<'de>, T: DeserializeOwned>(de: D) -> Result<T, D::Error> {
+    let WireText(text) = WireText::deserialize(de)?;
+    T::deserialize(de::value::StrDeserializer::new(&text))
+}
+
 /// Detect duplicate keys while reading the original object. Both a JSON
 /// value and serde's default map would have kept only the last occurrence.
 pub struct UniqueMap<W, K, V> {

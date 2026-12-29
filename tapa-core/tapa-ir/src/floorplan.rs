@@ -572,11 +572,13 @@ pub enum RoutedChannel {
     Axi {
         endpoint: AxiEndpoint,
         bank: MemoryBank,
+        #[serde(deserialize_with = "crate::error::label")]
         channel: AxiChannel,
     },
     /// One control bundle associated with a flattened child instance.
     Control {
         instance: String,
+        #[serde(deserialize_with = "crate::error::label")]
         channel: ControlChannel,
     },
 }
@@ -669,6 +671,7 @@ pub struct PipelineRoute {
     #[serde(with = "slot_path")]
     pub route: Vec<Slot>,
     /// How registers are distributed across the route's hops.
+    #[serde(deserialize_with = "crate::error::label")]
     pub scheme: PipelineScheme,
     /// Ordered per-Body-cell slot assignment (one entry per Body cell).
     #[serde(with = "slot_path")]
