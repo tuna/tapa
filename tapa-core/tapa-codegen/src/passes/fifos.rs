@@ -10,8 +10,10 @@ use crate::rtl_state::TopologyWithRtl;
 use crate::state::{Interfaces, ModulePorts};
 use tapa_ir::{floorplanned_fifo_storage_depth, FifoBindings};
 
-use super::frames::{frame_channel, frame_widths, instantiate_frame_channel, join_streams};
-use super::rings::{RingChannel, RING_FIFO_DEPTH};
+use super::frames::{
+    frame_channel, frame_pin, frame_views, instantiate_frame_channel, join_streams,
+};
+use super::rings::RING_FIFO_DEPTH;
 use tapa_ir::port::rtl_array_name;
 use tapa_protocol::{
     axis_ports, stream_ports, stream_signals, PortDir, StreamPort, ISTREAM_PORTS, OSTREAM_PORTS,
@@ -194,15 +196,14 @@ fn axis_adapter(
 }
 
 /// Resolve each FIFO once for its storage, wires and external connections.
-/// Only a ring mover needs the element width after this pass. Keep external
-/// adapters after all storage instances in the emitted module.
-pub(super) fn instantiate_fifos<'a>(
+/// Keep external adapters after all storage instances in the emitted module.
+pub(super) fn instantiate_fifos(
     modules: &Interfaces<'_>,
     mut parent: Option<&mut Declarations<'_>>,
-    (task_name, aliases): (&str, &super::WireNames<'a>),
-) -> Result<BTreeMap<&'a str, RingChannel>, CodegenError> {
+    (task_name, aliases): (&str, &super::WireNames<'_>),
+    views: &tapa_ir::graph::ForwardedPorts<'_>,
+) -> Result<(), CodegenError> {
     let floorplanned = modules.floorplan.is_some();
-    let mut rings = BTreeMap::new();
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
     let mut ports = Vec::new();
@@ -240,27 +241,17 @@ pub(super) fn instantiate_fifos<'a>(
             .map(|(route, depth)| super::handshake_level(route, depth))
             .transpose()?;
         let ring = fifo.port.filter(|p| aliases.top && p.ring.is_some());
-        let frame = frame_channel(modules, name, fifo)?;
-        let storage = if let Some(channel) = &frame {
-            if ring.is_some() {
-                rings.insert(name, RingChannel::Frame(channel.data_width));
-            }
+        let private = aliases.streams.get(name);
+        let frame = frame_channel(modules, views, aliases, name, fifo)?;
+        let storage = if frame.is_some() {
             // Only a split channel needs a FIFO between the frame banks.
-            level.map(|_| (channel.copy_width, tapa_ir::FrameChannel::COPY_DEPTH, level))
-        } else if let Some(port) = ring {
-            rings.insert(name, RingChannel::Stream(port.width));
-            Some((
-                crate::stream_wire_width(name, port.width)?,
-                RING_FIFO_DEPTH,
-                None,
-            ))
+            level.map(|_| (tapa_ir::FrameChannel::COPY_DEPTH, level))
+        } else if ring.is_some() {
+            Some((RING_FIFO_DEPTH, None))
         } else {
-            fifo.definition
-                .depth
-                .map(|depth| (aliases.streams[name].width, depth, level))
+            fifo.definition.depth.map(|depth| (depth, level))
         };
         let external = fifo.definition.depth.is_none() && ring.is_none();
-        let private = aliases.streams.get(name);
         if let Some(mm) = parent.as_deref_mut() {
             let alias = private.map(|p| p.stream.as_str());
             let owner = private
@@ -270,7 +261,8 @@ pub(super) fn instantiate_fifos<'a>(
             if let Some(channel) = &frame {
                 instantiate_frame_channel(mm, &mut wires, names, channel, level.is_some());
             }
-            if let Some((width, depth, level)) = storage {
+            if let Some((depth, level)) = storage {
+                let width = aliases.streams[name].width;
                 let storage = build_fifo_instance(names, width, depth, floorplanned, level);
                 mm.add_instance(storage);
                 if frame.is_none() && (fifo.consumer.is_some() || ring.is_some()) {
@@ -304,7 +296,7 @@ pub(super) fn instantiate_fifos<'a>(
             mm.add_instance(adapter);
         }
     }
-    Ok(rings)
+    Ok(())
 }
 
 impl Interfaces<'_> {
@@ -326,9 +318,15 @@ impl Interfaces<'_> {
             return None;
         }
         if let Some(shape) = fifo.frame {
-            let (width, _) = frame_widths(fifo, shape, |name| {
-                self.get(name).filter(|module| !custom(module.task))
-            });
+            let [writer, reader] = frame_views(fifo, shape);
+            let measured = |end: tapa_ir::PortBinding<'_>, suffix| {
+                let module = self.get(end.invocation.0).filter(|m| !custom(m.task))?;
+                frame_pin(module, end.port_name, suffix)
+            };
+            let width = writer
+                .and_then(|end| measured(end, "_buf_d0"))
+                .or_else(|| reader.and_then(|end| measured(end, "_buf_q0")))
+                .or_else(|| Some(writer.or(reader)?.port?.width))?;
             return tapa_protocol::stream_data_wire_width(width);
         }
         let binding = fifo.producer?;

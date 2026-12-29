@@ -194,8 +194,12 @@ pin such as `\ap_start_r ` still belongs to the scalar named `ap_start`.
 Child scalar and FIFO connections preserve the declared spelling. For
 scalar and frame memory pins the index resolves parameter bounds once
 for all invocations that need the width. Frame wires and inactive input
-constants use the same physical pin widths. `frame_address_width` supplies
-the default when the HLS address width is unavailable.
+constants use the same physical pin widths. The writer owns `_buf_d0`
+and the reader owns `_buf_q0`. Both data pins must agree with the bank
+payload width. Each known address width must reach every element in every
+bank, including at a leaf behind a relay. Address widths may differ.
+`frame_address_width` supplies the default when no local address pin
+gives a width.
 
 Placement and utilization sweeps query one `tapa_codegen::Interfaces`
 index for memory and stream pins. The planner checks the declared

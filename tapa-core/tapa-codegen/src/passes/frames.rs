@@ -37,67 +37,75 @@ pub(super) struct FrameChannel {
     pub(super) copy_width: u32,
 }
 
-/// The frame data and address buses used by the channel.
-pub(super) fn frame_widths<'a, 'm: 'a>(
-    fifo: &FifoBindings<'_>,
+/// Only the writer owns the frame data input and only the reader
+/// owns the data output. The other spelling can belong to a scalar.
+pub(super) fn frame_views<'g>(
+    fifo: &FifoBindings<'g>,
     shape: tapa_ir::FrameChannel,
-    module: impl Fn(&str) -> Option<&'a ModulePorts<'m>>,
-) -> (u32, u32) {
-    let views = [
+) -> [Option<tapa_ir::PortBinding<'g>>; 2] {
+    [
         fifo.producer.filter(|_| shape.producer_view),
         fifo.consumer.filter(|_| shape.consumer_view),
-    ];
-    let width = views
-        .iter()
-        .flatten()
-        .next()
-        .and_then(|binding| binding.port)
-        .map_or(0, |port| port.width);
-    let pins = views.map(|binding| {
-        let binding = binding?;
-        let module = module(binding.invocation.0)?;
-        Some((module, rtl_array_name(binding.port_name)))
-    });
-    let rtl = |suffix: &str| {
-        pins.iter()
-            .flatten()
-            .filter_map(|(module, base)| module.pin_width(&[base.as_ref(), suffix].concat()))
-            .max()
-    };
-    let data_width = rtl("_buf_d0").or_else(|| rtl("_buf_q0")).unwrap_or(width);
-    let addr_width = rtl("_buf_address0").unwrap_or_else(|| frame_address_width(shape.frame));
-    (data_width, addr_width)
+    ]
 }
 
-/// Resolve the frame channel's RTL widths. The banks must fit the
-/// `FRAME_BANK_BITS` token.
+pub(super) fn frame_pin(module: &ModulePorts<'_>, formal: &str, suffix: &str) -> Option<u32> {
+    module.pin_width(&[rtl_array_name(formal).as_ref(), suffix].concat())
+}
+
+/// The copy stream and both memory ports share a single payload width.
 pub(super) fn frame_channel(
     modules: &Interfaces<'_>,
+    views: &tapa_ir::graph::ForwardedPorts<'_>,
+    wires: &super::WireNames<'_>,
     fifo_name: &str,
     fifo: &FifoBindings<'_>,
 ) -> Result<Option<FrameChannel>, CodegenError> {
     let Some(shape) = fifo.frame else {
         return Ok(None);
     };
-    let (data_width, addr_width) = frame_widths(fifo, shape, |name| modules.get(name));
+    let copy_width = wires.streams[fifo_name].width;
+    let invalid = |problem| CodegenError::FrameChannel {
+        fifo: fifo_name.to_owned(),
+        problem,
+    };
     if shape.banks > 1 << FRAME_BANK_BITS {
-        return Err(CodegenError::FrameChannel {
-            fifo: fifo_name.to_owned(),
-            problem: format!(
-                "its depth {} holds {} frames of {}, and a frame channel holds \
+        return Err(invalid(format!(
+            "its depth {} holds {} frames of {}, and a frame channel holds \
                  at most {}",
-                fifo.definition.depth.unwrap_or(0),
-                shape.banks,
-                shape.frame,
-                1u32 << FRAME_BANK_BITS
-            ),
-        });
+            fifo.definition.depth.unwrap_or(0),
+            shape.banks,
+            shape.frame,
+            1u32 << FRAME_BANK_BITS
+        )));
+    }
+    let minimum = (u64::from(shape.banks) * u64::from(shape.frame) - 1).bit_width();
+    let mut address = None;
+    for end in frame_views(fifo, shape).into_iter().flatten() {
+        let Some((task, port)) = views.frame_view(end) else {
+            continue;
+        };
+        let Some(module) = modules.get(task) else {
+            continue;
+        };
+        if let Some(bits) = frame_pin(module, &port.name, "_buf_address0") {
+            if bits < minimum {
+                return Err(invalid(format!(
+                    "`{}.{}_buf_address0` needs at least {minimum} address bits, found {bits}",
+                    task,
+                    rtl_array_name(&port.name)
+                )));
+            }
+            if task == end.invocation.0 {
+                address = address.max(Some(bits));
+            }
+        }
     }
     Ok(Some(FrameChannel {
         shape,
-        data_width,
-        addr_width,
-        copy_width: crate::stream_wire_width(fifo_name, data_width)?,
+        data_width: copy_width - 1,
+        addr_width: address.unwrap_or_else(|| frame_address_width(shape.frame)),
+        copy_width,
     }))
 }
 

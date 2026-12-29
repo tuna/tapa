@@ -227,7 +227,11 @@ fn assign_wires<'a>(
                 && !wires.axis
                 && source.is_some_and(|h| fifos::ExternalPins::resolve(h, name, port).direct);
             if !direct {
-                let width = crate::stream_wire_width(name, port.width)?;
+                let width = if fifo.frame.is_some() && is_ring(fifo) {
+                    interfaces.resolve_fifo_width(fifo, name)?
+                } else {
+                    crate::stream_wire_width(name, port.width)?
+                };
                 add(name, buffered && !fixed_storage(name, fifo), width);
             }
         }
@@ -339,13 +343,8 @@ pub fn instrument_task<'g>(
         control,
         &pipelines,
     )?;
-    let ring_channels = fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires))?;
-    rings::instantiate_rings(
-        interfaces,
-        pins.as_mut().zip(source),
-        &ring_channels,
-        &wires,
-    )?;
+    fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), views)?;
+    rings::instantiate_rings(interfaces, pins.as_mut().zip(source), &wires)?;
     if let Some((mut pins, source)) = pins.zip(source) {
         m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires)?;
         for pipeline in pipelines {

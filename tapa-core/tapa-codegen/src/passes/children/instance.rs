@@ -21,6 +21,26 @@ use crate::passes::{
 use crate::rtl_state::{child_memory_channels, Connections};
 use crate::state::ModulePorts;
 
+impl ModulePorts<'_> {
+    fn check_stream_width(
+        &self,
+        pin: &str,
+        name: &str,
+        suffix: &str,
+        width: Option<u32>,
+    ) -> Result<Option<u32>, tapa_rtl::BuilderError> {
+        let bits = self.pin_width(pin);
+        if let Some((required, actual)) = width.zip(bits).filter(|(a, b)| a != b) {
+            return Err(tapa_rtl::BuilderError::ConflictingDeclaration {
+                module: self.module.name.clone(),
+                existing: format!("{pin} (width {actual})"),
+                required: format!("{name}{suffix} (width {required})"),
+            });
+        }
+        Ok(width.or(bits))
+    }
+}
+
 /// One invocation with its borrowed bindings and RTL signals.
 pub(super) struct ChildInstance<'a, 'rtl> {
     pub call: Invocation<'a>,
@@ -67,7 +87,8 @@ impl ChildInstance<'_, '_> {
         cat: ArgCategory,
     ) -> Result<(), tapa_rtl::BuilderError> {
         let output = cat.is_output_stream();
-        let view = match self.wires.bindings.get(parent).and_then(|f| f.frame) {
+        let binding = self.wires.bindings.get(parent);
+        let view = match binding.and_then(|f| f.frame) {
             Some(frame) if output => frame.producer_view,
             Some(frame) => frame.consumer_view,
             None => false,
@@ -89,11 +110,17 @@ impl ChildInstance<'_, '_> {
                 None => frame_wire(&rtl_array_name(parent), output, "").concat(),
                 Some(_) => sanitize_array_name(parent),
             };
-            for &(suffix, ..) in frame_signals(output) {
-                port_args.push(PortArg::signal(
-                    [child.as_ref(), suffix].concat(),
-                    [base.as_str(), suffix].concat(),
-                ));
+            let width = fifo
+                .map(|f| f.width - 1)
+                .or_else(|| Some(binding?.port?.width));
+            for &(suffix, _, signal) in frame_signals(output) {
+                let port = [child.as_ref(), suffix].concat();
+                if signal == tapa_protocol::FrameSignal::Data {
+                    if let Some(module) = self.ports {
+                        module.check_stream_width(&port, &child, suffix, width)?;
+                    }
+                }
+                port_args.push(PortArg::signal(port, [base.as_str(), suffix].concat()));
             }
             return Ok(());
         }
@@ -121,15 +148,7 @@ impl ChildInstance<'_, '_> {
                         })
                     }
                 };
-                let bits = module.pin_width(&p.name);
-                if let Some((required, actual)) = width.zip(bits).filter(|(a, b)| a != b) {
-                    return Err(tapa_rtl::BuilderError::ConflictingDeclaration {
-                        module: module.module.name.clone(),
-                        existing: format!("{} (width {actual})", p.name),
-                        required: format!("{name}{suffix} (width {required})"),
-                    });
-                }
-                width = width.or(bits);
+                width = module.check_stream_width(&p.name, name, suffix, width)?;
                 Ok(Some(p.name.clone()))
             };
             let signal = bind(source, parent, false)?

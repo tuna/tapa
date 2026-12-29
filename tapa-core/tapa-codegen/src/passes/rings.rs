@@ -4,7 +4,7 @@
 //! `async_mmap` bridge onto the argument's own M-AXI port; its registers
 //! belong to the control slave (see `s_axi`). The channel is the frame
 //! channel of a view, or an ordinary FIFO before a leaf's
-//! `[[tapa::frame(N)]]` stream port (see [`RingChannel::Stream`]). An output
+//! `[[tapa::frame(N)]]` stream port. An output
 //! ring holds the top's done until everything released into its channel is
 //! in memory: its `drained` net gates the top's done beside the children's
 //! `is_done` nets, but not a distributed controller's clear, since a drained
@@ -15,8 +15,6 @@
 //! PLIO ([`tapa_ir::ring_plio`]), and an output ring's `drained` net is a
 //! `ring_count`'s, which ends a run once the frame count the AI Engine
 //! sends on [`tapa_ir::ring_count_plio`] is in memory.
-
-use std::collections::BTreeMap;
 
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::Ring;
@@ -49,26 +47,20 @@ pub(super) fn drained_signals(rings: &[RingPins]) -> impl Iterator<Item = &str> 
     rings.iter().filter_map(|pins| pins.drained.as_deref())
 }
 
-/// Element width and storage of a ring's local channel. A PLIO has none.
-pub(super) enum RingChannel {
-    Frame(u32),
-    Stream(u32),
-}
-
 /// Instantiate the ring movers in the top's argument order.
 pub(super) fn instantiate_rings(
     interfaces: &Interfaces<'_>,
     mut module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
-    channels: &BTreeMap<&str, RingChannel>,
     wires: &super::WireNames,
 ) -> Result<(), CodegenError> {
     let graph = interfaces.graph;
     for RingPins { ring, drained } in &wires.rings {
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
-        let channel = channels.get(ring.port.as_str());
+        let key = ring.port.as_str();
+        let channel = wires.bindings.get(key).zip(wires.streams.get(key));
         let width = match channel {
-            Some(RingChannel::Frame(width) | RingChannel::Stream(width)) => *width,
+            Some((_, private)) => private.width - 1,
             None if graph.tasks[&graph.top].fifos.contains_key(&ring.port) => {
                 return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
             }
@@ -86,7 +78,6 @@ pub(super) fn instantiate_rings(
             continue;
         };
         let controls = &source.controls;
-        let plio = channel.is_none().then(|| tapa_ir::ring_plio(&ring.port));
         let name = rtl_array_name(&ring.port);
         let memory = controls.memory(&ring.port);
         super::m_axi::declare_master(mm, source, &memory, width, AXI_ID_WIDTH)?;
@@ -104,14 +95,13 @@ pub(super) fn instantiate_rings(
         if let Some(drained) = drained {
             mm.require_wire(drained, 1)?;
         }
-        let plain = matches!(channel, Some(RingChannel::Stream(_)));
-        let stream = if let Some(plio) = &plio {
-            super::fifos::add_plio_adapter(mm, source, plio, wires)?
+        let plain = channel.is_some_and(|(fifo, _)| fifo.frame.is_none());
+        let plio;
+        let stream = if let Some((_, private)) = channel {
+            &private.stream
         } else {
-            wires
-                .streams
-                .get(ring.port.as_str())
-                .map_or(&*name, |p| p.stream.as_str())
+            plio = tapa_ir::ring_plio(&ring.port);
+            super::fifos::add_plio_adapter(mm, source, &plio, wires)?
         };
         let ports = &mut mover.ports;
         let base = wires.offset(Some(source), &memory);
@@ -134,7 +124,7 @@ pub(super) fn instantiate_rings(
         }
         // Only a local output ring counts its producer's releases. A PLIO
         // receives a separate frame count through `add_ring_count`.
-        let (released, done) = if let (Some(drained), None) = (drained, &plio) {
+        let (released, done) = if let (Some(drained), Some(_)) = (drained, channel) {
             let released = if plain {
                 Expr::lit(format!("{stream}_write & {stream}_full_n"))
             } else {
@@ -148,7 +138,7 @@ pub(super) fn instantiate_rings(
         ports.push(PortArg::new("drained", done));
         ports.extend(interface.fifo_portargs(&bridge, PortDir::Input));
         mm.add_instance(mover.with_params(ring_params(ring, width, plain)));
-        if let (Some(drained), Some(_)) = (drained, &plio) {
+        if let (Some(drained), None) = (drained, channel) {
             add_ring_count(mm, source, ring, &registers[1].name, drained, wires)?;
         }
     }
@@ -156,7 +146,7 @@ pub(super) fn instantiate_rings(
 }
 
 /// The parameters of `ring`'s `frame_ring` mover; `plain` when its channel
-/// is an ordinary FIFO (see [`RingChannel::Stream`]).
+/// is an ordinary FIFO.
 fn ring_params(ring: &Ring, width: u32, plain: bool) -> Vec<ParamArg> {
     let mut params = vec![
         ParamArg::int("DATA_WIDTH", width),

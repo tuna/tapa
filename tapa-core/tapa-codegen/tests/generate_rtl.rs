@@ -419,6 +419,52 @@ fn mixed_frame_array() -> tapa_ir::Design {
     prog
 }
 
+const FRAME_RELAY: &str = "module relay(
+        input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, i_1_release_peek,
+        input wire i_0_empty_n, i_peek_0_empty_n, i_1_empty_n, i_peek_1_empty_n, i_1_release_full_n,
+        output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, i_1_release_write,
+        output wire [32:0] i_1_release_din
+    ); endmodule";
+
+/// A forwarded interface must address every element in both banks and
+/// preserve the reader's payload, even when its relay has wider pins.
+#[test]
+fn frame_views_resolve_the_bank_pins_below_a_relay() {
+    let mut prog = mixed_frame_array();
+    prog.tasks.get_mut("leaf").unwrap().synth = tapa_ir::SynthTarget::Hls;
+    let leaf = module_src(
+        "leaf",
+        &[
+            HANDSHAKE,
+            &stream_input("items", 32),
+            "output wire [1:0] reader_buf_address0, input wire [31:0] reader_buf_q0",
+            "output wire [31:0] writer_buf_d0, input wire [63:0] reader_buf_d0",
+        ],
+    );
+    let mut design = prepare(prog, &[&stub("top"), FRAME_RELAY, &leaf]);
+    reject(
+        &design,
+        None,
+        &["leaf.reader_buf_address0", "at least 3", "found 2"],
+    );
+    let wider = leaf.replace("[1:0]", "[4:0]");
+    replace_module(
+        &mut design,
+        &wider.replace("[31:0] reader", "[15:0] reader"),
+    );
+    reject(
+        &design,
+        None,
+        &["leaf", "reader_buf_q0", "width 16", "width 32"],
+    );
+
+    // The reader owns only q0. Its unrelated d0 cannot widen the banks.
+    replace_module(&mut design, &wider);
+    let flat = flattened(design);
+    let expected = generate_manifest(&flat);
+    rtl_file(&expected, "top.v").assert_contains(&["wire [31:0] __tapa_q1_r_buf_q0;"]);
+}
+
 /// A frame view crosses a mixed stream array independently of the
 /// neighboring element stream. The singleton output FIFO uses the same
 /// names as the new release pins of the input view.
@@ -426,13 +472,7 @@ fn mixed_frame_array() -> tapa_ir::Design {
 fn frame_views_forward_only_their_own_array_channels() {
     let mut prog = mixed_frame_array();
     prog.validate().unwrap();
-    let rtl = "module relay(
-        input wire [32:0] i_0_dout, i_peek_0_dout, i_1_dout, i_peek_1_dout, i_1_release_peek,
-        input wire i_0_empty_n, i_peek_0_empty_n, i_1_empty_n, i_peek_1_empty_n, i_1_release_full_n,
-        output wire i_0_read, i_peek_0_read, i_1_read, i_peek_1_read, i_1_release_write,
-        output wire [32:0] i_1_release_din
-    ); endmodule";
-    let sources = [&*stub("top"), rtl];
+    let sources = [&*stub("top"), FRAME_RELAY];
     let manifest = run_manifest(prog.clone(), &sources);
     // A saved graph can record a forwarded port as a depthless FIFO.
     // Frames still live at the caller, and the plain lane keeps its peek.
