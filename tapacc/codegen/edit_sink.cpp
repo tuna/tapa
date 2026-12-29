@@ -183,7 +183,7 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
 }
 
 EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
-                   const TokenRecording* recording)
+                   const TokenRecording& recording)
     : ctx_(ctx),
       rewriter_(ctx.getSourceManager(), ctx.getLangOpts()),
       recording_(recording) {
@@ -254,18 +254,11 @@ bool EditSink::Mirrored(clang::SourceLocation loc) {
 // The splice a macro-owned edit at `loc` composes into. The residual
 // impossible cases each get one precise diagnostic.
 ExpansionSplice* EditSink::MacroSide(clang::SourceLocation loc) {
-  if (!recording_) {
-    ErrorAt(ctx_, loc,
-            "cannot rewrite %0 inside a macro expansion: this run "
-            "recorded no token stream to expand it through")
-        << construct_;
-    return nullptr;
-  }
   const auto key = getSourceMgr().getExpansionLoc(loc);
   const auto it = splices_.lower_bound(key);
   if (it != splices_.end() && it->first == key) return &it->second;
   std::string why;
-  auto splice = recording_->SpliceFor(key, &why);
+  auto splice = recording_.SpliceFor(key, &why);
   if (!splice) {
     ReportSpliceReject(loc, why);
     return nullptr;
@@ -318,8 +311,8 @@ std::string EditSink::TokenText(clang::SourceRange range) const {
       clang::Lexer::getSourceText(clang::CharSourceRange::getTokenRange(range),
                                   sm, getLangOpts())
           .str();
-  if (text.empty() && recording_) {
-    for (const auto& token : recording_->tokens.expandedTokens(range)) {
+  if (text.empty()) {
+    for (const auto& token : recording_.tokens.expandedTokens(range)) {
       if (!text.empty()) text += ' ';
       text += token.text(sm);
     }
@@ -329,17 +322,12 @@ std::string EditSink::TokenText(clang::SourceRange range) const {
 
 TokenView EditSink::TokensAt(clang::SourceLocation loc, bool expanded) {
   const auto& sm = getSourceMgr();
-  if (expanded && recording_) return {recording_->tokens.expandedTokens(), sm};
+  if (expanded) return {recording_.tokens.expandedTokens(), sm};
   if (loc.isMacroID()) {
     if (auto* splice = MacroSide(loc)) return splice->tokens();
     return {{}, sm};
   }
-  const auto file = sm.getFileID(loc);
-  if (recording_) return {recording_->tokens.spelledTokens(file), sm};
-  // A run without a preprocessor recording still edits file source.
-  auto [it, inserted] = unrecorded_.try_emplace(file);
-  if (inserted) it->second = clang::syntax::tokenize(file, sm, getLangOpts());
-  return {it->second, sm};
+  return {recording_.tokens.spelledTokens(sm.getFileID(loc)), sm};
 }
 
 bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
@@ -381,8 +369,7 @@ bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
 }
 
 std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
-  if (!recording_ || !range.getBegin().isFileID() ||
-      !range.getEnd().isFileID()) {
+  if (range.getBegin().isMacroID() || range.getEnd().isMacroID()) {
     return rewriter_.getRewrittenText(range);
   }
   // Until the final flush, a guard's signature stub must read edited
@@ -410,10 +397,10 @@ std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
 
 clang::CharSourceRange EditSink::SpelledRange(clang::SourceRange range) const {
   const auto& sm = getSourceMgr();
-  if (recording_ && range.getEnd().isMacroID()) {
+  if (range.getEnd().isMacroID()) {
     // A guard may end in the prefix of a splice covering several helpers.
     if (auto expansion =
-            recording_->ExpansionAt(sm.getExpansionLoc(range.getEnd())))
+            recording_.ExpansionAt(sm.getExpansionLoc(range.getEnd())))
       return clang::CharSourceRange::getTokenRange(
           sm.getExpansionLoc(range.getBegin()),
           expansion->Spelled.back().location());

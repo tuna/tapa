@@ -161,7 +161,7 @@ TEST(ExpansionSplice, OverlappingReplacementsAreRejected) {
   RunLoop([&](const auto& task, const auto& loop, const auto& recording) {
     auto& ctx = task.getASTContext();
     ctx.getDiagnostics().setClient(&diags, /*ShouldOwnClient=*/false);
-    EditSink edits(ctx, MirrorFiles(ctx, {}, {}), &recording);
+    EditSink edits(ctx, MirrorFiles(ctx, {}, {}), recording);
     edits.Describe("loop condition");
     const auto* cond = loop.getCond();
     EXPECT_FALSE(edits.ReplaceText(cond->getSourceRange(), "a"));

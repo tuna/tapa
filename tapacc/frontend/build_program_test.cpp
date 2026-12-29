@@ -9,6 +9,7 @@
 #include "nlohmann/json.hpp"
 
 #include "classify.h"
+#include "codegen/builder_action.h"
 #include "codegen/diag_capture.h"
 #include "codegen/test_util.h"
 #include "codegen/tree_pipeline.h"
@@ -49,15 +50,19 @@ TEST(BuildProgram, TopAndTaskSet) {
 TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   const auto check = [](const std::string& before, const std::string& after,
                         const std::string& error) {
-    const auto first = ParseProbe(before);
     ProgramBuilder builder("probe", FlowTarget::kXilinxHls,
                            {testing::TempDir(), {"input.cc"}});
-    builder.ProcessTu(first.ast->getASTContext(), SourcePass::kIndex, {});
-    ASSERT_TRUE(builder.MergeAndDiscover());
     CollectingDiagConsumer diags;
-    const auto second = ParseProbe(after);
-    second.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
-    builder.ProcessTu(second.ast->getASTContext(), SourcePass::kRewrite, {});
+    BuilderAction action(builder, /*vendor_scan=*/false, &diags);
+    bool index = true;
+    EXPECT_FALSE(action.Run({}, /*single=*/false, [&](auto& factory) {
+      const auto& code = index ? before : after;
+      index = false;
+      clang::tooling::runToolOnCodeWithArgs(
+          factory.create(), std::string(kTapaStubDecls) + "\n" + code + "\n",
+          {"-std=c++17"}, "input.cc");
+      return diags.errors.empty();
+    }));
     ASSERT_EQ(diags.errors.size(), 1u) << before << after;
     EXPECT_NE(diags.errors.front().find(error), std::string::npos)
         << diags.errors.front();

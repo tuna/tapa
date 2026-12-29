@@ -938,10 +938,11 @@ bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
   if (index && (!merge || ctx.getDiagnostics().hasErrorOccurred() ||
                 !MergeAndDiscover(*merge)))
     return false;
+  if (!recording) return Fail("rewriting requires recorded source tokens");
   BindTasks(tu);
   if (!FillOwnedTasks(tu)) return false;
 
-  EditSink edits(ctx, std::move(files), recording);
+  EditSink edits(ctx, std::move(files), *recording);
   RewriteTreeFiles(tu, edits);
 
   std::string error;

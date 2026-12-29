@@ -57,13 +57,13 @@ RunResult ParseInto(
       code, args, writer.main_files().at(tu), "tree_writer_test", files,
       [&](clang::CompilerInstance& ci) {
         recorder =
-            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kIndex);
+            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kRewrite);
       },
       [&](clang::ASTContext& ctx) {
         result.log = recorder->includes();
         auto mirrored = MirrorFiles(ctx, writer.main_files(), result.log);
         writer.Index(mirrored);
-        EditSink edits(ctx, std::move(mirrored));
+        EditSink edits(ctx, std::move(mirrored), *recorder->Consume());
         edit(edits);
         result.ok = writer.AddTu(edits, result.log, &result.error);
       });
@@ -370,12 +370,17 @@ clang::CharSourceRange RangeOf(clang::SourceManager& sm, llvm::StringRef text) {
 }
 
 struct MainFile {
-  explicit MainFile(llvm::StringRef code = kLinesCode) : ast(ParseMain(code)) {}
+  explicit MainFile(llvm::StringRef code = kLinesCode)
+      : MainFile(ParseMain(code), "/src/main.cpp") {}
+  MainFile(std::unique_ptr<clang::ASTUnit> unit, const std::string& path)
+      : ast(std::move(unit)),
+        edits(ast->getASTContext(), {{path, {sm.getMainFileID()}}}, recording),
+        buffer(*edits.BufferForPath(path)) {}
   std::unique_ptr<clang::ASTUnit> ast;
   clang::SourceManager& sm = ast->getSourceManager();
-  EditSink edits{ast->getASTContext(),
-                 {{"/src/main.cpp", {sm.getMainFileID()}}}};
-  TreeFileBuffer& buffer = *edits.BufferForPath("/src/main.cpp");
+  TokenRecording recording{sm, {}, {}};
+  EditSink edits;
+  TreeFileBuffer& buffer;
 };
 
 TEST(TreeFileBuffer, MultiLineReplacementResnapsWithLineMarker) {
@@ -443,15 +448,14 @@ static_assert(__builtin_strcmp(__FILE__, "C:\\src\\λ\\123\?\?=.cpp") == 0, "log
   const std::vector<std::string> args{"-std=c++14", "-Werror"};
   auto ast = clang::tooling::buildASTFromCodeWithArgs(code, args, path);
   ASSERT_TRUE(ast);
-  auto& sm = ast->getSourceManager();
-  EditSink edits(ast->getASTContext(), {{path, {sm.getMainFileID()}}});
-  const auto at = RangeOf(sm, "static_assert(__LINE__").getBegin();
-  ASSERT_FALSE(edits.InsertTextBefore(at, R"tapa(
+  MainFile file(std::move(ast), path);
+  const auto at = RangeOf(file.sm, "static_assert(__LINE__").getBegin();
+  ASSERT_FALSE(file.edits.InsertTextBefore(at, R"tapa(
 static_assert(__builtin_strcmp(__FILE__, "tapa:/src/q\\\"4.cpp") == 0, "generated");
 )tapa"));
   EXPECT_TRUE(clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<clang::SyntaxOnlyAction>(),
-      edits.BufferForPath(path)->Render(), args, "mirror.cpp"));
+      std::make_unique<clang::SyntaxOnlyAction>(), file.buffer.Render(), args,
+      "mirror.cpp"));
 }
 
 TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
@@ -489,18 +493,15 @@ TEST(TreeFileBuffer, ForeignInsertionAtMarkerOffsetDoesNotGlueTheMarker) {
 }
 
 TEST(EditSink, DeclEditsResnapInsideTheFile) {
-  auto ast = ParseMain();
-  auto& sm = ast->getSourceManager();
-  EditSink edits(ast->getASTContext(),
-                 MirrorFiles(ast->getASTContext(), {"main.cpp"}, {}));
+  MainFile file(ParseMain(), "main.cpp");
+  auto& edits = file.edits;
   edits.Describe("function 'f'");
 
-  const auto brace = RangeOf(sm, "void f() {").getEnd().getLocWithOffset(-1);
+  const auto brace =
+      RangeOf(file.sm, "void f() {").getEnd().getLocWithOffset(-1);
   ASSERT_FALSE(edits.InsertTextAfterToken(brace, "\n  int inserted;"));
 
-  TreeFileBuffer* const buffer = edits.BufferForPath("main.cpp");
-  ASSERT_NE(buffer, nullptr);
-  EXPECT_EQ(buffer->Render(),
+  EXPECT_EQ(file.buffer.Render(),
             "#line 1 \"main.cpp\"\n"
             "int one;\n"
             "void f() {\n"
@@ -515,15 +516,16 @@ TEST(EditSink, DeclEditsResnapInsideTheFile) {
 
   // A later replacement consumes changes to the last token, preserving
   // insertions at both ends, even when the replacement changes length.
-  const auto begin = RangeOf(sm, "one = 1").getBegin();
+  const auto begin = RangeOf(file.sm, "one = 1").getBegin();
   const clang::SourceRange assignment(begin, begin.getLocWithOffset(6));
   ASSERT_FALSE(edits.InsertTextBefore(begin, "/*a*/"));
   ASSERT_FALSE(edits.InsertTextAfterToken(assignment.getEnd(), "/*b*/"));
   ASSERT_FALSE(edits.ReplaceText(assignment.getEnd(), "12345"));
   ASSERT_FALSE(edits.ReplaceText(assignment, "one = 42"));
-  EXPECT_NE(buffer->Render().find("/*a*/one = 42/*b*/;"), std::string::npos);
+  EXPECT_NE(file.buffer.Render().find("/*a*/one = 42/*b*/;"),
+            std::string::npos);
   ASSERT_FALSE(edits.RemoveText(assignment));
-  EXPECT_NE(buffer->Render().find("/*a*//*b*/;"), std::string::npos);
+  EXPECT_NE(file.buffer.Render().find("/*a*//*b*/;"), std::string::npos);
 }
 
 TEST(TreeFileBuffer, GuardWrappingResnapsBothHalves) {

@@ -84,7 +84,7 @@ using MirroredFiles = std::map<std::string, std::set<clang::FileID>>;
 class EditSink {
  public:
   EditSink(clang::ASTContext& ctx, MirroredFiles files,
-           const TokenRecording* recording = nullptr);
+           const TokenRecording& recording);
   using Replacement = std::pair<clang::CharSourceRange, std::string>;
   // A variant inherits skipped-source edits inside its definition.
   // The final replacement supplies its line markers.
@@ -98,8 +98,7 @@ class EditSink {
   const auto& buffers() const { return buffers_; }
   void FlushMacroSplices();
   llvm::ArrayRef<clang::SourceRange> SkippedRanges() const {
-    if (recording_) return recording_->skipped;
-    return {};
+    return recording_.skipped;
   }
 
   void Describe(std::string construct) { construct_ = std::move(construct); }
@@ -146,13 +145,12 @@ class EditSink {
 
   clang::ASTContext& ctx_;
   clang::Rewriter rewriter_;
-  const TokenRecording* recording_;
+  const TokenRecording& recording_;
   std::map<clang::SourceLocation, ExpansionSplice> splices_;
   std::map<std::string, TreeFileBuffer> buffers_;
   // All inclusions of a mirrored file point to the same buffer. A scratch
   // variant tracks its one allowed FileID without emitting line markers.
   std::map<clang::FileID, TreeFileBuffer*> buffers_by_file_;
-  std::map<clang::FileID, std::vector<clang::syntax::Token>> unrecorded_;
   std::string construct_ = "source construct";
 };
 
