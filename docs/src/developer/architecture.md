@@ -585,9 +585,10 @@ in FIFO key order. A displaced bank uses its private bundle.
 
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. Both the selected plan and implementation candidates use
-the flattened top's FIFO declarations to constrain `q_0_Top` and
-`q_0_Top_fifo` separately. A saved floorplan alone identifies routed
-streams but lacks that distinction for co-located storage.
+the flattened top's FIFO declarations and bound frame views to
+constrain `q_0_Top` and `q_0_Top_fifo` separately. This includes frame
+banks for external lanes without a FIFO entry. A saved floorplan alone
+identifies routed streams but lacks that distinction for co-located storage.
 
 ### Route shared memory through a crossbar
 

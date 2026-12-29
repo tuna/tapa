@@ -5,7 +5,7 @@
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
 use std::rc::Rc;
 
@@ -133,9 +133,13 @@ fn region_matches<'a>(
     // A task and a FIFO can share a sanitized stem, e.g. q_0_Top and
     // q[0]_Top. Only the FIFO owns the suffixed hierarchy. Routes identify
     // split FIFOs even when rendering a persisted result without the graph.
-    let is_fifo = |key: &str| {
-        routed_streams.contains_key(key) || flat_top.is_some_and(|top| top.fifos.contains_key(key))
-    };
+    let streams = std::cell::LazyCell::new(|| {
+        flat_top
+            .into_iter()
+            .flat_map(crate::graph::stream_keys)
+            .collect::<HashSet<_>>()
+    });
+    let is_fifo = |key: &str| routed_streams.contains_key(key) || streams.contains(key);
     // Keep stems in placement order. The collision index borrows those same names.
     let names = result.regions.keys().map(String::as_str);
     let stems: Vec<_> = names.map(rtl_identifier).collect();
@@ -1007,6 +1011,42 @@ if {[llength $tapa_reset_nets]} {
                 assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo(/.*)?$"));
             }
         }
+    }
+
+    #[test]
+    fn inferred_frame_banks_own_the_suffixed_path() {
+        use crate::graph::fixtures::{arg, task_graph, typed_port};
+        use crate::graph::{FloorGraph, GraphError};
+
+        let mut lanes = typed_port("ostreams", "q", "int", 32);
+        lanes["chan_count"] = 1.into();
+        let mut frame = typed_port("oframes", "out", "int", 32);
+        frame["frame"] = 4.into();
+        let fixture = |name| {
+            task_graph(
+                "Top",
+                tapa_ir::Target::XilinxHls,
+                serde_json::json!({
+                    "Top": {"level": "upper", "ports": [lanes], "tasks": {
+                        "A": [{"name": name, "args": {}}],
+                        "B": [{"args": {"out": arg("q[0]", "oframes")}}]
+                    }},
+                    "A": {"level": "lower", "ports": []},
+                    "B": {"level": "lower", "ports": [frame]}
+                }),
+            )
+        };
+        let graph = fixture("q_0");
+        let floor = FloorGraph::build(&graph).unwrap();
+        let mut result = placement(select_device("u280", None).unwrap(), &[], Vec::new());
+        result.regions = floor.materialize_regions(&[(1, 1), (0, 0)]).unwrap();
+        let xdc = crate::render_xdc(&result, Some(&graph.tasks["Top"])).unwrap();
+        assert!(slot_section(&xdc, (1, 1)).contains("^(.*/)?q_0(/.*)?$"));
+        assert!(slot_section(&xdc, (0, 0)).contains("^(.*/)?q_0_fifo(/.*)?$"));
+        assert!(matches!(
+            FloorGraph::build(&fixture("q_0_fifo")),
+            Err(GraphError::NameConflict { name, .. }) if name == "q_0_fifo"
+        ));
     }
 
     #[test]

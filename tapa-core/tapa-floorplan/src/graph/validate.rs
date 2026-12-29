@@ -123,50 +123,43 @@ impl<'a> OccupiedNames<'a> {
         co_located: &'a [CoLocatedInstance],
     ) -> Result<Self, GraphError> {
         let mut occupied = Self::default();
-        let mut declare =
-            |name: &'a str, rtl: Cow<'a, str>, owner: NameOwner<'a>| -> Result<(), GraphError> {
-                occupied.claim(name, owner)?;
-                if name != rtl {
-                    occupied.claim(rtl, owner)?;
-                }
-                Ok(())
-            };
         for vertex in vertices {
-            let name = &vertex.name;
-            declare(name, rtl_identifier(name), NameOwner::Vertex(vertex))?;
+            let owner = NameOwner::Vertex(vertex);
+            occupied.claim(&vertex.name, owner)?;
+            if let Cow::Owned(rtl) = rtl_identifier(&vertex.name) {
+                occupied.claim(rtl, owner)?;
+            }
         }
-        // Clustering emits a storage alias in FIFO order for every
-        // placed queue or frame view. A plain port has only a logical
-        // key, even if a ring supplies an unplaced element buffer.
-        // Renamed banks claim their own physical name below.
-        let mut storage = co_located
-            .iter()
-            .filter(|a| a.apart_from.is_none() && top.fifos.contains_key(&a.name))
-            .peekable();
-        for fifo in top.fifos.keys() {
+        // Only placed queues and frame banks reserve a suffixed hierarchy.
+        // Split halves and renamed banks have their own instance names.
+        let mut streams: BTreeMap<_, _> = super::stream_keys(top).map(|key| (key, false)).collect();
+        let mut aliases = Vec::new();
+        for alias in co_located {
+            let name = alias.name.as_str();
+            if let Some(placed) = streams.get_mut(name) {
+                *placed |= alias.apart_from.is_none();
+            } else {
+                aliases.push(name);
+            }
+        }
+        for (fifo, placed) in streams {
             // Codegen rewrites only an array index. XDC needs the exact
             // resulting spelling to be a legal Verilog identifier.
             let rtl = [rtl_array_name(fifo).as_ref(), "_fifo"].concat();
             if rtl_identifier(&rtl) != rtl {
                 return Err(GraphError::UnrepresentableStreamName {
-                    fifo: fifo.clone(),
+                    fifo: fifo.to_owned(),
                     rtl,
                 });
             }
-            let name = if storage.next_if(|a| a.name == *fifo).is_some() {
-                Cow::Owned(rtl)
-            } else {
-                Cow::Borrowed(fifo.as_str())
-            };
-            declare(fifo, name, NameOwner::Stream(fifo))?;
-        }
-        debug_assert_eq!(storage.count(), 0, "storage aliases must follow FIFO order");
-        for alias in co_located {
-            let name = &alias.name;
-            // A FIFO's own co-location alias belongs to its stream.
-            if !top.fifos.contains_key(name) {
-                declare(name, rtl_identifier(name), NameOwner::Alias(name))?;
+            let owner = NameOwner::Stream(fifo);
+            occupied.claim(fifo, owner)?;
+            if placed {
+                occupied.claim(rtl, owner)?;
             }
+        }
+        for name in aliases {
+            occupied.claim(name, NameOwner::Alias(name))?;
         }
         Ok(occupied)
     }
