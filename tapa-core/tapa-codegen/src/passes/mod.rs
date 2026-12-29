@@ -4,7 +4,6 @@
 pub mod async_mmap;
 mod axi_pipeline;
 mod children;
-mod cleanup;
 mod controllers;
 mod distributed_control;
 mod fifos;
@@ -21,6 +20,7 @@ use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task};
+use tapa_protocol::{HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
@@ -304,16 +304,10 @@ pub fn instrument_task<'g>(
         for (&name, conn) in &mut connections {
             conn.arg_name = source.controls.memory(name);
         }
-        let module = parent.insert(MutableModule::from_interface(source.module.clone()));
-        let reset_n = distributed
-            .as_ref()
-            .map(DistributedControlPlan::fabric_reset_n);
-        // The original signals identify the control slave's pins. Rebuild
-        // its internal connections separately from the public interface.
-        if wires.control_s_axi {
-            module.inner.signals.clear();
-        }
-        cleanup::cleanup_hls_artifacts(module);
+        let module = parent.insert(MutableModule::from_upper_task(
+            source.module,
+            wires.control_s_axi,
+        ));
         let mut pins = if wires.top {
             let find = |key: &str| interfaces.declarations.port(name, key);
             module
@@ -324,7 +318,15 @@ pub fn instrument_task<'g>(
         } else {
             frames::thread_views(module, task, source, &wires.bindings)?
         };
-        cleanup::drive_reset(&mut pins, reset_n)?;
+        let attribute = pins.require_wire(HANDSHAKE_RST, 1)?;
+        let reset_n = if let Some(plan) = &distributed {
+            // Replicate the distributed fabric reset driver locally in each SLR.
+            *attribute = Some("max_fanout = 256".to_owned());
+            Expr::ident(plan.fabric_reset_n())
+        } else {
+            Expr::ident(HANDSHAKE_RST_N)
+        };
+        pins.drive(HANDSHAKE_RST, Expr::logical_not(reset_n));
         Some(pins)
     } else {
         None
@@ -389,7 +391,7 @@ fn clocked(module: &str, name: impl Into<String>, reset: &str) -> ModuleInstance
     unit.ports.reserve(10);
     unit.ports.extend([
         PortArg::signal("clk", tapa_protocol::HANDSHAKE_CLK),
-        PortArg::signal(reset, tapa_protocol::HANDSHAKE_RST),
+        PortArg::signal(reset, HANDSHAKE_RST),
     ]);
     unit
 }

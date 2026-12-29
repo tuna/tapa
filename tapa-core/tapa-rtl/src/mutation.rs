@@ -232,6 +232,36 @@ impl MutableModule {
         }
     }
 
+    /// Rebuild an upper task from the typed HLS interface. Its body drives
+    /// no outputs after replacement. A generated AXI-Lite slave owns all
+    /// internal signals in its shell.
+    #[must_use]
+    pub fn from_upper_task(module: &VerilogModule, control_s_axi: bool) -> Self {
+        let mut upper = Self::from_interface(VerilogModule {
+            name: module.name.clone(),
+            fifos: module.fifos.clone(),
+            leaf_ports: module.leaf_ports.clone(),
+            ports: module.ports.clone(),
+            parameters: module.parameters.clone(),
+            signals: if control_s_axi {
+                Vec::new()
+            } else {
+                module.signals.clone()
+            },
+            port_syntax: BTreeMap::new(),
+            signal_syntax: BTreeMap::new(),
+            original: module.original.clone(),
+        });
+        upper.cleanup_hls_artifacts();
+        upper.demote_output_port_regs_to_wires();
+        for signal in &mut upper.inner.signals {
+            if crate::module::is_handshake_output(&signal.name) {
+                signal.kind = SignalKind::Wire;
+            }
+        }
+        upper
+    }
+
     /// Index the current declarations once for a batch of ports and wires.
     pub fn declarations(&mut self) -> Declarations<'_> {
         let (ports, signals) = (&mut self.inner.ports, &mut self.inner.signals);
@@ -273,13 +303,14 @@ impl MutableModule {
         self.inner
             .port_syntax
             .retain(|_, s| s.kind != Some(SignalKind::Reg));
-        let output_ports: BTreeSet<_> = self
-            .inner
-            .ports
-            .iter()
-            .filter(|p| p.direction == Direction::Output)
-            .map(|p| identifier(&p.name))
-            .collect();
+        let output_ports = LazyCell::new(|| {
+            self.inner
+                .ports
+                .iter()
+                .filter(|p| p.direction == Direction::Output)
+                .map(|p| identifier(&p.name))
+                .collect::<HashSet<_>>()
+        });
         self.inner
             .signals
             .retain(|s| !(s.kind == SignalKind::Reg && output_ports.contains(identifier(&s.name))));
