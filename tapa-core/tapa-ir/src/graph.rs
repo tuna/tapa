@@ -527,9 +527,9 @@ impl TaskGraph {
         ring: bool,
     ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
         let mut indexes = BTreeMap::new();
-        // Each visited task has one contiguous range of results, indexed
-        // like its forwarding edges. A cached miss is distinct from unvisited.
-        let mut resolved = Vec::new();
+        // Each visited task gets a sorted range of edges. Cache a miss on
+        // entry to break cycles, then replace it if we reach a frame.
+        let mut edges = Vec::new();
         let mut path = Vec::new();
         move |task, port, mut declaration| {
             path.clear();
@@ -555,37 +555,33 @@ impl TaskGraph {
                 if leaf || !own.cat.is_stream() {
                     return None;
                 }
-                let (base, edges) = links.get_or_insert_with(|| {
-                    let base = resolved.len();
-                    let named = || {
-                        def.arguments()
-                            .filter_map(|((child, ..), pin, arg)| Some((arg.name()?, child, pin)))
-                    };
-                    let mut edges = Vec::with_capacity(named().count());
-                    edges.extend(named());
-                    edges.sort_unstable_by_key(|e| e.0);
-                    resolved.resize(base + edges.len(), None);
-                    (base, edges)
+                let range = links.get_or_insert_with(|| {
+                    let start = edges.len();
+                    edges.reserve(def.named_arguments().count());
+                    edges.extend(
+                        def.named_arguments()
+                            .map(|(name, _, child, pin)| (name, child, pin, None)),
+                    );
+                    edges[start..].sort_unstable_by_key(|e| e.0);
+                    start..edges.len()
                 });
-                let i = edges.partition_point(|e| e.0 < port);
-                // A stream has one endpoint in this direction. Before
-                // validation, an ambiguous binding cannot establish a frame.
-                let &(source, child, pin) = edges.get(i)?;
-                if source != port || edges.get(i + 1).is_some_and(|e| e.0 == port) {
+                let row = &edges[range.clone()];
+                let i = row.partition_point(|e| e.0 < port);
+                let &(source, child, pin, known) = row.get(i)?;
+                // Even before validation, only a unique binding determines a frame.
+                if source != port || row.get(i + 1).is_some_and(|e| e.0 == port) {
                     return None;
                 }
-                let id = *base + i;
-                // A miss is final unless we reach a frame. This also
-                // terminates a cycle in an unchecked graph.
-                if let Some(known) = resolved[id] {
-                    break known?;
+                if let Some(frame) = known {
+                    break frame?;
                 }
-                resolved[id] = Some(None);
+                let id = range.start + i;
+                edges[id].3 = Some(None);
                 path.push(id);
                 next = (child, pin);
             };
             for &id in &path {
-                resolved[id] = Some(Some(frame));
+                edges[id].3 = Some(Some(frame));
             }
             Some(frame)
         }
@@ -610,8 +606,8 @@ impl TaskGraph {
         // a last lane near u32::MAX can be reached in numeric order.
         let mut lanes = std::cell::LazyCell::new(|| {
             let mut lanes = HashMap::<_, Vec<_>>::new();
-            for (base, i) in top.arguments().filter_map(|(_, _, arg)| {
-                let (base, digits) = arg.name()?.strip_suffix(']')?.rsplit_once('[')?;
+            for (base, i) in top.named_arguments().filter_map(|(name, ..)| {
+                let (base, digits) = name.strip_suffix(']')?.rsplit_once('[')?;
                 Some((base, crate::port::channel_index(digits)?))
             }) {
                 lanes.entry(base).or_default().push(i);
@@ -857,7 +853,7 @@ impl TaskGraph {
     }
 }
 
-type Forwarding<'g> = (&'g str, ArgCategory, &'g str, &'g str);
+type Forwarding<'g> = (&'g str, ArgCategory, &'g String, &'g String);
 
 impl<'g> PortDeclarations<'g> {
     fn check_wiring(
@@ -1129,14 +1125,20 @@ impl<'g> PortBinding<'g> {
 }
 
 impl Task {
-    /// A nested call must supply the name and kind its body forwards. A local
-    /// queue owns its stream bindings, and unused lanes need no binding.
+    // Keep the sort key as a slice. The two destination keys need one pointer each.
+    fn named_arguments(&self) -> impl Iterator<Item = Forwarding<'_>> {
+        self.tasks.iter().flat_map(|(child, calls)| {
+            calls
+                .iter()
+                .flat_map(|call| &call.args)
+                .filter_map(move |(pin, arg)| Some((arg.name()?, arg.cat, child, pin)))
+        })
+    }
+
+    /// A nested call must supply the name and kind its body forwards.
     fn forwarded_arguments(&self) -> impl Iterator<Item = Forwarding<'_>> {
-        self.arguments().filter_map(|((child, ..), port, arg)| {
-            let name = arg.name()?;
-            let local =
-                arg.cat.is_stream() && self.fifos.get(name).is_some_and(|f| f.depth.is_some());
-            (!local).then_some((name, arg.cat, child, port))
+        self.named_arguments().filter(|(name, cat, ..)| {
+            !cat.is_stream() || self.fifos.get(*name).is_none_or(|f| f.depth.is_none())
         })
     }
 
