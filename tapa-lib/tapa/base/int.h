@@ -213,12 +213,12 @@ struct limbs {
   // as in x(hi, lo) = x. They copy toward higher bits, so start at the top.
   template <typename A>
   void copy_bits(int lo, int hi, const A& x, int64_t from) {
-    // Split even a negative offset into a whole number of limbs and a
-    // right shift of 0 to 63 bits. The low limb of each pair becomes
-    // the high limb of the next, so read each source limb only once.
+    // Clear the low bits before division to round negative offsets down.
+    // The low limb of each pair becomes the high limb of the next, so
+    // read each source limb only once.
     const auto offset = from - lo;
-    const int bits = static_cast<uint64_t>(offset) & 63;
-    const int whole = static_cast<int>((offset - bits) / 64);
+    const int bits = offset & 63;
+    const int whole = static_cast<int>((offset & ~int64_t{63}) / 64);
     const int first = lo >> 6, last = hi >> 6;
     uint64_t high = bits ? x.extended_limb(last + whole + 1) : 0;
     for (int li = last; li >= first; --li) {
@@ -511,22 +511,13 @@ class int_base {
   // Equality and ordering use the same promoted bit patterns. Opposite
   // signs decide the result immediately when the common type is signed.
   template <int W2, bool S2>
-  static constexpr bool compare_is_signed() {
-    return rtype<W, S, W2, S2>::kCommonSigned;
-  }
-
-  template <int W2, bool S2>
   int compare(const int_base<W2, S2>& x) const {
-    if constexpr (compare_is_signed<W2, S2>()) {
+    using promotion = rtype<W, S, W2, S2>;
+    if constexpr (promotion::kCommonSigned) {
       const bool a = S && negative();
       if (a != (S2 && x.negative())) return a ? -1 : 1;
     }
-    return compare_values(x);
-  }
-
-  template <int W2, bool S2>
-  int compare_values(const int_base<W2, S2>& x) const {
-    using C = internal::limbs<rtype<W, S, W2, S2>::kCommonWidth>;
+    using C = internal::limbs<promotion::kCommonWidth>;
     return internal::compare_limbs(*this, x, C::count, C::top_mask);
   }
 
@@ -615,19 +606,6 @@ class int_base {
   bool negative() const { return get_bit(W - 1); }
   bool is_zero() const { return !or_reduce(); }
 
-  // The vendor reads ap_int and ap_uint shift magnitudes through a 32-bit
-  // accessor. Apply the same rule to native counts in software simulation.
-  uint32_t shift_count() const {
-    const auto low = static_cast<uint32_t>(to_uint64());
-    return S && negative() ? -low : low;
-  }
-
-  template <int N>
-  void extend_to(uint64_t (&out)[N]) const {
-    static_assert(N >= storage::count, "extension target too narrow");
-    for (int li = 0; li < N; ++li) out[li] = extended_limb(li);
-  }
-
   // Only integer reads extend the sign above W. Raw limbs read as unsigned.
   uint64_t extended_limb(int li) const { return v_.extended_limb(li, S); }
 
@@ -664,9 +642,12 @@ class int_base {
 
   template <int W2, bool S2>
   int_base& shift(const int_base<W2, S2>& count, bool left) {
-    // A left shift reads from below bit zero. Widen before negating.
-    const int64_t n = count.shift_count();
-    v_ = storage::read(*this, left != (S2 && count.negative()) ? -n : n);
+    // HLS uses the low 32 bits of the magnitude. Widen before negating
+    // the offset for a left shift, which reads from below bit zero.
+    const bool reverse = S2 && count.negative();
+    auto n = static_cast<uint32_t>(count.to_uint64());
+    if (reverse) n = -n;
+    v_ = storage::read(*this, left != reverse ? -int64_t{n} : n);
     return *this;
   }
 
