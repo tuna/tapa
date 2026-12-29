@@ -222,18 +222,8 @@ impl Task {
     /// win over indexed stream channels, including an expanded memory port
     /// whose name already has an index.
     pub fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
-        let find = self.ordered_ports();
-        move |name| find(name).map(|(_, port)| port)
-    }
-
-    /// As for [`Self::indexed_ports`], also return the declaration's
-    /// position. Every channel of an array has the same position.
-    pub fn ordered_ports<'a>(&'a self) -> impl Fn(&str) -> Option<(usize, &'a Port)> {
-        let ports = port_map(self.ports.iter().enumerate());
-        move |name| {
-            let (index, port, _) = resolve_binding(name, |key| ports.get(key).copied())?;
-            Some((index, port))
-        }
+        let ports = port_map(self.ports.iter().map(|port| ((), port)));
+        move |name| resolve_port(name, |key| ports.get(key).map(|&((), port)| port))
     }
 
     /// Resolve an instance's port name to its declaration. Exact declarations
