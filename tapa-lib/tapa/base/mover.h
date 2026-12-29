@@ -18,9 +18,9 @@ namespace internal {
 // Forwards each read request to `mem` and its data back, in request order,
 // until the end request, then returns once the data already requested has
 // gone out.
-template <typename T, typename Beat = T>
+template <typename T>
 void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
-                 tapa::ostream<Beat>& data) {
+                 tapa::ostream<memory_beat<T>>& data) {
   // Two counters, not one difference, so neither update waits on the other.
   int64_t requested = 0;  // elements requested
   int64_t sent = 0;       // elements sent back
@@ -40,7 +40,7 @@ void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
     }
     T value;
     if (!data.full() && mem.read_data.try_read(value)) {
-      data.write(::tapa::bit_cast<Beat>(value));
+      data.write(::tapa::bit_cast<memory_beat<T>>(value));
       ++sent;
     }
   }
@@ -49,7 +49,7 @@ void serve_reads(tapa::async_mmap<T>& mem, tapa::istream<burst>& requests,
 // The write responses of a body that never reads them.
 struct no_responses {
   bool full() const { return false; }
-  void write(uint32_t) {}
+  void write(uint32_t) const {}
 };
 
 // Forwards each write request, read from `requests` with its data right
@@ -58,9 +58,11 @@ struct no_responses {
 // written is acknowledged. The narrower of a header and an element takes a
 // single beat. Assemble the wider one across iterations to keep draining
 // responses even when the request stream stalls in the middle of a value.
-template <typename T, typename Responses, typename Beat = write_beat<T>>
-void forward_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests,
-                    Responses& responses) {
+template <typename T, typename Responses = const no_responses>
+void serve_writes(tapa::async_mmap<T>& mem,
+                  tapa::istream<write_beat<T>>& requests,
+                  Responses& responses = {}) {
+  using Beat = write_beat<T>;
   typename bulk_layout<Beat, burst>::elements header;
   typename bulk_layout<Beat, T>::elements data;
   unsigned part = 0;      // beats of the current header or element
@@ -110,18 +112,6 @@ void forward_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests,
       pending = uint16_t{ack} + 1;
     }
   }
-}
-
-template <typename T, typename Beat = write_beat<T>>
-void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests,
-                  tapa::ostream<uint32_t>& responses) {
-  forward_writes(mem, requests, responses);
-}
-
-template <typename T, typename Beat = write_beat<T>>
-void serve_writes(tapa::async_mmap<T>& mem, tapa::istream<Beat>& requests) {
-  no_responses responses;
-  forward_writes(mem, requests, responses);
 }
 
 }  // namespace internal

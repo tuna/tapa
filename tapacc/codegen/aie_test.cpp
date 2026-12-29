@@ -310,9 +310,10 @@ TEST(AieTest, SharedTemplateAndMoversKeepTheirPayloadAcrossNamespaces) {
   EXPECT_THAT(
       code,
       HasSubstr("ostream<tapa::internal::memory_beat<::device::Word>>& data"));
-  EXPECT_THAT(code,
-              HasSubstr("istream<tapa::internal::write_beat<tapa::internal::"
-                        "memory_beat<::device::Word>>>& requests"));
+  EXPECT_THAT(
+      code,
+      HasSubstr(
+          "istream<tapa::internal::write_beat<::device::Word>>& requests"));
 }
 
 // An AI Engine top keeps its graph's definition, and also gets the HLS stub

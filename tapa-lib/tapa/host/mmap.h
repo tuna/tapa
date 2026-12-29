@@ -166,7 +166,7 @@ class async_mmap {
   friend struct internal::accessor;
 
   using Wire = internal::memory_beat<T>;
-  using WriteBeat = internal::write_beat<Wire>;
+  using WriteBeat = internal::write_beat<T>;
 
   // End the request stream after the task returns. Deliver every pending
   // read before the relay exits.

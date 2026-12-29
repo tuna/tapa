@@ -217,8 +217,9 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
     } else if (IsInputStream(port.kind) == writes) {
       // The data-carrying stream transports whole memory words. A short
       // write beat must even preserve header bits in the payload's padding.
-      type = "tapa::internal::memory_beat<" + payload + ">";
-      if (writes) type = "tapa::internal::write_beat<" + type + ">";
+      type = (writes ? "tapa::internal::write_beat<"
+                     : "tapa::internal::memory_beat<") +
+             payload + ">";
     }
     params.push_back(std::string("tapa::") + TapaTypeName(port.kind) + "<" +
                      type + ">& " + port.name);
