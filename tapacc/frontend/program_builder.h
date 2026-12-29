@@ -191,6 +191,7 @@ class ProgramBuilder {
       return Get(func).second;
     }
     Function& Bind(const clang::FunctionDecl* func);
+    bool NeedsReplay() const { return !index_; }
     // Only the exact redeclaration chain of a bound task owns its edits.
     const Binding* Source(const clang::FunctionDecl* decl) const {
       const auto* canonical = decl->getCanonicalDecl();

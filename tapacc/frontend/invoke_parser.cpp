@@ -759,16 +759,17 @@ bool ProgramBuilder::ParseTaskBody(const SourceFunction& source, Function& task,
         return llvm::isa<clang::DeclStmt>(stmt);
       });
 
-  // Arguments may shift across TUs, but the owner's own arity must agree.
+  // Only a fresh AST can disagree with the indexed owner.
   bool complete = source.invalid_chain.isInvalid();
   auto next = edges.begin();
   InvokeArguments::Positions positions;
   for (const auto& call : source.DirectCalls()) {
     if (!complete || uc.HasFatalError()) break;
-    InvokeArguments args(call.invoke, source.decl, call.callee, positions,
-                         spellings_);
     if (next == edges.end() || next->arity != call.invoke->getNumArgs() ||
-        !next->Merge(tu.Lookup(call.callee).task, args)) {
+        (tu.NeedsReplay() &&
+         !next->Merge(
+             tu.Lookup(call.callee).task,
+             {call.invoke, source.decl, call.callee, positions, spellings_}))) {
       complete = false;
       break;
     }
