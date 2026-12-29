@@ -261,6 +261,11 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
       float tile[16];
       (src).read_addr.write({0, n});
       (src).read_data.read(tile, 16);
+      if constexpr (false) {
+        float scratch[8192] = {};
+        src.write_addr.write({0, 16});
+        src.write_data.write(scratch, 16);
+      }
       (dst).write_addr.write({0, 16});
       (dst).write_data.write(tile, 16);
     }
@@ -270,6 +275,7 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
   )cpp");
   ASSERT_TRUE(run.ok);
   const auto tasks = run.GraphTasks();
+  EXPECT_EQ(tasks["Scale"]["aie_stack_bytes"], 16 * 4);
   EXPECT_EQ(tasks["Scale"]["ports"][0]["aie_movers"],
             nlohmann::json({{"reads", "tapa_mover_Scale_src_reads"}}));
   EXPECT_EQ(tasks["Scale"]["ports"][1]["aie_movers"],
@@ -701,6 +707,18 @@ TEST(AieTest, IneligibleConstructsAreRejectedAtTheirSite) {
          void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
            for (int i = 0; i < n; ++i) c.write(a.read());
            c.close();
+         })cpp",
+       "'close' in AI Engine task 'Add' has no AI Engine form"},
+      // Even a discarded branch must resolve nondependent names.
+      {"discarded_close", R"cpp(
+         template <bool End>
+         void Finish(tapa::ostream<float>& out) {
+           if constexpr (End) out.close();
+         }
+         [[tapa::target("aie")]]
+         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
+           for (int i = 0; i < n; ++i) c.write(a.read());
+           Finish<false>(c);
          })cpp",
        "'close' in AI Engine task 'Add' has no AI Engine form"},
       // The code the task calls runs on the AI Engine too.

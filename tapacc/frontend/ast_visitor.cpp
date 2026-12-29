@@ -18,6 +18,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -25,6 +26,7 @@
 #include "build_program.h"
 #include "classify.h"
 #include "diag.h"
+#include "discover.h"
 #include "program_builder.h"
 
 namespace tapa::cc {
@@ -45,41 +47,23 @@ class AstVisitor : public clang::RecursiveASTVisitor<AstVisitor> {
   }
   virtual bool VisitVarDecl(clang::VarDecl*) { return true; }
   virtual bool VisitDeclRefExpr(clang::DeclRefExpr*) { return true; }
-  virtual bool VisitCallExpr(clang::CallExpr*) = 0;
-  virtual bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr*) {
-    return true;
-  }
-  virtual bool VisitCXXConstructExpr(clang::CXXConstructExpr*) { return true; }
 
   // A body analysis can skip a member's base or a discarded branch.
   virtual bool TraverseMemberExpr(clang::MemberExpr* member,
                                   DataRecursionQueue* queue = nullptr) {
     return RecursiveASTVisitor::TraverseMemberExpr(member, queue);
   }
-  virtual bool TraverseIfStmt(clang::IfStmt* stmt,
-                              DataRecursionQueue* queue = nullptr) {
-    return RecursiveASTVisitor::TraverseIfStmt(stmt, queue);
-  }
-};
 
-// Visit explicit arguments by formal position, including constructors.
-// Initializers are part of a constructor's execution, ahead of its body.
-class CallVisitor : public AstVisitor {
- public:
   using Args = llvm::ArrayRef<clang::Expr*>;
+  explicit AstVisitor(const clang::ASTContext& ctx) : ctx(ctx) {}
+  const clang::ASTContext& ctx;
 
-  virtual void Follow(const clang::FunctionDecl*, Args) = 0;
+  virtual void Follow(const clang::FunctionDecl*, Args) {}
   virtual void EnterBody(const clang::FunctionDecl*) {}
-  virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) = 0;
+  virtual bool SelectBranch(clang::IfStmt*) { return true; }
+  virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) {}
 
-  bool VisitCXXMemberCallExpr(clang::CXXMemberCallExpr* call) override {
-    const auto* method = call->getMethodDecl();
-    if (method && method->getDeclName().isIdentifier())
-      MemberCall(call, method->getName());
-    return true;
-  }
-
-  bool VisitCallExpr(clang::CallExpr* call) override {
+  virtual bool VisitCallExpr(clang::CallExpr* call) {
     const auto* callee = call->getDirectCallee();
     if (!callee) return true;
     Args args(call->getArgs(), call->getNumArgs());
@@ -90,12 +74,28 @@ class CallVisitor : public AstVisitor {
         method->isImplicitObjectMemberFunction())
       args = args.drop_front();
     Follow(callee, args);
+    if (method && method->getDeclName().isIdentifier())
+      if (auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call))
+        MemberCall(member, method->getName());
     return true;
   }
 
-  bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) override {
+  bool VisitCXXConstructExpr(clang::CXXConstructExpr* call) {
     Follow(call->getConstructor(), {call->getArgs(), call->getNumArgs()});
     return true;
+  }
+
+  // A constexpr if still executes its initializer. Its discarded arm
+  // needs no stack or movers and cannot close or forward a stream.
+  bool TraverseIfStmt(clang::IfStmt* stmt,
+                      DataRecursionQueue* queue = nullptr) {
+    if (stmt->isConstexpr() && SelectBranch(stmt)) {
+      if (const auto active = stmt->getNondiscardedCase(ctx))
+        return TraverseStmt(stmt->getInit(), queue) &&
+               TraverseStmt(stmt->getConditionVariableDeclStmt(), queue) &&
+               TraverseStmt(*active, queue);
+    }
+    return RecursiveASTVisitor::TraverseIfStmt(stmt, queue);
   }
 
   // A fresh callee waits until the current body has been visited. A long
@@ -141,12 +141,37 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 // The AI Engine compiler inlines callees and constructors into the kernel.
 // Check stream operations and count local storage once per definition.
 // Only the kernel's formal memory ports can name PL movers.
-class KernelVisitor final : public CallVisitor {
+class KernelVisitor final : public AstVisitor {
  public:
   KernelVisitor(const clang::FunctionDecl* def, const TaskModel& task)
-      : def_(def), task_(task), ctx_(def->getASTContext()) {}
+      : AstVisitor(def->getASTContext()), def_(def), task_(task) {}
 
   uint64_t bytes = 0;
+
+  void EnterBody(const clang::FunctionDecl* def) override { current_ = def; }
+
+  bool SelectBranch(clang::IfStmt* stmt) override {
+    // Even a discarded arm must have valid nondependent names. Clang
+    // can drop that arm from an instantiation, so check its pattern.
+    if (const auto* pattern = current_->getTemplateInstantiationPattern())
+      syntax_.insert(pattern);
+    else if (active_ && IsLiteralCondition(stmt))
+      syntax_.insert(current_);
+    else
+      return false;
+    return active_;
+  }
+
+  void Analyze() {
+    Follow(def_);
+    TraverseBodies();
+    // Check source last. Shared callees have already contributed storage.
+    active_ = false;
+    for (size_t i = 0; i < syntax_.size(); ++i) {
+      QueueBody(syntax_[i]);
+      TraverseBodies();
+    }
+  }
 
   // In a repeated definition only the kernel body can refer to its
   // parameters. A helper sees the whole interface at the call site.
@@ -171,8 +196,9 @@ class KernelVisitor final : public CallVisitor {
     if (!replay_.empty()) return;
     const auto* object = call->getImplicitObjectArgument();
     if (!object || !IsStream(ClassifyTapaType(object->getType()))) return;
-    if (const char* problem = AieStreamOpProblem(op, call->getNumArgs())) {
-      ErrorAt(ctx_, call->getExprLoc(),
+    if (const char* problem = AieStreamOpProblem(op, call->getNumArgs());
+        problem && reported_.insert(call->getExprLoc()).second) {
+      ErrorAt(ctx, call->getExprLoc(),
               "'%0' in AI Engine task '%1' has no AI Engine form: %2")
           << op << task_.name << problem;
     }
@@ -182,12 +208,12 @@ class KernelVisitor final : public CallVisitor {
     const clang::QualType type = var->getType();
     // Clang visits a lambda both at its definition and through operator().
     // Only concrete declarations occupy storage, once per specialization.
-    if (var->isLocalVarDecl() && !var->isStaticLocal() &&
+    if (active_ && var->isLocalVarDecl() && !var->isStaticLocal() &&
         !var->getDeclContext()->isDependentContext() &&
         !type->isDependentType() && !type->isIncompleteType() &&
         type->isConstantSizeType() && visited_.insert(var).second) {
       bytes +=
-          static_cast<uint64_t>(ctx_.getTypeSizeInChars(type).getQuantity());
+          static_cast<uint64_t>(ctx.getTypeSizeInChars(type).getQuantity());
     }
     return true;
   }
@@ -207,7 +233,7 @@ class KernelVisitor final : public CallVisitor {
         return true;
       }
     }
-    return CallVisitor::TraverseMemberExpr(member, queue);
+    return AstVisitor::TraverseMemberExpr(member, queue);
   }
 
   bool VisitDeclRefExpr(clang::DeclRefExpr* ref) override {
@@ -221,7 +247,7 @@ class KernelVisitor final : public CallVisitor {
 
  private:
   AieMemory::Channels* Memory(const clang::DeclRefExpr* ref) {
-    if (!ref) return nullptr;
+    if (!active_ || !ref) return nullptr;
     const auto* param = llvm::dyn_cast<clang::ParmVarDecl>(ref->getDecl());
     if (!param || param->getDeclContext() != def_) return nullptr;
     auto* memory = task_.Parameter(param).aie_memory;
@@ -233,7 +259,10 @@ class KernelVisitor final : public CallVisitor {
   std::vector<AieMemory::Channels> replay_;
   const clang::FunctionDecl* def_;
   const TaskModel& task_;
-  const clang::ASTContext& ctx_;
+  std::set<clang::SourceLocation> reported_;
+  bool active_ = true;
+  const clang::FunctionDecl* current_ = def_;
+  llvm::SmallSetVector<const clang::FunctionDecl*, 4> syntax_;
   llvm::SmallPtrSet<const clang::Decl*, 8> visited_;
 };
 
@@ -285,13 +314,16 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
     const clang::ASTContext& ctx, const std::set<clang::FileID>& files,
     std::vector<const clang::FunctionDecl*>* instantiated, CallCheck check) {
   struct Collector final : AstVisitor {
-    Collector(const clang::SourceManager& sm,
+    Collector(const clang::ASTContext& ctx,
               const std::set<clang::FileID>& files,
               std::vector<const clang::FunctionDecl*>* instantiated,
               CallCheck check)
-        : sm(sm), files(files), instantiated(instantiated), check(check) {}
+        : AstVisitor(ctx),
+          files(files),
+          instantiated(instantiated),
+          check(check) {}
 
-    const clang::SourceManager& sm;
+    bool SelectBranch(clang::IfStmt*) override { return false; }
     const std::set<clang::FileID>& files;
     std::vector<const clang::FunctionDecl*>* instantiated;
     CallCheck check;
@@ -325,11 +357,12 @@ std::vector<const clang::FunctionDecl*> CollectSourceFunctions(
     }
 
     bool InSource(const clang::Decl* decl) const {
+      const auto& sm = ctx.getSourceManager();
       const auto loc = decl->getLocation();
       return loc.isValid() &&
              files.count(sm.getFileID(sm.getExpansionLoc(loc)));
     }
-  } collector{ctx.getSourceManager(), files, instantiated, check};
+  } collector{ctx, files, instantiated, check};
   collector.TraverseDecl(ctx.getTranslationUnitDecl());
   return std::move(collector.decls);
 }
@@ -349,8 +382,7 @@ void ProgramBuilder::FillAieTask(Function& task,
   CheckAiePorts(def, task);
   if (!task.IsAieKernel()) return;
   KernelVisitor kernel(def, task);
-  kernel.Follow(def);
-  kernel.TraverseBodies();
+  kernel.Analyze();
   task.aie_stack_bytes =
       static_cast<uint32_t>(std::min<uint64_t>(kernel.bytes, UINT32_MAX));
   for (const auto& port : task.ports) {
@@ -369,11 +401,10 @@ void ProgramBuilder::FillAieTask(Function& task,
 }
 
 void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
-  struct Visitor final : CallVisitor {
+  struct Visitor final : AstVisitor {
     Visitor(StreamCloses& graph, clang::ASTContext& ctx)
-        : graph(graph), ctx(ctx), names(ctx) {}
+        : AstVisitor(ctx), graph(graph), names(ctx) {}
     StreamCloses& graph;
-    const clang::ASTContext& ctx;
     clang::ASTNameGenerator names;
     llvm::SmallDenseMap<const clang::FunctionDecl*, Parameters*> seen;
     Parameters* current = nullptr;
@@ -456,17 +487,6 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
         for (auto& port : ports) port.second = lane;
       }
       return ports;
-    }
-
-    // A constexpr if still executes its initializer. Only a discarded
-    // branch cannot close a stream or pass one to a helper.
-    bool TraverseIfStmt(clang::IfStmt* stmt,
-                        DataRecursionQueue* queue) override {
-      if (const auto active = stmt->getNondiscardedCase(ctx))
-        return TraverseStmt(stmt->getInit()) &&
-               TraverseStmt(stmt->getConditionVariableDeclStmt()) &&
-               TraverseStmt(*active);
-      return CallVisitor::TraverseIfStmt(stmt, queue);
     }
 
     bool VisitVarDecl(clang::VarDecl* var) override {

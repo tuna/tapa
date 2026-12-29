@@ -121,6 +121,12 @@ a top if they run outside XRT.
 | `[[tapa::tripcount(min, max)]]` on a loop | Lowered to `chess_loop_range(min, max)`. HLS only reports the range, but the AI Engine compiler optimizes on it. A loop that runs fewer than `min` or more than `max` times is undefined behavior on the AI Engine. |
 | HLS-only attributes such as `partition`, `dependence` and `flatten` | Ignored with a remark. They still affect the PL build. The AI Engine compiler does not merge loop nests, so `flatten` has nothing to control there. |
 
+When `if constexpr` tests a Boolean or integer literal, TAPA excludes the
+discarded arm from stack and memory mover estimates. The initializer still
+runs. In ordinary functions TAPA budgets both arms of other conditions.
+In templates it follows the instantiated body. The AI Engine compiler must
+still resolve nondependent names such as `out.close()` in discarded code.
+
 ### Frame and record transfers
 
 DMA fills or drains [frame ports](../concepts/streams.md#frame-ports).
