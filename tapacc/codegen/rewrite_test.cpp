@@ -668,6 +668,15 @@ TEST(Rewrite, PipelineOnDeclarationIsRejected) {
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
   EXPECT_THAT(run.diags.front(), HasSubstr("on a function declaration"));
 
+  const auto late = Analyze("late", R"cpp(
+    void Top() {}
+#define PIPELINE [[tapa::pipeline(2)]]
+    PIPELINE void Top();
+  )cpp");
+  EXPECT_FALSE(late.ok);
+  EXPECT_THAT(late.diags,
+              ::testing::Contains(HasSubstr("on a function declaration")));
+
   for (const std::string attr :
        {"[[ta\\\npa::pipeline]]", "__attribute__((__tapa_pipeline__))"}) {
     const auto invalid =
@@ -1260,6 +1269,15 @@ TEST(Rewrite, TargetOnADeclarationApplies) {
   ASSERT_TRUE(run.ok);
   EXPECT_EQ(run.GraphTasks()["Model"]["synth"], "ignore");
   EXPECT_THAT(run.files.at("decl.h"), Not(HasSubstr("tapa::target")));
+
+  const auto late = Analyze("late", R"cpp(
+    void Leaf() {}
+    void Top() { tapa::task().invoke(Leaf); }
+#define CUSTOM [[tapa::target("ignore")]]
+    CUSTOM void Leaf();
+  )cpp");
+  ASSERT_TRUE(late.ok);
+  EXPECT_EQ(late.GraphTasks()["Leaf"]["synth"], "ignore");
 }
 
 TEST(Rewrite, ConflictingTargetsOnDeclarationsAreAnError) {

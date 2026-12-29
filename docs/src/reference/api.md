@@ -1096,7 +1096,8 @@ tokens.
 #### Loops and regions
 
 Place `pipeline` and `unroll` directly on the intended loop. `pipeline`
-can also apply to a function. To restrict `tripcount`, `flatten`,
+can also apply to a function definition. A forward declaration has no
+body to pipeline. To restrict `tripcount`, `flatten`,
 `latency`, `dependence` or `balance` to a region, apply it to a bare
 block or a braced `if` without an `else`.
 
@@ -1141,11 +1142,11 @@ pragma.
 | `[[tapa::target("aie")]]` | Run the task on the Versal AI Engine array. On an upper task it is the default for the tasks below it that have no target of their own. See [AI Engine Tasks](../howto/aie.md). |
 
 You can specify `target`, `frame`, and `ring` on any declaration of a task,
-including a declaration in another translation unit. TAPA matches parameters
-by position, even if a forward declaration renames them or omits their
-names. A frame size on a function parameter pack applies to every port in
-its expansion. If you specify any of these attributes more than once for a
-task or parameter, the values must agree.
+including one after its definition or in another translation unit. TAPA
+matches parameters by position, even if a declaration renames them or
+omits their names. A frame size on a function parameter pack applies to
+every port in its expansion. Repeated annotations for the same task or
+parameter must agree.
 
 #### Positional arguments and inlining
 

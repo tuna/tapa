@@ -116,6 +116,23 @@ index 8ee45a338..e85f1ea95 100644
  }
  
  unsigned AttributeCommonInfo::calculateAttributeSpellingListIndex() const {
+diff --git a/clang/lib/Sema/SemaDecl.cpp b/clang/lib/Sema/SemaDecl.cpp
+index 6a25a799a..cb74a9be5 100644
+--- a/clang/lib/Sema/SemaDecl.cpp
++++ b/clang/lib/Sema/SemaDecl.cpp
+@@ -3103,7 +3103,10 @@
+       }
+     }
+-
++
+-    if (hasAttribute(Def, NewAttribute->getKind())) {
++    // tapacc merges task targets across all redeclarations and diagnoses
++    // pipeline on a declaration even when the definition came first.
++    if (isa<TapaTargetAttr, TapaPipelineAttr>(NewAttribute) ||
++        hasAttribute(Def, NewAttribute->getKind())) {
+       ++I;
+       continue; // regular attr merging will take care of validating this.
+     }
 diff --git a/clang/lib/Sema/SemaDeclAttr.cpp b/clang/lib/Sema/SemaDeclAttr.cpp
 index 1b272b541..8d12854c4 100644
 --- a/clang/lib/Sema/SemaDeclAttr.cpp
