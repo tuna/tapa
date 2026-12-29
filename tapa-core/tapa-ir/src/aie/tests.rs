@@ -1390,6 +1390,10 @@ fn rings_keep_lane_order_and_individual_frames_when_the_leaves_are_reversed() {
 
     // Inspection still lists the bound rings beyond a gap, in lane order.
     let mut bound = g.rings();
+    // A misplaced array-wide frame must never fill a gap or mask a
+    // per-lane frame. Exercise the small gap before widening the array.
+    g.tasks.get_mut("Top").unwrap().ports[0].frame = Some(3);
+    assert_eq!(g.rings(), bound);
     let top = g.tasks.get_mut("Top").expect("top");
     top.ports[0].chan_count = Some(u32::MAX);
     let last = "src[4294967294]";

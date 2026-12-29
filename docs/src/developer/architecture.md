@@ -264,8 +264,10 @@ port for each forwarded lane. `ports.rings()` uses those records when
 the checked tasks include the top. Rings also accept a frame size on
 an ordinary leaf stream. `PortDeclarations::fifo_bindings` and
 `TaskGraph::rings` support independent queries on unchecked graphs.
-An ambiguous or cyclic path gives no frame. A large channel count alone
-allocates no edges.
+An ambiguous or cyclic path gives no frame. Only bound array lanes
+contribute rings. A frame size on an array cannot fill missing lanes,
+even before validation. The PL projection stores the frame size on each
+individual stream. A large channel count alone allocates no edges.
 
 An upper task drops the replaced FIFO pins together before adding
 any frame ports. This lets a frame signal reuse the name of

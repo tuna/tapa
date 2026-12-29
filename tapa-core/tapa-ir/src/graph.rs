@@ -284,7 +284,7 @@ impl<'g, 'd> ForwardedPorts<'g, 'd> {
         }
         self.graph.rings_using(|task, lane, _| {
             let (owner, port) = self.endpoint(task, lane)?;
-            owner.and(port.frame)
+            owner.and_then(|_| port.individual_frame())
         })
     }
 
@@ -443,12 +443,10 @@ impl TaskGraph {
             }
             // Only the PL projection annotates a ring's upper port.
             // In the input graph the frame size belongs to the leaf.
-            let accepts_frame = task.level == TaskLevel::Lower
-                && (port.cat.is_frames() || port.cat.is_single_stream());
             let problem = match port.frame {
                 Some(0) => "moves frames of 0 elements; a frame holds at least one",
                 None if port.cat.is_frames() => "has no frame size",
-                Some(_) if !accepts_frame => {
+                Some(_) if task.level != TaskLevel::Lower || port.individual_frame().is_none() => {
                     "has a frame size, but only a leaf's frame port or single stream \
                      can declare one"
                 }
@@ -552,7 +550,7 @@ impl TaskGraph {
                 })?;
                 let leaf = def.level == TaskLevel::Lower;
                 if own.cat.is_frames() || (ring && leaf) {
-                    break own.frame?;
+                    break own.individual_frame()?;
                 }
                 if leaf || !own.cat.is_stream() {
                     return None;
@@ -624,10 +622,11 @@ impl TaskGraph {
         for port in &top.ports {
             let Some(slots) = port.ring else { continue };
             let mut add = |name: Cow<'_, str>| {
-                let size = frame(&self.top, &name, Some(port)).or(port.frame)?;
+                let frame =
+                    frame(&self.top, &name, Some(port)).or_else(|| port.individual_frame())?;
                 rings.push(Ring {
                     input: port.cat.is_input_stream(),
-                    frame: size,
+                    frame,
                     port: name.into_owned(),
                     slots,
                 });
@@ -955,6 +954,13 @@ impl<'g> PortDeclarations<'g> {
 }
 
 impl Port {
+    // PL projection puts a frame size on each individual ring port. A
+    // stream array cannot supply a default size for its missing lanes.
+    fn individual_frame(&self) -> Option<u32> {
+        self.frame
+            .filter(|_| self.cat.is_single_stream() || self.cat.is_frames())
+    }
+
     fn validate_channels(&self, task: &str, index: usize) -> Result<(), ParseError> {
         self.check_channels()
             .map_err(|(field, message)| ParseError::Schema {
