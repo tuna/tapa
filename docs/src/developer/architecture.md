@@ -803,8 +803,11 @@ as tags. An instance placed at `SLOT_X1Y0` shares a region with one placed at
 `SLOT_X1Y0_TO_SLOT_X1Y0`. Both serialize as the full rectangle.
 
 RTL generation, XDC rendering and packaging share a `RoutedFloorplan`
-index. Each channel has at most one path. A crossing has distinct endpoint
-slots, and each Body register must sit on the path. Saved plans can repeat
+index. Placements, slot usage and every pipeline stage must fit the grid
+stored in the plan. `FloorplanResult::referenced_regions` lists these
+regions for device checks. Each channel has at most one path. A crossing
+has distinct endpoint slots and each Body register sits on its path.
+Saved plans can repeat
 slots and list registers in any order. Control paths follow their known
 controller and child placements. When both Launch and Reset are present,
 their paths, schemes and register placements must agree. The reset guard

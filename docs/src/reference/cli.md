@@ -428,7 +428,8 @@ missing settings and zero clock periods before checking overlay files or
 the synthesis report. Rerun `tapa synth` to restore the device settings.
 
 With an active floorplan, `pack` checks the saved stream, AXI and control
-routes in `tapa.json`. Each channel can have one crossing path, with
+routes in `tapa.json`. Placements, paths and resource usage must fit the
+saved grid. Each channel can have one crossing path, with
 different start and end slots and every Body register on that path.
 The check uses known endpoint placements and shared memory terminals.
 When `pack` can reconstruct the flattened PL graph, it checks for missing

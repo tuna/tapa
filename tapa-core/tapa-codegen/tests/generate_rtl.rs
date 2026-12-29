@@ -1888,6 +1888,7 @@ fn test_generate_rtl_rejects_incomplete_or_inconsistent_direct_axi_routes() {
         &plan,
         "Body region `SLOT_X1Y1` is not on its route",
         |plan| {
+            plan.grid = (2, 2);
             plan.routes[0].reg_regions.push((1, 1));
         },
     );

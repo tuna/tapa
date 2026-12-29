@@ -573,6 +573,13 @@ mod tests {
             work_io::store(work, &state).unwrap();
             assert!(matches!(pack(&[]), CliError::Floorplan(message)
                 if message.contains("ReadData") && message.contains("SLOT_X1Y1")));
+            // A matching Body and path still have to fit the recorded grid.
+            let route = &mut state.floorplan.as_mut().unwrap().routes[0];
+            route.reg_regions[0] = (2, 1);
+            route.route.insert(1, route.reg_regions[0]);
+            work_io::store(work, &state).unwrap();
+            assert!(matches!(pack(&[]), CliError::Floorplan(message)
+                if message.contains("SLOT_X2Y1") && message.contains("2x3")));
         }
     }
 }

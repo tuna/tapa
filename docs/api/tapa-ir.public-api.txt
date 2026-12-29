@@ -1903,6 +1903,7 @@ pub tapa_ir::floorplan::FloorplanResult::regions: alloc::collections::btree::map
 pub tapa_ir::floorplan::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::floorplan::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::referenced_regions(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::Coor> + '_
 pub fn tapa_ir::floorplan::FloorplanResult::routed(&self, core::option::Option<&tapa_ir::task::Task>) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult
@@ -5459,6 +5460,7 @@ pub tapa_ir::FloorplanResult::regions: alloc::collections::btree::map::BTreeMap<
 pub tapa_ir::FloorplanResult::routes: alloc::vec::Vec<tapa_ir::floorplan::PipelineRoute>
 pub tapa_ir::FloorplanResult::slot_usage: alloc::collections::btree::map::BTreeMap<tapa_ir::floorplan::Slot, tapa_ir::floorplan::Area>
 impl tapa_ir::floorplan::FloorplanResult
+pub fn tapa_ir::floorplan::FloorplanResult::referenced_regions(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::Coor> + '_
 pub fn tapa_ir::floorplan::FloorplanResult::routed(&self, core::option::Option<&tapa_ir::task::Task>) -> core::result::Result<tapa_ir::floorplan::RoutedFloorplan<'_>, alloc::string::String>
 impl core::clone::Clone for tapa_ir::floorplan::FloorplanResult
 pub fn tapa_ir::floorplan::FloorplanResult::clone(&self) -> tapa_ir::floorplan::FloorplanResult

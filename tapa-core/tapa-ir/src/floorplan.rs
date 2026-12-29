@@ -795,11 +795,40 @@ impl PipelineRoute {
 }
 
 impl FloorplanResult {
+    /// All physical regions referenced in the plan, including individual
+    /// slots used for resource accounting and pipeline stages. May repeat.
+    pub fn referenced_regions(&self) -> impl Iterator<Item = Coor> + '_ {
+        let paths = self
+            .routes
+            .iter()
+            .flat_map(|r| r.route.iter().chain(&r.reg_regions));
+        let cells = self
+            .slot_usage
+            .keys()
+            .chain(paths)
+            .map(|&(x, y)| Coor::slot(x, y));
+        self.regions.values().copied().chain(cells)
+    }
+
+    fn check_grid(&self) -> Result<(), String> {
+        let (cols, rows) = self.grid;
+        if let Some(region) = self
+            .referenced_regions()
+            .find(|r| r.dl_x > r.ur_x || r.dl_y > r.ur_y || r.ur_x >= cols || r.ur_y >= rows)
+        {
+            return Err(format!(
+                "invalid region `{region}` for the {cols}x{rows} floorplan grid"
+            ));
+        }
+        Ok(())
+    }
+
     /// Check the saved paths and index them by logical channel.
     ///
     /// Supply the flattened PL top to check FIFO and control crossings.
     /// Missing or ambiguous placements leave that endpoint unchecked.
     pub fn routed(&self, top: Option<&crate::Task>) -> Result<RoutedFloorplan<'_>, String> {
+        self.check_grid()?;
         let global = self.regions.get(global_controller_instance_name());
         let top = top
             .filter(|top| !self.regions.is_empty() && (global.is_some() || !top.fifos.is_empty()));

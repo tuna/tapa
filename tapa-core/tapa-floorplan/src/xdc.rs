@@ -295,23 +295,13 @@ fn validate_result<'a>(
             device: (device.cols, device.rows),
         });
     }
-    for &region in result.regions.values() {
+    for region in result.referenced_regions() {
         validate_placement(device, region)?;
     }
-    for route in &result.routes {
-        if route.route.is_empty() {
-            return Err(XdcError::EmptyRoute {
-                channel: format!("{:?}", route.channel),
-            });
-        }
-        for &(x, y) in route.route.iter().chain(&route.reg_regions) {
-            if device.slot(x, y).is_none() {
-                return Err(XdcError::InvalidRegion {
-                    region: slot_tag((x, y)),
-                    detail: format!("slot is outside device `{}`", device.key),
-                });
-            }
-        }
+    if let Some(path) = result.routes.iter().find(|p| p.route.is_empty()) {
+        return Err(XdcError::EmptyRoute {
+            channel: format!("{:?}", path.channel),
+        });
     }
     let routes = result.routed(flat_top).map_err(XdcError::InvalidRoute)?;
     for (bank, &slot) in &routes.terminals {
@@ -337,14 +327,10 @@ fn validate_placement(device: &Device, region: Coor) -> Result<(), XdcError> {
     if region.dl_x > region.ur_x || region.dl_y > region.ur_y {
         return Err(invalid("reversed rectangle".into()));
     }
-    let missing = if region.ur_x >= device.cols || region.ur_y >= device.rows {
-        Some((region.ur_x, region.ur_y))
-    } else {
-        region
-            .slot_coors()
-            .find(|&(x, y)| device.slot(x, y).is_none())
-    };
-    if let Some((x, y)) = missing {
+    if let Some((x, y)) = region
+        .slot_coors()
+        .find(|&(x, y)| device.slot(x, y).is_none())
+    {
         return Err(invalid(format!(
             "slot ({x}, {y}) is outside device `{}`",
             device.key
