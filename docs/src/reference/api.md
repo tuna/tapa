@@ -152,6 +152,12 @@ Construct `tapa::executable` directly after the callable in a plain
 `.invoke(...)` call. This overload takes no instance name, mode or replica
 count. The executable cannot be copied or moved.
 
+For a hybrid design, the same task chain also schedules the software
+tasks and stream transfers in the compiler's host plan. TAPA selects
+stream lanes, memory views and `tapa::seq` values once in argument
+order. The device and software tasks use the same selection. Keep the
+storage backing each memory argument alive until the work completes.
+
 ```cpp
 class executable {
  public:

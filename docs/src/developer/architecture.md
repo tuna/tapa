@@ -1834,12 +1834,18 @@ An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
 
 The host checks call and stream counts before scheduling. Stream labels
-remain available for logging. Hybrid execution uses one outermost
-`tapa::task` for recording and execution. For each PLIO backed by a host
-ring, the launch keeps a private stream view alongside the original
-argument. The outer task joins scheduled work before the launch releases
-these views and the replay queues. The previous SIGINT handler is restored
-before the device closes.
+remain available for logging. Hybrid launches use the same stream
+lanes, memory views and sequence values for device binding and host
+recording. For each PLIO backed by a host ring, the recorded body gets
+a private stream view.
+
+A synchronous hybrid `tapa::invoke` creates the outermost `tapa::task`,
+joins the scheduled work and restores the previous SIGINT handler
+before closing the device. A `tapa::task` call with a `tapa::executable`
+override records the same plan and schedules it beside the other calls
+in the active task. The device and recorded calls share ownership of
+the launch, including the selected stream views and replay queues.
+This keeps them alive even when a detached caller returns first.
 
 FRT checks queue ownership before starting any AI Engine relay or recorder.
 A live input and output can share a queue. Replay reads every port,

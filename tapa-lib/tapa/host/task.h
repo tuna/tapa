@@ -89,19 +89,24 @@ struct device_wait {
   ~device_wait();
 };
 
-// Runs the kernel instance as a task.
+// Replay starts before producers can fill its queues. The simulator
+// receives their final data before it can begin readback.
 template <typename InstancePtr>
-void schedule_frt_instance(InstancePtr instance) {
+void schedule_frt_instance(InstancePtr instance, bool replaying = false) {
   auto cleanup = [instance] { instance->Kill(); };
-  submit(/*detach=*/false, [instance, wait = device_wait{std::move(cleanup)}] {
-    instance->WriteToDevice();
-    instance->Exec();
-    instance->ReadFromDevice();
-    while (!instance->IsFinished()) {
-      yield("frt::Instance() is not finished");
-    }
-    instance->Finish();
-  });
+  submit(/*detach=*/false,
+         [instance, replaying, wait = device_wait{std::move(cleanup)}] {
+           if (!replaying) {
+             instance->WriteToDevice();
+             instance->Exec();
+             instance->ReadFromDevice();
+           }
+           while (!instance->IsFinished())
+             yield(replaying ? "the AI Engine simulator is running"
+                             : "frt::Instance() is not finished");
+           if (replaying) instance->ReadFromDevice();
+           instance->Finish();
+         });
 }
 
 // One invoke of a hybrid run's top body, recorded instead of run.
@@ -236,18 +241,24 @@ template <typename C, typename R, bool Noexcept, typename... Args>
 struct task_signature<R (C::*)(Args...) const noexcept(Noexcept)>
     : task_signature<R(Args...)> {};
 
-// A synchronous call owns the device while its SIGINT handler is installed.
-// The data PLIO names for an AI Engine top belong to the instance.
-struct kernel_run {
-  explicit kernel_run(const std::string& bitstream);
-  ~kernel_run();
+// The device, host-ring views and replay inputs belong to the launch.
+struct kernel_launch {
+  explicit kernel_launch(const std::string& path) : instance(path) {}
   frt::Instance instance;
   plio_ports data_ports;
+  std::vector<type_erased_queue::Queue> originals;
 
   // Hybrid cosimulation runs AI Engine calls against the PL kernel. Live
   // simulation runs PL calls against the AI Engine simulator. Replay runs
   // both in software and sends copies of the streams to the simulator.
-  void execute(int bound_args, const std::function<void()>& top_body);
+  void execute(int bound_args, const std::function<void()>& top_body,
+               std::shared_ptr<frt::Instance> scheduled = {});
+};
+
+// A synchronous call owns the device while its SIGINT handler is installed.
+struct kernel_run : kernel_launch {
+  explicit kernel_run(const std::string& bitstream);
+  ~kernel_run();
 
  private:
   void (*previous_sigint_)(int);
@@ -255,11 +266,11 @@ struct kernel_run {
 
 // A top-level array owns a private directional view. Binding the device
 // and recording the top body each start at its first lane.
-template <typename Param, typename Arg>
+template <typename Param, typename Arg, bool Scheduled = false>
 struct top_argument {
   using View = std::decay_t<Param>;
   using Port = stream_port<View>;
-  using Input = std::conditional_t<Port::array, View, Arg&&>;
+  using Input = std::conditional_t<!Scheduled && Port::array, View, Arg&&>;
 
   static decltype(auto) from_start(Input& arg) {
     if constexpr (Port::array)
@@ -268,12 +279,11 @@ struct top_argument {
       return std::forward<Arg>(arg);  // retain buffer access tags
   }
 
-  template <bool Start = true, typename Actual>
+  template <typename Actual>
   static decltype(auto) host(Actual&& arg) {
     if constexpr (Port::value) {
       Param port = from_start(arg);
-      // A recorded body shares the current transaction.
-      if constexpr (Start) stream_access::begin_software(port);
+      stream_access::begin_software(port);
       return port;
     } else if constexpr (is_memory_handle<View>) {
       return accessor<Param, Actual&>::access(arg);
@@ -282,19 +292,53 @@ struct top_argument {
     }
   }
 
-  explicit top_argument(Input& arg) : input(arg) {}
-  Input& input;
-  // Keep a substituted PLIO view alive until the scheduler joins.
-  std::conditional_t<Port::lanes != 0, std::optional<View>, std::false_type>
-      view;
+  // A scheduled call owns every argument. A synchronous call borrows
+  // references, unchanged scalars and conversions that need copy elision.
+  static constexpr bool own =
+      Scheduled || is_memory_handle<View> ||
+      (!std::is_reference_v<Param> && std::is_copy_constructible_v<View> &&
+       std::is_move_constructible_v<View> &&
+       !std::is_same_v<View, std::decay_t<Arg>>);
+  using Captured =
+      std::conditional_t<own, View,
+                         std::conditional_t<Port::value, Param, Input&>>;
+  static Captured capture(Input& arg) {
+    if constexpr (own)
+      return accessor<Param, Arg>::access(std::forward<Arg>(arg));
+    else if constexpr (Port::value)
+      return from_start(arg);
+    else
+      return arg;
+  }
+
+  explicit top_argument(Captured arg) : input(std::forward<Captured>(arg)) {}
+  Captured input;
+  std::conditional_t<!own && Port::lanes != 0, std::optional<View>,
+                     std::false_type>
+      replacement;
+
+  // Memory keeps the caller's access tag. Bind a selected stream array as
+  // the exact slice so the device cannot consume its cursor.
+  void bind(frt::Instance& instance, int& idx) {
+    using Formal = std::conditional_t<Port::array, const View&, Param>;
+    using Actual = std::conditional_t<is_memory_handle<View>, Arg, Captured&>;
+    accessor<Formal, Actual>::access(instance, idx, input);
+  }
 
   Param recorded(size_t index, const plio_ports& ports) {
     if constexpr (Port::lanes != 0) {
-      if (ports.count(index))
-        return stream_access::substitute(view.emplace(host<false>(input)),
-                                         ports, index);
+      if (ports.count(index)) {
+        if constexpr (own)
+          return stream_access::substitute(input, ports, index);
+        else
+          return stream_access::substitute(replacement.emplace(input), ports,
+                                           index);
+      }
     }
-    return host<false>(input);
+    if constexpr (is_memory_handle<View>)
+      return std::move(input);
+    else
+      return input;
   }
 };
 
@@ -329,8 +373,8 @@ struct invoker {
     call<Is...>{bind(), FuncType(f)}.dispatch(detach, slot, recording);
   }
 
-  template <size_t I, typename Arg>
-  using top = top_argument<param<I>, Arg>;
+  template <size_t I, typename Arg, bool Scheduled = false>
+  using top = top_argument<param<I>, Arg, Scheduled>;
 
   template <typename... Args, size_t... Is>
   static int64_t invoke_top(F&& f, const std::string& bitstream,
@@ -347,28 +391,65 @@ struct invoker {
     }
 
     kernel_run kernel(bitstream);
-    const auto offsets = set_fpga_args(kernel.instance, indices,
-                                       top<Is, Args>::from_start(args)...);
-    std::tuple<top<Is, Args>...> bindings{args...};
-    kernel.execute(offsets.back(), [&] {
-      f(std::get<Is>(bindings).recorded(offsets[Is], kernel.data_ports)...);
-    });
+    if (kernel.instance.HostTasks().empty()) {
+      plain(kernel, {}, indices, top<Is, Args>::from_start(args)...);
+    } else {
+      std::tuple<top<Is, Args>...> values{top<Is, Args>::capture(args)...};
+      hybrid(kernel, {}, indices, f, values);
+    }
     return kernel.instance.ComputeTimeNanoSeconds();
   }
 
-  // Bind in declaration order. Return each parameter's first argument
-  // index and the total at the end. A stream array consumes one per lane.
-  template <size_t... Is, typename... CapturedArgs>
-  static std::array<int, sizeof...(Is) + 1> set_fpga_args(
-      frt::Instance& instance, std::index_sequence<Is...>,
-      CapturedArgs&&... args) {
-    int idx = 0;
-    return {0, (accessor<param<Is>, CapturedArgs>::access(
-                    instance, idx, std::forward<CapturedArgs>(args)),
-                idx)...};
+  template <size_t... Is, typename... Args>
+  static void schedule(F&& f, const std::string& path,
+                       std::index_sequence<Is...> indices, Args&&... args) {
+    using Values = std::tuple<top<Is, Args, true>...>;
+    struct Body {
+      Values values;
+      FuncType func;
+    };
+    struct launch : kernel_launch {
+      using kernel_launch::kernel_launch;
+      std::unique_ptr<Body> body;
+    };
+    auto run = std::make_shared<launch>(path);
+    std::shared_ptr<frt::Instance> device(run, &run->instance);
+    if (device->HostTasks().empty())
+      return plain(*run, std::move(device), indices,
+                   std::forward<Args>(args)...);
+
+    // Capture current array lanes and seq values once, in call order.
+    run->body = std::make_unique<Body>(
+        Body{Values{top<Is, Args, true>::capture(args)...}, FuncType(f)});
+    hybrid(*run, std::move(device), indices, run->body->func,
+           run->body->values);
   }
 
  private:
+  template <size_t... Is, typename... Args>
+  static void plain(kernel_launch& run, std::shared_ptr<frt::Instance> owner,
+                    std::index_sequence<Is...>, Args&&... args) {
+    int idx = 0;
+    (accessor<param<Is>, Args>::access(run.instance, idx,
+                                       std::forward<Args>(args)),
+     ...);
+    run.execute(idx, {}, std::move(owner));
+  }
+
+  template <size_t... Is, typename Func, typename Values>
+  static void hybrid(kernel_launch& run, std::shared_ptr<frt::Instance> owner,
+                     std::index_sequence<Is...>, Func& f, Values& values) {
+    int idx = 0;
+    const std::array<int, sizeof...(Is) + 1> offsets{
+        0, (std::get<Is>(values).bind(run.instance, idx), idx)...};
+    run.execute(
+        idx,
+        [&] {
+          f(std::get<Is>(values).recorded(offsets[Is], run.data_ports)...);
+        },
+        std::move(owner));
+  }
+
   // Different argument types can supply the same task ports. Once bound,
   // only the signature and the number of supplied arguments matter.
   template <size_t... Is>
@@ -447,11 +528,9 @@ inline task& task::invoke(Func&& func, executable::parameter exe,
     return invoke(std::forward<Func>(func), std::forward<Args>(args)...);
   }
 
-  auto instance = std::make_shared<internal::frt::Instance>(exe.path_);
-  internal::invoker<Func>::set_fpga_args(*instance,
-                                         std::index_sequence_for<Args...>{},
-                                         std::forward<Args>(args)...);
-  internal::schedule_frt_instance(std::move(instance));
+  internal::invoker<Func>::schedule(std::forward<Func>(func), exe.path_,
+                                    std::index_sequence_for<Args...>{},
+                                    std::forward<Args>(args)...);
   return *this;
 }
 

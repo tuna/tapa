@@ -306,7 +306,7 @@ TAPA_DEFINE_MMAP_TAG(read_write, ReadWrite);
 namespace internal {
 
 // A hybrid run chooses who serves each async_mmap after recording its
-// invokes (see `kernel_run::execute`). Null outside the recorded body.
+// invokes (see `kernel_launch::execute`). Null outside the recorded body.
 struct recorded_invoke;
 std::vector<recorded_invoke>* current_recording();
 
@@ -355,8 +355,8 @@ inline constexpr BufferAccess buffer_access<mmaps<T, S>&> =
 template <typename T>
 inline constexpr BufferAccess buffer_access<const T&> = buffer_access<T&>;
 
-// Borrow even a temporary wrapper. A hybrid run records its software body
-// after setting FPGA arguments and still needs the original array of views.
+// Bind without consuming the selected views. A hybrid launch also uses
+// them when it records the software body.
 template <typename T, typename Arg>
 struct accessor<mmap<T>, Arg> {
   static_assert(!std::is_same_v<Arg, mmap<T>>,
@@ -407,8 +407,7 @@ template <typename T, int C, int64_t N, typename Arg>
 struct accessor<hmap<T, C, N>, Arg> {
   static hmap<T, C, N> access(const Arg& arg) { return arg; }
   template <typename Instance>
-  static void access(Instance& instance, int& idx, const Arg& arg) {
-    const auto mem = access(arg);  // validates the complete buffer size
+  static void access(Instance& instance, int& idx, const hmap<T, C, N>& mem) {
     const auto channel_bytes = byte_count<T>(mem.size()) / C;
     for (int i = 0; i < C; ++i) {
       instance.SetBufferArg(idx++, mem.data() + i * N, channel_bytes,

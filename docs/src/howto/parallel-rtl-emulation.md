@@ -26,7 +26,9 @@ separately.
 
 Construct `tapa::executable(path)` at the call site. The object takes a
 string and cannot be copied or moved. An empty path selects the C++
-implementation. A compatible XO or ZIP selects RTL simulation.
+implementation. A compatible XO or ZIP selects RTL simulation. For a
+hybrid package, TAPA runs the AI Engine tasks in software alongside the
+PL simulator and handles the streams between them.
 
 ### `tapa::task::invoke` with `tapa::executable`
 

@@ -322,14 +322,15 @@ void close_replay(frt::Instance& instance) {
 // Start memory servers beside their owner. During replay, only joined
 // tasks count down after running their own completion actions.
 void schedule_invoke(recorded_invoke& invoke, frt::Instance& instance,
+                     const std::shared_ptr<frt::Instance>& owner,
                      const std::shared_ptr<std::atomic_size_t>& replay) {
   if (auto bindings = std::exchange(invoke.memories, nullptr))
     bindings->serve();
   auto joined = invoke.detach ? nullptr : replay;
-  if (joined || !invoke.on_return.empty()) {
+  if (joined || !invoke.on_return.empty() || owner) {
     invoke.functor = [run = std::move(invoke.functor),
                       actions = std::move(invoke.on_return),
-                      joined = std::move(joined), &instance] {
+                      joined = std::move(joined), &instance, owner] {
       run();
       for (const auto& action : actions) action();
       if (joined && joined->fetch_sub(1) == 1) close_replay(instance);
@@ -410,8 +411,9 @@ std::vector<recorded_invoke> record_invokes(
   return software;
 }
 
-void kernel_run::execute(int bound_args,
-                         const std::function<void()>& top_body) {
+void kernel_launch::execute(int bound_args,
+                            const std::function<void()>& top_body,
+                            std::shared_ptr<frt::Instance> scheduled) {
   const auto& ports = instance.HostStreams();
   const auto aie = instance.SimulatesAie();
   const bool replaying = aie == frt::AieSimulation::kReplay;
@@ -430,23 +432,23 @@ void kernel_run::execute(int bound_args,
   // no channel crosses between them. A plain kernel has no host plan.
   const auto& tasks = instance.HostTasks();
   if (tasks.empty() && !crossings && aie == frt::AieSimulation::kNone) {
+    if (scheduled) return schedule_frt_instance(std::move(scheduled));
     instance.WriteToDevice();
     instance.Exec();
     instance.ReadFromDevice();
     instance.Finish();
     return;
   }
-  // The device borrows the recorded bindings until the scheduler joins.
-  // A nested task would leave that join to its caller.
-  std::vector<type_erased_queue::Queue> originals;
-  std::vector<recorded_invoke> invokes;
-  task scope;
-  {
+  // A synchronous launch borrows its device until its own top task joins.
+  // An executable shares its launch across the existing scheduler's tasks.
+  std::optional<task> scope;
+  if (!scheduled) {
+    scope.emplace();
     std::lock_guard lock(mtx);
-    CHECK(top_task == &scope)
+    CHECK(top_task == &*scope)
         << "hybrid tapa::invoke must run outside an active tapa::task";
   }
-  invokes = record_invokes(top_body, tasks, aie);
+  auto invokes = record_invokes(top_body, tasks, aie);
   // Both ends run during replay. Copy each crossing at its writer.
   struct binding {
     recorded_invoke& owner;
@@ -534,17 +536,12 @@ void kernel_run::execute(int bound_args,
               << " AI Engine stream(s)";
   }
   for (auto& forward : forwards) submit(/*detach=*/false, std::move(forward));
-  for (auto& invoke : invokes) schedule_invoke(invoke, instance, replay);
-  if (replaying) {
-    submit(/*detach=*/false, [&instance = instance] {
-      while (!instance.IsFinished())
-        yield("the AI Engine simulator is running");
-      instance.ReadFromDevice();
-      instance.Finish();
-    });
-  } else {
-    schedule_frt_instance(&instance);
-  }
+  for (auto& invoke : invokes)
+    schedule_invoke(invoke, instance, scheduled, replay);
+  if (scheduled)
+    schedule_frt_instance(std::move(scheduled), replaying);
+  else
+    schedule_frt_instance(&instance, replaying);
 }
 
 // Only the synchronous kernel scope installs the handler and owns its device.
@@ -559,7 +556,8 @@ static void kill_frt_sync_kernel(int) {
 }
 }
 
-kernel_run::kernel_run(const std::string& bitstream) : instance(bitstream) {
+kernel_run::kernel_run(const std::string& bitstream)
+    : kernel_launch(bitstream) {
   CHECK(frt_sync_kernel_instance == nullptr)
       << "kernel instance already exists";
   frt_sync_kernel_instance = &instance;
