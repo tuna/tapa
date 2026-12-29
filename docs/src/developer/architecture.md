@@ -421,7 +421,9 @@ A separate stream named `q_0` uses `q_0_s`, in either declaration order.
 A one-channel array uses the unindexed group when present. External
 streams can use a complete physical group directly. When HLS supplies
 `in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
-through private wires. A scalar called `in_read` stays independent.
+through private wires at the top. A nested task forwards each pin by its
+actual name. A scalar called `in_read` stays independent at either level,
+whatever its width.
 
 When a module header is present, each primary FIFO connection must have
 a matching pin in the expected direction. The HLS report takes precedence.

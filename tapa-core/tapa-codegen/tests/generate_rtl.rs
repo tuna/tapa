@@ -601,19 +601,40 @@ fn test_generate_rtl_top_task_removes_peek_ports() {
 #[test]
 fn mixed_hls_stream_pins_cannot_short_a_scalar_to_the_read_strobe() {
     // HLS can keep the bare data pin and add an infix only to the handshake.
-    for (data, scalar) in [("in_s_dout", "flag"), ("in_dout", "in_read")] {
-        let files = reader_manifest(
-            vec![
-                port("istream", "in", "int", 32),
-                port("scalar", scalar, "bool", 1),
-            ],
-            &json!({
-                "in": {"arg":"in", "cat":"istream"},
-                (scalar): {"arg":scalar, "cat":"scalar"}
-            }),
-            json!({"in":{"consumed_by":["reader",0]}}),
-            &format!("input [32:0] {data}, input in_s_empty_n, output in_s_read, input {scalar}"),
+    for (data, scalar, width) in [
+        ("in_s_dout", "flag", 1),
+        ("in_dout", "in_read", 1),
+        ("in_dout", "in_read", 32),
+    ] {
+        let ty = if width == 1 { "bool" } else { "int" };
+        let ports = vec![
+            port("istream", "in", "int", 32),
+            port("scalar", scalar, ty, width),
+        ];
+        let upper = |name, child| {
+            task(name, "upper", |t| {
+                t["ports"] = ports.clone().into();
+                t["tasks"][child] = json!([{"args": {
+                    "in": {"arg":"in", "cat":"istream"},
+                    (scalar): {"arg":scalar, "cat":"scalar"}
+                }}]);
+                t["fifos"]["in"] = json!({"consumed_by": [child, 0]});
+            })
+        };
+        let msb = width - 1;
+        let pins = format!(
+            "input [32:0] {data}, input in_s_empty_n, output in_s_read, input [{msb}:0] {scalar}"
         );
+        let top = upper("top", "relay");
+        let relay = upper("relay", "reader");
+        let graph = hls([top, relay, leaf("reader", ports)]);
+        let sources = ["top", "relay", "reader"].map(|name| module_src(name, &[HANDSHAKE, &pins]));
+        let files = run_manifest(graph, &sources.each_ref().map(String::as_str));
+        // The relay forwards the actual strobe. A wider scalar can own its bare spelling.
+        rtl_file(&files, "relay.v").assert_contains(&[
+            ".in_s_read(in_s_read)",
+            &format!(".__tapa_i0_{scalar}_arg_in({scalar})"),
+        ]);
         rtl_file(&files, "top.v").assert_contains(&[
             "wire [32:0] __tapa_q0_dout;",
             &format!("assign __tapa_q0_dout = {data};"),

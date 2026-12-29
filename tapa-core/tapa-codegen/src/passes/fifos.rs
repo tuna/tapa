@@ -462,7 +462,8 @@ fn connect_external<'a>(
             }
             .into());
         }
-        if local || mm.has_port(&wire) {
+        // A forwarded pin's bare spelling may belong to a scalar.
+        if local || external.is_some_and(|pin| identifier(&pin.name) == wire) {
             wires.push((wire, bits));
         }
     }
