@@ -418,44 +418,37 @@ impl TaskGraph {
     /// a missing, ambiguous or cyclic link gives no frame.
     #[must_use]
     pub fn view_frame(&self, task: &str, port: &str) -> Option<u32> {
-        self.frame_lookup()(task, port, None)
+        self.frame_lookup(false)(task, port, None)
     }
 
     /// Build a lookup for repeated [`Self::view_frame`] queries. Reuse each
     /// forwarding chain across lookups.
     pub fn indexed_view_frames(&self) -> impl FnMut(&str, &str) -> Option<u32> + '_ {
-        let mut frame = self.frame_lookup();
+        let mut frame = self.frame_lookup(false);
         move |task, port| frame(task, port, None)
     }
 
-    pub(crate) fn frame_lookup(&self) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
-        let mut query = self.frame_index(false);
-        move |task, port, declaration| query(task, port, declaration, &mut None)
-    }
-
-    /// Only a ring can also reach a leaf stream carrying `[[tapa::frame(N)]]`.
-    /// Its first lookup may narrow the remaining lanes to bound channels.
-    fn frame_index(
+    /// Rings can reach a leaf stream with `[[tapa::frame(N)]]` as well as a frame view.
+    pub(crate) fn frame_lookup(
         &self,
         ring: bool,
-    ) -> impl FnMut(&str, &str, Option<&Port>, &mut Option<Vec<u32>>) -> Option<u32> + '_ {
+    ) -> impl FnMut(&str, &str, Option<&Port>) -> Option<u32> + '_ {
         let mut indexes = BTreeMap::new();
         // Each visited task has one contiguous range of results, indexed
         // like its forwarding edges. A cached miss is distinct from unvisited.
         let mut resolved = Vec::new();
         let mut path = Vec::new();
-        move |task, port, mut declaration, bound| {
+        move |task, port, mut declaration| {
             path.clear();
             let mut next = (task, port);
             let frame = loop {
                 let (task, port) = next;
                 let (key, def) = self.tasks.get_key_value(task)?;
-                let hint = declaration.take();
                 // Only repeated lookups across declarations benefit from an index.
                 let entry = indexes.entry(key);
                 let scan = def.ports.len() <= 1 || matches!(entry, Entry::Vacant(_));
                 let (ports, links) = entry.or_insert((None, None));
-                let own = hint.or_else(|| {
+                let own = declaration.take().or_else(|| {
                     if scan {
                         def.port(port)
                     } else {
@@ -481,9 +474,6 @@ impl TaskGraph {
                     resolved.resize(base + edges.len(), None);
                     (base, edges)
                 });
-                if ring && hint.is_some() && bound.is_none() {
-                    *bound = bound_lanes(own, edges);
-                }
                 let i = edges.partition_point(|e| e.0 < port);
                 // A stream has one endpoint in this direction. Before
                 // validation, an ambiguous binding cannot establish a frame.
@@ -515,28 +505,48 @@ impl TaskGraph {
         let Some(top) = self.tasks.get(&self.top) else {
             return Vec::new();
         };
-        let mut frame = self.frame_index(true);
+        // Valid rings have a frame on every lane. For unchecked arrays
+        // with gaps, index the explicit bindings only after a miss so even
+        // a last lane near u32::MAX can be reached in numeric order.
+        let mut lanes = std::cell::LazyCell::new(|| {
+            let mut lanes = HashMap::<_, Vec<_>>::new();
+            for (base, i) in top.arguments().filter_map(|(_, _, arg)| {
+                let (base, digits) = arg.name()?.strip_suffix(']')?.rsplit_once('[')?;
+                Some((base, crate::port::channel_index(digits)?))
+            }) {
+                lanes.entry(base).or_default().push(i);
+            }
+            lanes
+        });
+        let mut frame = self.frame_lookup(true);
         let mut rings = Vec::new();
         for port in &top.ports {
             let Some(slots) = port.ring else { continue };
-            // A leaf has no forwarding edges. Only its annotation applies.
-            if top.level == TaskLevel::Lower && port.frame.is_none() {
-                continue;
-            }
-            let mut names = port.stream_names();
-            let mut bound: Option<Vec<u32>> = None;
-            while let Some(name) = match &mut bound {
-                None => names.next(),
-                Some(lanes) => lanes.pop().map(|i| Cow::Owned(port.indexed_stream(i))),
-            } {
-                if let Some(size) = frame(&self.top, &name, Some(port), &mut bound).or(port.frame) {
-                    rings.push(Ring {
-                        input: port.cat.is_input_stream(),
-                        frame: size,
-                        port: name.into_owned(),
-                        slots,
-                    });
+            let mut add = |name: Cow<'_, str>| {
+                let size = frame(&self.top, &name, Some(port)).or(port.frame)?;
+                rings.push(Ring {
+                    input: port.cat.is_input_stream(),
+                    frame: size,
+                    port: name.into_owned(),
+                    slots,
+                });
+                Some(())
+            };
+            for (name, lane) in port.stream_names().zip(0..) {
+                if add(name).is_some() {
+                    continue;
                 }
+                let Some(n) = port.stream_channels() else {
+                    break;
+                };
+                if let Some(indices) = lanes.get_mut(port.name.as_str()) {
+                    indices.sort_unstable();
+                    indices.dedup();
+                    for &i in indices.iter().filter(|&&i| lane < i && i < n) {
+                        add(Cow::Owned(port.indexed_stream(i)));
+                    }
+                }
+                break;
             }
         }
         rings
@@ -721,27 +731,6 @@ impl TaskGraph {
 }
 
 type Forwarding<'g> = (&'g str, &'g str, &'g str);
-
-// A ring with no declared frame needs a binding for every lane. When
-// there are fewer edges than lanes, an unchecked array can have enormous
-// gaps. The first query handles lane zero. Stack the rest in numeric order.
-fn bound_lanes(port: &Port, edges: &[Forwarding<'_>]) -> Option<Vec<u32>> {
-    let n = port.stream_channels()?;
-    if port.frame.is_some() || n as usize <= edges.len() {
-        return None;
-    }
-    let prefix = format!("{}[", port.name);
-    let start = edges.partition_point(|(name, ..)| *name < prefix.as_str());
-    let mut used: Vec<_> = edges[start..]
-        .iter()
-        .map_while(|(name, ..)| name.strip_prefix(&prefix))
-        .filter_map(|rest| crate::port::channel_index(rest.strip_suffix(']')?))
-        .filter(|&i| i > 0 && i < n)
-        .collect();
-    used.sort_unstable_by(|a, b| b.cmp(a));
-    used.dedup();
-    Some(used)
-}
 
 impl<'g> PortDeclarations<'g> {
     /// Check the logical declarations available before connecting RTL pins.

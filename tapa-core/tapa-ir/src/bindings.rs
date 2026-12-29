@@ -22,7 +22,7 @@ impl PortBinding<'_> {
     /// The frame view reached through this child binding. See [`TaskGraph::view_frame`].
     #[must_use]
     pub fn view_frame(&self, graph: &TaskGraph) -> Option<u32> {
-        graph.frame_lookup()(self.invocation.0, self.port_name, Some(self.port?))
+        graph.frame_lookup(false)(self.invocation.0, self.port_name, Some(self.port?))
     }
 }
 
@@ -97,7 +97,7 @@ impl<'g> PortDeclarations<'g> {
         owner: &str,
         parent: &'g Task,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        let mut lookup = graph.frame_lookup();
+        let mut lookup = graph.frame_lookup(false);
         self.fifo_bindings_with_views(owner, parent, |b| {
             lookup(b.invocation.0, b.port_name, b.port)
         })
