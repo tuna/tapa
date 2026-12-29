@@ -1379,6 +1379,7 @@ that samples `ap_ready` or completion. They retire stream transfers on
 the completion edge before finishing. A stream output transfers with
 `write` and `full_n` asserted for an HLS FIFO, or `TVALID` and `TREADY`
 asserted for AXIS. A held write keeps its place until the handshake.
+Both simulators stop if an accepted beat cannot be queued.
 
 XSim shares the transfer functions for streams of the same host payload
 width. Local macros declare each stream's data and marker together and
@@ -1386,7 +1387,9 @@ expand its transfer in the clocked block. Each input macro creates a
 separate scope for the next value.
 Each input updates its own valid bit, marker and data together
 after sampling the edge. Each output uses the ready bit the DUT saw on
-that edge before advertising space for the next one.
+that edge before advertising space for the next one. For HLS the push
+records when it fills the FIFO, even if the host drains it immediately.
+AXIS checks a full queue again after the write to see if space opened.
 
 Verilator groups the frame, validity and sampled FIFO read by input.
 Each input samples its handshake after the DUT settles and before the

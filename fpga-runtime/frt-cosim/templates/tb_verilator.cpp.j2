@@ -13,7 +13,7 @@
 extern "C" {
 bool tapa_stream_istream_step(const char* port, bool consume, uint8_t* out);
 bool tapa_stream_try_read(const char* port, uint8_t* out);
-bool tapa_stream_try_write(const char* port, const uint8_t* data);
+int tapa_stream_push(const char* port, const uint8_t* data, bool stall_if_full);
 bool tapa_stream_can_write(const char* port);
 uint8_t* tapa_axi_memory(const char* port, uint64_t* size);
 bool tapa_axi_beat(uint8_t*, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t,
@@ -242,7 +242,7 @@ static void write_stream(const char* port, const Pin& pin, {% if hls %}size_t bi
 {% else %}  static_assert(sizeof(Pin) >= Bytes, "AXIS output pin too small for stream frame");
   std::memcpy(frame.data(), &pin, Bytes);
   frame.back() = last;
-{% endif %}  if (!tapa_stream_try_write(port, frame.data())) {
+{% endif %}  if (tapa_stream_push(port, frame.data(), false) < 0) {
     std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", port);
     std::exit(EXIT_FAILURE);
   }

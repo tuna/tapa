@@ -118,7 +118,7 @@ fn verilator_hls_tb_snapshot() {
     let tb = verilator(&hls_spec());
     tb.require("service_all_axi");
     tb.require("tapa_stream_try_read");
-    tb.require("tapa_stream_try_write");
+    tb.require("tapa_stream_push");
     tb.require("tapa_stream_can_write");
     tb.require("dut->BUS##_ARADDR");
     tb.require("TAPA_COSIM_PINS(m_axi_a)");
@@ -204,7 +204,11 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = xsim(&hls_stream_out_spec(), 3);
-    tb.require("return tapa_hls_stream_ostream_step(port, accepted, frame);");
+    let push = tb.require("status = tapa_stream_push(port, frame, 1);");
+    tb.require("if (status < 0)");
+    tb.require(r#"$fatal(1, "stream '%s': dropped an accepted beat", port);"#);
+    let ready = tb.require("return status != 0;");
+    assert!(!tb[push..ready].contains("tapa_stream_can_write"), "{tb}");
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     block.require("stream_out_full_n_``ARG <= tb_vadd_frame#(N)::push(");
     block.require("PORT, stream_out_full_n_``ARG && stream_out_write_``ARG,");
@@ -409,8 +413,8 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     tb.require("stream_out_tlast_``ARG, stream_out_bytes_``ARG);");
     tb.require(r#"`TAPA_COSIM_PUSH(s_out, 4, "s_out", 32)"#);
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
-    let consume = tb.require("if (!tapa_stream_try_write(port, frame))");
-    let refresh = tb.rfind("return tapa_stream_can_write(port);").unwrap();
+    let consume = tb.require("status = tapa_stream_push(port, frame, 0);");
+    let refresh = tb.require("if (status == 0) return tapa_stream_can_write(port);");
     assert!(consume < refresh, "{tb}");
 }
 
@@ -429,12 +433,12 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec());
-    tb.require("bool tapa_stream_try_write(const char* port, const uint8_t* data);");
+    tb.require("int tapa_stream_push(const char* port, const uint8_t* data, bool stall_if_full);");
     tb.require("bool tapa_stream_can_write(const char* port);");
     tb.require("dut->s_out_TREADY = tapa_stream_can_write(\"s_out\");");
     tb.require("std::memcpy(frame.data(), &pin, Bytes);");
     tb.require("frame.back() = last;");
-    tb.require("if (!tapa_stream_try_write(port, frame.data()))");
+    tb.require("if (tapa_stream_push(port, frame.data(), false) < 0)");
     let transfer = require_verilator_sample(&tb, "if (dut->s_out_TVALID && dut->s_out_TREADY) {");
     let capture = require_verilator_sample(
         &tb,

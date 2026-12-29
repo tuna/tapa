@@ -123,9 +123,8 @@ module tb_{{ spec.top_name }};
 
 import "DPI-C" function bit tapa_stream_istream_step(input string port, input bit consume, output byte unsigned out[]);
 import "DPI-C" function bit tapa_stream_try_read(input string port, output byte unsigned out[]);
-import "DPI-C" function bit tapa_stream_try_write(input string port, input byte unsigned data[]);
+import "DPI-C" function int tapa_stream_push(input string port, input byte unsigned data[], input bit stall_if_full);
 import "DPI-C" function bit tapa_stream_can_write(input string port);
-import "DPI-C" function bit tapa_hls_stream_ostream_step(input string port, input bit write, input byte unsigned data[]);
 {% if control %}
 import "DPI-C" function bit tapa_ctrl_request(output byte unsigned out[]);
 import "DPI-C" function void tapa_ctrl_reply(input byte unsigned data[]);
@@ -430,24 +429,27 @@ class {{ frame }} #(int N);
   endfunction
 {% endif %}
 {% if !args.outputs.is_empty() %}
+  static function automatic frame_t pack(input payload_t data, input bit last);
+    for (int i = 0; i < N; ++i)
+      pack[i] = data[i*8 +: 8];
+    pack[N] = {7'd0, last};
+  endfunction
+
   static function automatic bit push(
       input string port, input bit accepted, input payload_t data,
       input bit last, inout frame_t frame);
-{% if !hls %}
+    int status;
     // The queue has one writer. An accepted beat must still fit.
     if (!accepted) return tapa_stream_can_write(port);
+    frame = pack(data, last);
+    status = tapa_stream_push(port, frame, {% if hls %}1{% else %}0{% endif %});
+    if (status < 0)
+      $fatal(1, "stream '%s': dropped an accepted beat", port);
+{% if !hls %}
+    // Only the host can change the queue before our next push.
+    if (status == 0) return tapa_stream_can_write(port);
 {% endif %}
-    for (int i = 0; i < N; ++i)
-      frame[i] = data[i*8 +: 8];
-    frame[N] = {7'd0, last};
-{% if hls %}
-    return tapa_hls_stream_ostream_step(port, accepted, frame);
-{% else %}
-    if (!tapa_stream_try_write(port, frame))
-      $fatal(1, "stream '%s': dropped a beat accepted on tready", port);
-    // Count this push when advertising space on the next edge.
-    return tapa_stream_can_write(port);
-{% endif %}
+    return status != 0;
   endfunction
 {% endif %}
 endclass

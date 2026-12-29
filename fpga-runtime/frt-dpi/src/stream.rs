@@ -14,13 +14,6 @@ impl DpiStreamInner {
         Some((beat, last))
     }
 
-    fn write_ready(&self, port: &str, known_full: bool) -> bool {
-        if known_full || self.queue.is_full() {
-            return self.retry_later(port, &WRITE_FULL);
-        }
-        true
-    }
-
     fn retry_later(&self, port: &str, misses: &AtomicU64) -> bool {
         misses.fetch_add(1, Ordering::Relaxed);
         maybe_report_progress(port, &self.queue);
@@ -186,66 +179,43 @@ pub unsafe fn stream_istream_step_impl(
     })
 }
 
+/// Commit an accepted beat. Return -1 on failure, 0 if the push filled
+/// the queue or 1 if space remains. Only `XSim` FIFOs stall on that
+/// snapshot. AXIS and Verilator can observe a subsequent host pop.
+///
 /// # Safety
 /// For the call, `data` must point to a separate, initialized buffer
 /// readable for at least `min(dpi_width_bytes, inner.bytes.len())` bytes.
-pub unsafe fn stream_try_write_impl(ctx: &DpiContext, port: &str, data: *const u8) -> bool {
-    lock_stream(ctx, port, "stream_try_write").is_some_and(|(mut s, width)| {
-        // SAFETY: the caller provides the readable prefix of this beat.
-        let ok = unsafe { s.push_from_dpi(data, width) }.is_ok();
-        if ok {
-            WRITE_OK.fetch_add(1, Ordering::Relaxed);
-            if stream_debug_enabled() {
-                eprintln!(
-                    "frt-dpi: stream_try_write '{port}': wrote {} bytes",
-                    s.queue.width()
-                );
-            }
-        }
-        ok
-    })
-}
-
-/// # Safety
-/// When `write` is true, `data` must satisfy [`stream_try_write_impl`].
-pub unsafe fn stream_hls_ostream_step_impl(
+pub unsafe fn stream_push_impl(
     ctx: &DpiContext,
     port: &str,
-    write: bool,
     data: *const u8,
-) -> bool {
-    lock_stream(ctx, port, "stream_hls_ostream_step").is_some_and(|(mut s, width)| {
-        // The testbench reports a write accepted on this edge. The queue
-        // state after that write determines full_n for the next edge.
-        let mut known_full = false;
-        if write {
-            // SAFETY: a write supplies the readable prefix of this beat.
-            if let Ok(full_after) = unsafe { s.push_from_dpi(data, width) } {
-                WRITE_OK.fetch_add(1, Ordering::Relaxed);
-                known_full = full_after;
-                if stream_debug_enabled() {
-                    let (h, t) = s.queue.head_tail();
-                    eprintln!(
-                        "frt-dpi: stream_hls_ostream_step '{port}': wrote {} bytes (h={h} t={t})",
-                        s.queue.width()
-                    );
-                }
-            } else {
-                known_full = true;
-                let (h, t) = s.queue.head_tail();
-                eprintln!(
-                    "frt-dpi: WARN '{port}': write=1 but queue full! h={h} t={t} depth={}",
-                    s.queue.depth()
-                );
-            }
-        }
-
-        s.write_ready(port, known_full)
-    })
+    stall_if_full: bool,
+) -> i32 {
+    let Some((mut s, width)) = lock_stream(ctx, port, "stream_push") else {
+        return -1;
+    };
+    // SAFETY: the caller provides the readable prefix of this beat.
+    let Ok(full) = (unsafe { s.push_from_dpi(data, width) }) else {
+        return -1;
+    };
+    WRITE_OK.fetch_add(1, Ordering::Relaxed);
+    if stream_debug_enabled() {
+        let (h, t) = s.queue.head_tail();
+        eprintln!(
+            "frt-dpi: stream_push '{port}': wrote {} bytes (h={h} t={t})",
+            s.queue.width()
+        );
+    }
+    if full && stall_if_full {
+        s.retry_later(port, &WRITE_FULL);
+    }
+    i32::from(!full)
 }
 
 pub fn stream_can_write_impl(ctx: &DpiContext, port: &str) -> bool {
-    lock_stream(ctx, port, "stream_can_write").is_some_and(|(s, _)| s.write_ready(port, false))
+    lock_stream(ctx, port, "stream_can_write")
+        .is_some_and(|(s, _)| !s.queue.is_full() || s.retry_later(port, &WRITE_FULL))
 }
 
 #[cfg(test)]
@@ -297,16 +267,14 @@ mod tests {
             stream_can_write_impl(&self.ctx, self.port)
         }
 
-        fn write(&self, data: &[u8]) -> bool {
+        fn push(&self, data: &[u8], stall_if_full: bool) -> i32 {
             assert!(data.len() >= self.width().min(self.queue.width()));
             // SAFETY: the slice supplies the full prefix copied into the queue.
-            unsafe { stream_try_write_impl(&self.ctx, self.port, data.as_ptr()) }
+            unsafe { stream_push_impl(&self.ctx, self.port, data.as_ptr(), stall_if_full) }
         }
 
-        fn write_step(&self, data: &[u8]) -> bool {
-            assert!(data.len() >= self.width());
-            // SAFETY: the slice supplies one readable beat.
-            unsafe { stream_hls_ostream_step_impl(&self.ctx, self.port, true, data.as_ptr()) }
+        fn write(&self, data: &[u8]) -> bool {
+            self.push(data, false) >= 0
         }
 
         fn read(&self, out: &mut [u8]) -> bool {
@@ -327,8 +295,8 @@ mod tests {
         let port = "stream_can_write_full";
         let stream = Stream::new(port, 2, 4, 4, false);
         assert!(stream.can_write());
-        assert!(stream.write(&1u32.to_le_bytes()));
-        assert!(stream.write(&2u32.to_le_bytes()));
+        assert_eq!(stream.push(&1u32.to_le_bytes(), true), 1);
+        assert_eq!(stream.push(&2u32.to_le_bytes(), true), 0);
         assert!(!stream.can_write());
     }
 
@@ -436,36 +404,23 @@ mod tests {
     }
 
     #[test]
-    fn hls_ostream_step_commits_immediately_when_queue_is_ready() {
-        let port = "stream_hls_ostream_step_immediate";
-        for width in [5, 8] {
-            let stream = Stream::new(port, 1, width, 5, false);
-            let first = [11, 0, 0, 0, 1];
-            let mut out = [0u8; 5];
-            assert!(!stream.read(&mut out));
-
-            assert!(!stream.write_step(&first));
-
-            assert!(stream.read(&mut out));
-            assert_eq!(out, first);
-        }
-    }
-
-    #[test]
-    fn hls_ostream_step_does_not_drop_first_write_after_queue_recovers() {
-        let port = "stream_hls_ostream_step_recovery";
+    fn a_full_fifo_distinguishes_a_committed_beat_from_a_rejected_one() {
+        let port = "fifo_recovery";
         for width in [5, 8] {
             let stream = Stream::new(port, 1, width, 5, false);
             let first = [21, 0, 0, 0, 0];
             let second = [22, 0, 0, 0, 1];
 
-            assert!(!stream.write_step(&first));
-
             let mut out = [0u8; 5];
+            assert!(!stream.read(&mut out));
+            assert_eq!(stream.push(&first, true), 0);
+            assert_eq!(stream.push(&second, true), -1);
+
             assert!(stream.read(&mut out));
             assert_eq!(out, first);
+            assert!(stream.can_write());
 
-            assert!(!stream.write_step(&second));
+            assert_eq!(stream.push(&second, true), 0);
             out.fill(0);
             assert!(stream.read(&mut out));
             assert_eq!(out, second);
