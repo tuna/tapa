@@ -11,7 +11,7 @@ use std::path::Path;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use tapa_ir::aie::package::{HostStream, ScalarArg, TopArguments};
-use tapa_ir::{AiePartition, AieStreamKind, ClockPeriod, Graph, TopFrames};
+use tapa_ir::{AiePartition, AieStreamKind, ClockPeriod, Graph, Port, TopFrames};
 use tapa_xilinx::tools::aie::graph::{render_graph, GraphOptions, KernelSource};
 use tapa_xilinx::tools::aie::{AieCompileJob, AieDevice, AieTarget};
 
@@ -147,20 +147,19 @@ pub fn split(state: &tapa_ir::WorkState) -> Result<(Option<AiePartition>, Option
 /// Each port of the kernel's top with the index of its first argument,
 /// as `kernel.xml` numbers them: the PL kernel's, where a PLIO's AXIS port
 /// comes after the top's own arguments, or a PL-less top's own.
-pub fn kernel_args(kernel: &Graph) -> Result<Vec<(u32, &tapa_ir::Port)>> {
+pub fn kernel_args(kernel: &Graph) -> Result<impl Iterator<Item = (u32, &Port)> + Clone> {
     indexed_ports(&kernel.tasks[&kernel.top].ports)
 }
 
-fn indexed_ports(ports: &[tapa_ir::Port]) -> Result<Vec<(u32, &tapa_ir::Port)>> {
+fn indexed_ports(ports: &[Port]) -> Result<impl Iterator<Item = (u32, &Port)> + Clone> {
     let target = tapa_ir::Target::XilinxVitis;
     tapa_ir::port::checked_kernel_arg_count(ports, target).map_err(CliError::Codegen)?;
-    let mut args = Vec::with_capacity(ports.len());
     let mut next = 0_u64;
-    for port in tapa_ir::port::kernel_ports(ports) {
-        args.push((u32::try_from(next).expect("checked argument span"), port));
+    Ok(tapa_ir::port::kernel_ports(ports).map(move |port| {
+        let start = u32::try_from(next).expect("checked argument span");
         next += u64::from(port.kernel_arg_count());
-    }
-    Ok(args)
+        (start, port)
+    }))
 }
 
 fn write_graph_files(
@@ -203,11 +202,11 @@ pub fn compile_job(
 /// Render the graph with the same settings the compiler will use and
 /// populate its include paths and definitions. Return the parameter
 /// bindings for a simulator entry point.
-pub fn prepare(
+pub fn prepare<'p>(
     work_dir: &Path,
     graph: &Graph,
     partition: &AiePartition,
-    args: &[(u32, &tapa_ir::Port)],
+    args: impl Iterator<Item = (u32, &'p Port)>,
     job: &mut AieCompileJob,
     sim_cycles: Option<u64>,
 ) -> Result<Vec<ScalarArg>> {
@@ -230,9 +229,8 @@ pub fn prepare(
     let options = GraphOptions {
         sources,
         rtp_args: args
-            .iter()
             .filter(|(_, port)| port.cat.is_scalar())
-            .map(|(index, port)| (port.name.clone(), *index))
+            .map(|(index, port)| (port.name.as_str(), index))
             .collect(),
         plio_mhz: job.pl_freq_mhz,
         pl_control: job.pl_control,
@@ -366,11 +364,11 @@ pub fn link_config(top: &str, partition: &AiePartition, pl_control: bool) -> Str
 
 /// The PLIOs and the GMIOs of `partition`, by the kernel argument indices
 /// in `args` (see [`kernel_args`]).
-pub fn host_streams(
+pub fn host_streams<'p>(
     partition: &AiePartition,
-    args: &[(u32, &tapa_ir::Port)],
+    args: impl Iterator<Item = (u32, &'p Port)>,
 ) -> Result<(Vec<HostStream>, Vec<HostStream>)> {
-    let index = tapa_ir::task::kernel_arg_index(args);
+    let index = std::cell::LazyCell::new(|| tapa_ir::task::kernel_arg_index(args));
     let (mut plios, mut gmios) = (Vec::new(), Vec::new());
     for stream in &partition.streams {
         let frame_words = stream.frame_words()?.unwrap_or(1);
@@ -400,7 +398,7 @@ pub fn host_streams(
         })?;
         list.push(HostStream {
             index: index(&stream.fifo)
-                .or_else(|| pin.and_then(&index))
+                .or_else(|| pin.and_then(&*index))
                 .ok_or_else(|| {
                     CliError::InvalidArg(format!("the kernel has no argument `{}`", stream.fifo))
                 })?,
@@ -431,7 +429,7 @@ pub const PACKAGE_ARGUMENTS: &str = "arguments.json";
 
 /// [`TopArguments`] of a top on the AI Engine, as JSON.
 pub fn arguments_json(graph: &Graph, partition: &AiePartition) -> Result<String> {
-    let (_, gmios) = host_streams(partition, &kernel_args(graph)?)?;
+    let (_, gmios) = host_streams(partition, kernel_args(graph)?)?;
     let arguments = TopArguments {
         top: graph.top.clone(),
         gmios,
@@ -468,17 +466,17 @@ mod tests {
         memory.chan_size = Some(1024);
         let scalar = port("n", ArgCategory::Scalar, "int", 32);
         let mut ports = [memory, scalar, port("m", ArgCategory::Scalar, "int", 32)];
-        assert_eq!(
-            indexed_ports(&ports[..2]).expect("last index")[1].0,
-            u32::MAX
-        );
-        let err = indexed_ports(&ports).expect_err("unrepresentable index");
+        let args = indexed_ports(&ports[..2]).expect("last index");
+        assert_eq!(args.last().map(|(id, _)| id), Some(u32::MAX));
+        let err = indexed_ports(&ports).err().expect("unrepresentable index");
         assert!(err.to_string().contains("4294967296 for `m`"));
 
         // The final port starts at a legal index but its second lane does not.
         ports[1] = port("tail", ArgCategory::Istreams, "int", 32);
         ports[1].chan_count = Some(2);
-        let err = indexed_ports(&ports[..2]).expect_err("last channel exceeds u32");
+        let err = indexed_ports(&ports[..2])
+            .err()
+            .expect("last channel exceeds u32");
         assert!(err.to_string().contains("4294967296 for `tail`"));
 
         // A GMIO binds the addressed stream lane, including after a wide port.
@@ -486,8 +484,8 @@ mod tests {
         ports[2] = port("empty", ArgCategory::Ostreams, "int", 32);
         ports[2].chan_count = Some(0);
         let args = indexed_ports(&ports).expect("last two channels");
-        assert_eq!(args.len(), 2);
-        let index = tapa_ir::task::kernel_arg_index(&args);
+        assert_eq!(args.clone().count(), 2);
+        let index = tapa_ir::task::kernel_arg_index(args);
         assert_eq!(index("tail[1]"), Some(u32::MAX));
         assert_eq!(index("tail[2]"), None);
         assert_eq!(index("memory[1]"), None);

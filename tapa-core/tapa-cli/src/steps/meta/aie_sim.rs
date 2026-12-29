@@ -64,7 +64,7 @@ pub fn package(
     }
     // Before the build: it wipes `output` and takes minutes.
     let args = kernel_args(projected.as_ref().unwrap_or(graph))?;
-    let (plios, gmios) = host_streams(&partition, &args)?;
+    let (plios, gmios) = host_streams(&partition, args.clone())?;
     let host_tasks = partition.host_tasks(graph)?;
     let (target, simulator) = match sim {
         AieSim::X86sim => (AieTarget::X86sim, AieSimulation::Live),
@@ -75,7 +75,7 @@ pub fn package(
         &ctx.work_dir,
         graph,
         &partition,
-        &args,
+        args,
         &mut job,
         Some(RUN_FOREVER_CYCLES),
     )?;

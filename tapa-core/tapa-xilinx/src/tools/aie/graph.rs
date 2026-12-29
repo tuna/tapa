@@ -59,12 +59,12 @@ pub struct KernelSource {
 
 /// Inputs of [`render_graph`] beyond the partition.
 #[derive(Debug, Clone, Default)]
-pub struct GraphOptions {
+pub struct GraphOptions<'a> {
     /// Task name → where its definition lives.
     pub sources: BTreeMap<String, KernelSource>,
     /// Top scalar argument → its index among the PL kernel's arguments,
     /// which each runtime parameter carrying it is named after.
-    pub rtp_args: BTreeMap<String, u32>,
+    pub rtp_args: BTreeMap<&'a str, u32>,
     /// The PL clock driving every PLIO, in MHz.
     pub plio_mhz: Option<f64>,
     /// Drive graph control through a PLIO and per-kernel packet controllers.
@@ -512,7 +512,7 @@ impl<'a> Connection<'a> {
 #[derive(askama::Template)]
 #[template(path = "aie_graph.cpp.j2", escape = "none")]
 struct AdfGraph<'s> {
-    options: &'s GraphOptions,
+    options: &'s GraphOptions<'s>,
     run_forever: bool,
     freq: String,
     connections: Vec<Connection<'s>>,
@@ -762,13 +762,13 @@ pub(crate) mod tests {
         );
     }
 
-    fn graph_options(sim_cycles: Option<u64>, pl_control: bool) -> GraphOptions {
+    fn graph_options(sim_cycles: Option<u64>, pl_control: bool) -> GraphOptions<'static> {
         GraphOptions {
             sources: BTreeMap::from([
                 ("Fan".into(), source("Fan")),
                 ("Join".into(), source("Join")),
             ]),
-            rtp_args: BTreeMap::from([("n".into(), 3)]),
+            rtp_args: BTreeMap::from([("n", 3)]),
             plio_mhz: Some(312.5),
             pl_control,
             sim_cycles,
@@ -997,7 +997,7 @@ pub(crate) mod tests {
         assert!(err.to_string().contains("no translation unit"), "{err}");
     }
 
-    fn frame_pass() -> (AiePartition, GraphOptions) {
+    fn frame_pass() -> (AiePartition, GraphOptions<'static>) {
         let gmio = |name, input| AieStream {
             frame: Some(16),
             ..channel(name, AieStreamKind::Gmio { input }, 4)
@@ -1204,7 +1204,7 @@ pub(crate) mod tests {
         partition
             .streams
             .extend(["a0", "a1", "x"].map(|name| plio(name, true, 128)));
-        options.rtp_args = BTreeMap::from([("k".into(), 0), ("m".into(), 1)]);
+        options.rtp_args = BTreeMap::from([("k", 0), ("m", 1)]);
         let files = render_graph(&partition, &options).expect("render").files;
         let kernel = &files["kernels/Pass_0.cc"];
         let mut code = String::new();

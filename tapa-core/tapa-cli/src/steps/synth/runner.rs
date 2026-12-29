@@ -223,7 +223,7 @@ fn build_aie(
         Some(clock_period),
     );
     job.pl_control = platform.is_some_and(pl_control::required);
-    prepare(&ctx.work_dir, graph, partition, &ports, &mut job, None)?;
+    prepare(&ctx.work_dir, graph, partition, ports, &mut job, None)?;
     log::info!(
         "compiling {} AI Engine kernel(s) into {}",
         partition.kernels.len(),
@@ -391,7 +391,7 @@ mod tests {
             let device = AieDevice::Part(AIE_PART.into());
             let target = crate::util::utf8(target);
             let mut job = compile_job(target, AieTarget::X86sim, device, None);
-            prepare(&work, graph, &partition, &[], &mut job, Some(0))
+            prepare(&work, graph, &partition, [].into_iter(), &mut job, Some(0))
         };
         for src in ["graph.cpp", "Add_0.cc", "kernels/Add_0.cc"] {
             build(src, &output).unwrap();

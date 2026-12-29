@@ -290,8 +290,10 @@ impl<'g> PortDeclarations<'g> {
 /// Resolve a logical binding to its kernel argument number, given the
 /// first number of each declaration. Storage is per port, even for a
 /// sparse selection from a large stream array.
-pub fn kernel_arg_index<'p>(args: &[(u32, &'p Port)]) -> impl Fn(&str) -> Option<u32> + 'p {
-    let ports = port_map(args.iter().copied());
+pub fn kernel_arg_index<'p>(
+    args: impl Iterator<Item = (u32, &'p Port)>,
+) -> impl Fn(&str) -> Option<u32> + 'p {
+    let ports = port_map(args);
     move |name| {
         let (start, _, channel) = resolve_binding(name, |key| ports.get(key).copied())?;
         start.checked_add(channel)

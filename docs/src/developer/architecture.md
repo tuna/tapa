@@ -770,6 +770,12 @@ A single `istream` or `ostream` is a distinct declaration. An hmap is
 a `mmap` port with a positive `chan_count` and `chan_size` on the same
 declaration. Other ports carry neither dimension.
 
+The AI Engine build checks the entire 32-bit argument span, including
+Vitis ring registers, before assigning indices. In Rust, pass an iterator
+of first indices and port references to `kernel_arg_index`. The graph
+renderer borrows scalar names in `GraphOptions::rtp_args`. Both steps
+work per declaration even for a large stream array.
+
 #### Record the platform
 
 For `xilinx-vitis` builds with `--platform`, synthesis records
