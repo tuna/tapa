@@ -351,7 +351,7 @@ TEST(AieTest, SharedKernelsEmitEachMoverInOneHlsSource) {
   // The device must not execute the arm absent from the specialization.
   EXPECT_THAT(run.files.at("store.h"),
               HasSubstr("{ src.write_addr.write(0); "
-                        "::tapa::internal::discarded_aie_branch<>(); }"));
+                        "::tapa::internal::discarded_branch<>(); }"));
   // Only the top instantiates Load. The mover follows its wrapper.
   EXPECT_THAT(run.files.at("top.cpp"),
               HasSubstr("tapa::internal::serve_reads("));
@@ -1138,7 +1138,7 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
     using Pair = tapa::ostreams<int, 2>;
     Pair& Forward(Pair& pair) { return pair; }
     void Finish(Pair& pair, int i) {
-      if constexpr (auto&& out = RECEIVER; true) {
+      if constexpr (auto&& out = RECEIVER; sizeof(pair) < 64) {
         (out << 1).operator<<(2).close();
       } else {
         pair[1].close();
@@ -1171,6 +1171,20 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
           << receiver << lane;
     }
   }
+
+  // TAPA sees a small stream view. A different HLS layout must not
+  // activate the discarded close or redirect the selected one.
+  const auto routed = Rewrite(
+      "layout",
+      std::string(code).replace(
+          code.find("RECEIVER"), 8,
+          "sizeof(pair) < 64 ? pair[sizeof(pair) < 64 ? 0 : 1] : pair[1]"));
+  EXPECT_THAT(routed,
+              HasSubstr("checked_stream_selector<1, bool(sizeof(pair) < 64)>"));
+  EXPECT_THAT(
+      routed,
+      HasSubstr("checked_stream_selector<0, int(sizeof(pair) < 64 ? 0 : 1)>"));
+  EXPECT_THAT(routed, HasSubstr("::tapa::internal::discarded_branch<>();"));
 }
 
 TEST(AieTest, APlTaskMustNotCloseIntoAPlUpperTaskOfAnAiEngineTask) {

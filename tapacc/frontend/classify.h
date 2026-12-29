@@ -146,6 +146,10 @@ constexpr bool IsStreamInstance(TapaKind k) {
 constexpr bool IsStream(TapaKind k) {
   return IsStreamInterface(k) || IsStreamInstance(k);
 }
+bool HasStreamParameter(const clang::FunctionDecl* func);
+inline bool IsClose(llvm::StringRef op) {
+  return op == "close" || op == "try_close";
+}
 // mmap / mmaps / async_mmap / hmap.
 constexpr bool IsMmapInterface(TapaKind k) {
   return ChannelKind(k) == TapaKind::kMmap || k == TapaKind::kAsyncMmap ||

@@ -181,6 +181,15 @@ checks both arms independently, just as a runtime index can select any
 lane of an array. The check does not correlate runtime tests or reliably
 follow later assignments, pointers, object fields or indirect calls.
 
+Keep these choices consistent between analysis and HLS. A test such as
+`sizeof(out) == 24` can select another stream on the device. In a mixed
+design TAPA checks constant stream selections and lane indices when
+compiling PL functions with stream parameters. It also guards discarded
+`if constexpr` arms that can close or forward a stream. These checks
+require a nondependent choice and a separate source range. TAPA leaves
+macro arguments and selectors whose values depend on constant evaluation
+unchanged.
+
 A stream cycle, such as a ring of tasks or a round trip through the PL,
 can deadlock if the AI Engine compiler moves a read ahead of an earlier
 write. By default, TAPA keeps later stream accesses behind each write in

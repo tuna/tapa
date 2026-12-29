@@ -169,7 +169,7 @@ class KernelVisitor final : public AstVisitor {
     // can drop that arm from an instantiation, so check its pattern.
     if (const auto* pattern = current_->getTemplateInstantiationPattern())
       syntax_.insert(pattern);
-    else if (active_ && IsLiteralCondition(stmt))
+    else if (active_ && IsLiteral(stmt->getCond()))
       syntax_.insert(current_);
     else
       return false;
@@ -508,7 +508,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
 
     void MemberCall(clang::CXXMemberCallExpr* call,
                     llvm::StringRef op) override {
-      if (op == "close" || op == "try_close")
+      if (IsClose(op))
         for (auto port : PortsOf(call->getImplicitObjectArgument()))
           graph.closes_.push_back(port);
     }
@@ -541,10 +541,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       if (!func->isExternallyVisible() || func->isDependentContext() ||
           !func->hasBody())
         continue;
-      if (llvm::any_of(func->parameters(), [](const auto* param) {
-            return IsStream(ClassifyTapaType(param));
-          }))
-        visitor.Bind(func);
+      if (HasStreamParameter(func)) visitor.Bind(func);
     }
   }
   for (const auto* task : tu.unit.owned)

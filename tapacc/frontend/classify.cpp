@@ -4,6 +4,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/IgnoreExpr.h"
 #include "clang/Basic/Builtins.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "type_args.h"
@@ -27,6 +28,12 @@ TapaKind ClassifyTapaType(clang::QualType type) {
     for (const auto& record : detail::kRecords)
       if (record.spelling == name) return record.kind;
   return TapaKind::kNotTapa;
+}
+
+bool HasStreamParameter(const clang::FunctionDecl* func) {
+  return llvm::any_of(func->parameters(), [](const auto* param) {
+    return IsStream(ClassifyTapaType(param));
+  });
 }
 
 int64_t StreamDepth(const clang::ValueDecl* decl, TapaKind kind) {

@@ -14,10 +14,9 @@
 
 namespace tapa::cc {
 
-// Literal selectors have the same truth value on the host and the AI
-// Engine. Even a constant name can hide a target-specific layout test.
-inline bool IsLiteralCondition(const clang::IfStmt* branch) {
-  const auto* expr = branch->getCond()->IgnoreParenImpCasts();
+// A constant name can hide a target-specific layout test.
+inline bool IsLiteral(const clang::Expr* expr) {
+  expr = expr->IgnoreParenImpCasts();
   return expr->getExprLoc().isFileID() &&
          llvm::isa<clang::CXXBoolLiteralExpr, clang::IntegerLiteral>(expr);
 }

@@ -11,6 +11,20 @@ enum class InvokeMode {
   kJoin = 0,
   kDetach = -1,
 };
+
+template <bool Selected = false>
+inline void discarded_branch() {
+  static_assert(
+      Selected,
+      "if constexpr selected a branch discarded during TAPA analysis");
+}
+
+template <int Expected, int Actual>
+constexpr int checked_stream_selector() {
+  static_assert(Actual == Expected,
+                "stream selector changed since TAPA analysis");
+  return Actual;
+}
 }  // namespace internal
 
 inline constexpr auto join = internal::InvokeMode::kJoin;

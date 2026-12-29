@@ -3,6 +3,7 @@
 #include <utility>
 #include <vector>
 
+#include "clang/AST/ASTLambda.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclTemplate.h"
@@ -13,6 +14,7 @@
 #include "edit_sink.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -24,6 +26,7 @@
 #include "tree_writer.h"
 
 #include "frontend/build_program.h"
+#include "frontend/classify.h"
 #include "frontend/diag.h"
 #include "frontend/discover.h"
 #include "frontend/program_builder.h"
@@ -148,22 +151,88 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
   RemoveLoweredAttrs(edits, std::move(lowered));
 }
 
+// A discarded arm can close directly or hand off a handle to a caller
+// or helper. A plain read or write alone cannot introduce an end marker.
+bool MayClose(const clang::Stmt* stmt) {
+  if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(stmt))
+    return ret->getRetValue() &&
+           IsStream(ClassifyTapaType(ret->getRetValue()->getType()));
+  if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(stmt))
+    return HasStreamParameter(ctor->getConstructor());
+  const auto* call = llvm::dyn_cast<clang::CallExpr>(stmt);
+  if (!call) return false;
+  const auto* func = call->getDirectCallee();
+  return !func || clang::isLambdaCallOperator(func) ||
+         (func->getIdentifier() && IsClose(func->getName())) ||
+         HasStreamParameter(func);
+}
+
+// A compile-time choice of stream or lane can direct an end marker to
+// the AI Engine if the device evaluates the selector differently.
+void CheckStreamSelector(const clang::Stmt* stmt, EditSink& edits) {
+  const auto* choice = llvm::dyn_cast<clang::ConditionalOperator>(stmt);
+  const clang::Expr* expr;
+  if (choice) {
+    auto type = choice->getType();
+    if (type->isPointerType()) type = type->getPointeeType();
+    if (!IsStream(ClassifyTapaType(type))) return;
+    expr = choice->getCond();
+  } else {
+    const auto* call = llvm::dyn_cast<clang::CallExpr>(stmt);
+    const auto* func = call ? call->getDirectCallee() : nullptr;
+    if (!func || func->getOverloadedOperator() != clang::OO_Subscript) return;
+    const auto source = GetNamedSource(call, nullptr, /*receiver=*/true);
+    if (!source || !source->subscript || !IsStream(source->kind)) return;
+    expr = source->subscript;
+  }
+  // One macro argument can also be used for its type or spelling.
+  const auto& sm = edits.getSourceMgr();
+  if (IsLiteral(expr) || sm.isMacroArgExpansion(expr->getExprLoc())) return;
+  const auto& ctx = edits.getASTContext();
+  const auto value = expr->getIntegerConstantExpr(ctx);
+  // A constexpr function can return a different value when forced into
+  // a template argument, for example via std::is_constant_evaluated.
+  clang::Expr::EvalResult constant;
+  if (!value || value->isNegative() || value->getActiveBits() > 31 ||
+      !expr->EvaluateAsConstantExpr(constant, ctx) ||
+      constant.Val.getInt() != *value)
+    return;
+  const auto range = clang::Lexer::makeFileCharRange(
+      clang::CharSourceRange::getTokenRange(expr->getSourceRange()), sm,
+      edits.getLangOpts());
+  if (range.isInvalid()) return;
+  edits.InsertTextBefore(range.getBegin(),
+                         "(::tapa::internal::checked_stream_selector<" +
+                             std::to_string(value->getZExtValue()) +
+                             (choice ? ", bool(" : ", int("));
+  edits.InsertTextAfter(range.getEnd(), ")>())");
+}
+
 void LowerBody(const clang::FunctionDecl* func, SynthTarget target,
-               EditSink& edits, bool keep_body) {
-  const bool check_branches =
+               EditSink& edits, bool keep_body, bool mixed) {
+  const bool streams = keep_body && mixed && target == SynthTarget::HLS &&
+                       HasStreamParameter(func);
+  const bool movers =
       keep_body && target == SynthTarget::Aie && func->isDependentContext();
+  llvm::SmallPtrSet<const clang::Stmt*, 8> closes;
   VisitStatements(func->getBody(), [&](const auto* stmt, const auto* parent) {
     LowerStmtAttrs(stmt, parent, target, edits, keep_body);
-    if (!check_branches) return;
+    if (!streams && !movers) return;
+    if (streams) {
+      if (MayClose(stmt)) closes.insert(stmt);
+      if (closes.contains(stmt)) closes.insert(parent);
+      CheckStreamSelector(stmt, edits);
+    }
     const auto* branch = llvm::dyn_cast<clang::IfStmt>(stmt);
-    if (!branch || !branch->isConstexpr() || IsLiteralCondition(branch)) return;
+    if (!branch || !branch->isConstexpr() || IsLiteral(branch->getCond()))
+      return;
     const auto active = branch->getNondiscardedCase(edits.getASTContext());
     if (!active) return;
-    // Clang discarded one arm before sizing the stack and binding movers.
-    // Its call instantiates the assertion only if the device selects it.
+    // A discarded arm can hide an AI Engine mover or a PL stream close.
+    // Instantiate the assertion only if the device selects that arm.
     const bool keep_then = *active == branch->getThen();
     const auto* inactive = keep_then ? branch->getElse() : branch->getThen();
-    if (!inactive) return;
+    if (!inactive || (streams && !closes.contains(inactive))) return;
     const auto& sm = edits.getSourceMgr();
     auto span = inactive->getSourceRange();
     if (sm.getExpansionLoc(span.getBegin()) ==
@@ -181,7 +250,7 @@ void LowerBody(const clang::FunctionDecl* func, SynthTarget target,
     if (range.isInvalid()) return;
     edits.InsertTextBefore(range.getBegin(), "{ ");
     edits.InsertTextAfter(range.getEnd(),
-                          " ::tapa::internal::discarded_aie_branch<>(); }");
+                          " ::tapa::internal::discarded_branch<>(); }");
   });
 }
 
@@ -475,7 +544,7 @@ void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
 }
 
 void RewriteHelper(const clang::FunctionDecl* func, SynthTarget target,
-                   EditSink& sink, bool params_first = false) {
+                   EditSink& sink, bool mixed, bool params_first = false) {
   sink.Describe("helper function '" + func->getNameAsString() + "'");
   const auto* body = func->getBody();
   if (target == SynthTarget::Ignore) {
@@ -485,7 +554,7 @@ void RewriteHelper(const clang::FunctionDecl* func, SynthTarget target,
     LowerSignaturePragmas(func, target, sink, params_first);
   }
   CleanSignature(func, sink);
-  LowerBody(func, target, sink, target != SynthTarget::Ignore);
+  LowerBody(func, target, sink, target != SynthTarget::Ignore, mixed);
 }
 
 }  // namespace
@@ -499,6 +568,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   // A shared header must render identically even when its including TUs see
   // different subsets of the tasks. Select helpers by the whole graph.
   const auto& guards = helper_guards_;
+  const bool mixed = stream_closes_ != nullptr;
   // One macro invocation can spell several helpers. Rewrite it once with
   // every helper's edits composed into the same expansion.
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
@@ -545,7 +615,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       if (target == SynthTarget::HLS && task.signature.HasPlKernelVariant())
         return;
       if (keep) LowerSignaturePragmas(task.def, target, sink);
-      LowerBody(task.def, target, sink, keep);
+      LowerBody(task.def, target, sink, keep, mixed);
       if (single)
         sink.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
     };
@@ -622,9 +692,9 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
           edits.getSourceMgr().getExpansionLoc(func->getBeginLoc());
       mixed_helpers[begin].push_back(func);
     } else {
-      RewriteHelper(func,
-                    guards.empty() ? SynthTarget::HLS : guards.begin()->first,
-                    edits, /*params_first=*/!IsExternalFreeFunction(func));
+      RewriteHelper(
+          func, guards.empty() ? SynthTarget::HLS : guards.begin()->first,
+          edits, mixed, /*params_first=*/!IsExternalFreeFunction(func));
     }
   }
 
@@ -633,7 +703,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
                     for (const auto* func : funcs)
-                      RewriteHelper(func, target, sink);
+                      RewriteHelper(func, target, sink, mixed);
                   });
   }
 
