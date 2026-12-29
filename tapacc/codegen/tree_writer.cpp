@@ -4,14 +4,19 @@
 #include <cassert>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <utility>
 
+#include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/DiagnosticLex.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Pragma.h"
 #include "clang/Lex/Preprocessor.h"
+#include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
@@ -36,10 +41,12 @@ std::string CanonicalPath(llvm::StringRef name) {
 
 // ── Source recording ──────────────────────────────────────────────────────
 
+namespace {
+
 // The preprocessor owns both the include callback and the pragma handler.
 // A pragma has one handler, even when the same tokens supply both the
 // vendor remark and the text of a rewritten macro expansion.
-struct SourceRecorder::Pragmas final : clang::PragmaHandler, TokenRecording {
+struct Pragmas final : clang::PragmaHandler, TokenRecording {
   Pragmas(clang::Preprocessor& pp, SourcePass pass, bool record)
       : PragmaHandler(record ? "" : "HLS"),
         TokenRecording{pp.getSourceManager(), {}, {}},
@@ -77,117 +84,181 @@ struct SourceRecorder::Pragmas final : clang::PragmaHandler, TokenRecording {
   ExpansionPragma* pending = nullptr;
 };
 
-SourceRecorder& SourceRecorder::Attach(clang::Preprocessor& pp, SourcePass pass,
-                                       bool record) {
-  auto* source = new SourceRecorder(pp);
-  pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
-  source->vendor_scan_ = pass == SourcePass::kVendorIndex;
-  record |= pass == SourcePass::kRewrite;
-  if (record || source->vendor_scan_) {
-    auto* pragmas = new Pragmas(pp, pass, record);
-    pp.AddPragmaHandler(pragmas);
-    if (record) source->rewrite_ = pragmas;
-  }
-  return *source;
-}
-
-void SourceRecorder::SourceRangeSkipped(clang::SourceRange range,
-                                        clang::SourceLocation) {
-  if (rewrite_ && rewrite_->collector) rewrite_->skipped.push_back(range);
-}
-
-void SourceRecorder::PragmaDirective(clang::SourceLocation loc,
-                                     clang::PragmaIntroducerKind kind) {
-  if (!rewrite_ || !rewrite_->collector || kind != clang::PIK__Pragma ||
-      !loc.isMacroID())
-    return;
-  const auto site =
-      rewrite_->pragmas.emplace(pp_.getSourceManager().getExpansionLoc(loc),
-                                ExpansionPragma{loc, std::nullopt});
-  rewrite_->pending = &site->second;
-}
-
-const TokenRecording* SourceRecorder::Consume() {
-  if (rewrite_ && rewrite_->collector) {
-    rewrite_->tokens = std::move(*rewrite_->collector).consume();
-    rewrite_->collector.reset();
-    rewrite_->pending = nullptr;
-  }
-  return rewrite_;
-}
-
-void SourceRecorder::LexedFileChanged(clang::FileID file,
-                                      LexedFileChangeReason reason,
-                                      clang::SrcMgr::CharacteristicKind,
-                                      clang::FileID, clang::SourceLocation) {
-  if (reason != LexedFileChangeReason::EnterFile || pending_ >= log_.size())
-    return;
-  auto& record = log_[pending_];
-  pending_ = log_.size();
-  if (record.target &&
-      record.target->entry == pp_.getSourceManager().getFileEntryRefForID(file))
-    record.entries.push_back(file);
-}
-
-void SourceRecorder::InclusionDirective(
-    clang::SourceLocation hash_loc, const clang::Token& include_tok,
-    llvm::StringRef file_name, bool is_angled,
-    clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
-    llvm::StringRef search_path, llvm::StringRef, const clang::Module*, bool,
-    clang::SrcMgr::CharacteristicKind file_type) {
-  auto& sm = pp_.getSourceManager();
-  if (vendor_scan_) ScanVendorInclude(sm, hash_loc, file_name);
-  clang::OptionalFileEntryRef writing =
-      sm.getFileEntryRefForID(sm.getFileID(hash_loc));
-  pending_ = log_.size();
-  if (!writing) return;  // built-in virtual buffers carry no file entry
-
-  const auto bind = [&](clang::FileEntryRef ref) {
-    auto& source = files_[ref];
-    if (source) {
-      if (source->entry.isSameRef(ref)) return source;
-      // #pragma once and #import bind aliases to the same header. Other
-      // spellings may resolve relative includes in different directories.
-      const auto* info = pp_.getHeaderSearchInfo().getExistingFileInfo(ref);
-      if (info && (info->isPragmaOnce || info->isImport)) return source;
+class SourceRecorder final : public clang::PPCallbacks {
+ public:
+  SourceRecorder(const SourceRecorder&) = delete;
+  static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass,
+                                bool record) {
+    auto* source = new SourceRecorder(pp);
+    pp.addPPCallbacks(std::unique_ptr<SourceRecorder>(source));
+    source->vendor_scan_ = pass == SourcePass::kVendorIndex;
+    record |= pass == SourcePass::kRewrite;
+    if (record || source->vendor_scan_) {
+      auto* pragmas = new Pragmas(pp, pass, record);
+      pp.AddPragmaHandler(pragmas);
+      if (record) source->rewrite_ = pragmas;
     }
-    using File = IncludeDirective::File;
-    source = std::make_shared<File>(File{ref, CanonicalPath(ref.getName())});
-    return source;
+    return *source;
+  }
+
+  void Finish(clang::ASTContext& ctx, InspectSource inspect) {
+    if (rewrite_ && rewrite_->collector) {
+      rewrite_->tokens = std::move(*rewrite_->collector).consume();
+      rewrite_->collector.reset();
+      rewrite_->pending = nullptr;
+    }
+    inspect(ctx, log_, rewrite_);
+  }
+
+ private:
+  explicit SourceRecorder(clang::Preprocessor& pp) : pp_(pp) {}
+
+  void SourceRangeSkipped(clang::SourceRange range,
+                          clang::SourceLocation) override {
+    if (rewrite_ && rewrite_->collector) rewrite_->skipped.push_back(range);
+  }
+
+  void PragmaDirective(clang::SourceLocation loc,
+                       clang::PragmaIntroducerKind kind) override {
+    if (!rewrite_ || !rewrite_->collector || kind != clang::PIK__Pragma ||
+        !loc.isMacroID())
+      return;
+    const auto site =
+        rewrite_->pragmas.emplace(pp_.getSourceManager().getExpansionLoc(loc),
+                                  ExpansionPragma{loc, std::nullopt});
+    rewrite_->pending = &site->second;
+  }
+
+  void LexedFileChanged(clang::FileID file, LexedFileChangeReason reason,
+                        clang::SrcMgr::CharacteristicKind, clang::FileID,
+                        clang::SourceLocation) override {
+    if (reason != LexedFileChangeReason::EnterFile || pending_ >= log_.size())
+      return;
+    auto& record = log_[pending_];
+    pending_ = log_.size();
+    if (record.target && record.target->entry ==
+                             pp_.getSourceManager().getFileEntryRefForID(file))
+      record.entries.push_back(file);
+  }
+
+  void InclusionDirective(
+      clang::SourceLocation hash_loc, const clang::Token& include_tok,
+      llvm::StringRef file_name, bool is_angled,
+      clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
+      llvm::StringRef search_path, llvm::StringRef, const clang::Module*, bool,
+      clang::SrcMgr::CharacteristicKind file_type) override {
+    auto& sm = pp_.getSourceManager();
+    if (vendor_scan_) ScanVendorInclude(sm, hash_loc, file_name);
+    clang::OptionalFileEntryRef writing =
+        sm.getFileEntryRefForID(sm.getFileID(hash_loc));
+    pending_ = log_.size();
+    if (!writing) return;  // built-in virtual buffers carry no file entry
+
+    const auto bind = [&](clang::FileEntryRef ref) {
+      auto& source = files_[ref];
+      if (source) {
+        if (source->entry.isSameRef(ref)) return source;
+        // #pragma once and #import bind aliases to the same header. Other
+        // spellings may resolve relative includes in different directories.
+        const auto* info = pp_.getHeaderSearchInfo().getExistingFileInfo(ref);
+        if (info && (info->isPragmaOnce || info->isImport)) return source;
+      }
+      using File = IncludeDirective::File;
+      source = std::make_shared<File>(File{ref, CanonicalPath(ref.getName())});
+      return source;
+    };
+    auto& record = log_.emplace_back();
+    record.writer = bind(*writing);
+    record.offset = sm.getFileOffset(hash_loc);
+    record.spelling = file_name.str();
+    record.angled = is_angled;
+    const auto& lookup = pp_.getHeaderSearchInfo();
+    record.quote_search = lookup.quoted_dir_begin() != lookup.quoted_dir_end();
+    if (const auto* id = include_tok.getIdentifierInfo())
+      record.include_next = id->getPPKeywordID() == clang::tok::pp_include_next;
+    // A computed header name belongs to the preprocessor. Its spelling
+    // can be in a file with no parser tokens at all.
+    record.computed = filename_range.getBegin().isMacroID();
+    record.filename_range = sm.getExpansionRange(filename_range);
+    if (file) {
+      record.target = bind(*file);
+      if (file_type == clang::SrcMgr::C_System ||
+          file_type == clang::SrcMgr::C_ExternCSystem) {
+        // A quoted sibling inherits the includer's system classification.
+        const bool local = !is_angled && !record.include_next &&
+                           !search_path.empty() &&
+                           search_path == writing->getDir().getName();
+        record.search =
+            local ? IncludeDirective::kRelative : IncludeDirective::kSystem;
+      }
+    }
+    const auto [it, fresh] = sites_.insert(log_.size() - 1);
+    if (!fresh) {
+      // The same relative include can inherit different search kinds on
+      // repeated visits. A user lookup counts even if a guard skipped it.
+      log_[*it].search = std::min(log_[*it].search, record.search);
+      log_.pop_back();
+    }
+    pending_ = *it;
+  }
+
+  Pragmas* rewrite_ = nullptr;  // Owned by the preprocessor.
+  bool vendor_scan_ = false;
+  clang::Preprocessor& pp_;
+  std::vector<IncludeDirective> log_;
+
+  // A repeated header can resolve the same macro include differently.
+  // Indices survive log growth. The key excludes search kind and entries.
+  struct ByResolution {
+    const std::vector<IncludeDirective>& log;
+    auto Key(size_t index) const {
+      const auto& r = log[index];
+      static const std::string unresolved;
+      return std::tie(r.offset, r.writer->path, r.spelling,
+                      r.target ? r.target->path : unresolved, r.angled);
+    }
+    bool operator()(size_t a, size_t b) const { return Key(a) < Key(b); }
   };
-  auto& record = log_.emplace_back();
-  record.writer = bind(*writing);
-  record.offset = sm.getFileOffset(hash_loc);
-  record.spelling = file_name.str();
-  record.angled = is_angled;
-  const auto& lookup = pp_.getHeaderSearchInfo();
-  record.quote_search = lookup.quoted_dir_begin() != lookup.quoted_dir_end();
-  if (const auto* id = include_tok.getIdentifierInfo())
-    record.include_next = id->getPPKeywordID() == clang::tok::pp_include_next;
-  // A computed header name belongs to the preprocessor. Its spelling
-  // can be in a file with no parser tokens at all.
-  record.computed = filename_range.getBegin().isMacroID();
-  record.filename_range = sm.getExpansionRange(filename_range);
-  if (file) {
-    record.target = bind(*file);
-    if (file_type == clang::SrcMgr::C_System ||
-        file_type == clang::SrcMgr::C_ExternCSystem) {
-      // A quoted sibling inherits the includer's system classification.
-      const bool local = !is_angled && !record.include_next &&
-                         !search_path.empty() &&
-                         search_path == writing->getDir().getName();
-      record.search =
-          local ? IncludeDirective::kRelative : IncludeDirective::kSystem;
+  std::set<size_t, ByResolution> sites_{ByResolution{log_}};
+  size_t pending_ = 0;
+  // FileEntry identity includes hard links and virtual aliases.
+  llvm::DenseMap<clang::FileEntryRef,
+                 std::shared_ptr<const IncludeDirective::File>>
+      files_;
+};
+
+}  // namespace
+
+bool RunSource(RunTool run, SourcePass pass, bool single,
+               clang::DiagnosticConsumer* diags, InspectSource inspect) {
+  struct Consumer final : clang::ASTConsumer {
+    Consumer(SourceRecorder& source, InspectSource inspect)
+        : source(source), inspect(inspect) {}
+    void HandleTranslationUnit(clang::ASTContext& ctx) override {
+      source.Finish(ctx, inspect);
     }
-  }
-  const auto [it, fresh] = sites_.insert(log_.size() - 1);
-  if (!fresh) {
-    // The same relative include can inherit different search kinds on
-    // repeated visits. A user lookup counts even if a guard skipped it.
-    log_[*it].search = std::min(log_[*it].search, record.search);
-    log_.pop_back();
-  }
-  pending_ = *it;
+    SourceRecorder& source;
+    InspectSource inspect;
+  };
+  struct Action final : clang::tooling::SourceFileCallbacks {
+    Action(SourcePass pass, bool single, clang::DiagnosticConsumer* diags,
+           InspectSource inspect)
+        : pass(pass), single(single), diags(diags), inspect(inspect) {}
+    bool handleBeginSource(clang::CompilerInstance& ci) override {
+      if (diags) ci.getDiagnostics().setClient(diags, /*OwnsClient=*/false);
+      source = &SourceRecorder::Attach(ci.getPreprocessor(), pass, single);
+      return true;
+    }
+    std::unique_ptr<clang::ASTConsumer> newASTConsumer() {
+      return std::make_unique<Consumer>(*source, inspect);
+    }
+    SourcePass pass;
+    bool single;
+    clang::DiagnosticConsumer* diags;
+    InspectSource inspect;
+    SourceRecorder* source = nullptr;
+  } action(pass, single, diags, inspect);
+  return run(*clang::tooling::newFrontendActionFactory(&action, &action));
 }
 
 MirroredFiles MirrorFiles(clang::ASTContext& ctx,

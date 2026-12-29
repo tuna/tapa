@@ -14,7 +14,6 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include "codegen/builder_action.h"
 #include "frontend/program_builder.h"
 
 namespace {
@@ -92,7 +91,6 @@ int main(int argc, const char** argv) {
   ProgramBuilder builder(g_top.getValue(), g_target.getValue(),
                          {g_emit_dir.getValue(), sources});
   int status = 0;
-  BuilderAction action(builder, /*vendor_scan=*/!g_no_vendor_scan);
   // One file can have several entries in a compilation database.
   auto& database = parser->getCompilations();
   const bool single =
@@ -100,11 +98,13 @@ int main(int argc, const char** argv) {
       database.getCompileCommands(
                   clang::tooling::getAbsolutePath(sources.front()))
               .size() == 1;
-  const auto graph = action.Run(task_targets, single, [&](auto& factory) {
-    clang::tooling::ClangTool tool(database, sources);
-    status = tool.run(&factory);
-    return status == 0;
-  });
+  const auto graph =
+      builder.Run(task_targets, single, /*vendor_scan=*/!g_no_vendor_scan,
+                  nullptr, [&](auto& factory) {
+                    clang::tooling::ClangTool tool(database, sources);
+                    status = tool.run(&factory);
+                    return status == 0;
+                  });
   if (status != 0) return status;
   if (!graph) {
     for (const auto& error : builder.errors())

@@ -61,6 +61,11 @@ class ProgramBuilder {
   ProgramBuilder(ProgramBuilder&&) noexcept = default;
   ProgramBuilder& operator=(ProgramBuilder&&) noexcept = default;
 
+  // Index all commands before merging. Reuse the AST for a single command.
+  std::optional<std::string> Run(const TaskTargets& targets, bool single,
+                                 bool vendor_scan,
+                                 clang::DiagnosticConsumer* diags, RunTool run);
+
   // Return true after a rewrite. With a single command, pass the
   // targets on the indexing pass to merge and rewrite in the same AST.
   bool ProcessTu(clang::ASTContext& ctx, SourcePass pass,

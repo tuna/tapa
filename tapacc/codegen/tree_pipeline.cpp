@@ -6,7 +6,6 @@
 #include "clang/Tooling/Tooling.h"
 #include "nlohmann/json.hpp"
 
-#include "builder_action.h"
 #include "diag_capture.h"
 #include "frontend/tapa_stub_decls.h"
 #include "test_util.h"
@@ -105,16 +104,18 @@ TreePipelineRun RunTreePipeline(
   // The stub declarations ride in front of each TU's own text; virtual
   // header files stand alone so several TUs can sight one shared header.
   // Exercise the CLI's default scan when replaying spliced HLS pragmas.
-  BuilderAction action(builder, /*vendor_scan=*/true, &diags);
-  auto graph = action.Run(task_targets, tus.size() == 1, [&](auto& factory) {
-    for (const VirtualTu& tu : tus) {
-      clang::tooling::runToolOnCodeWithArgs(
-          factory.create(), std::string(kTapaStubDecls) + "\n" + tu.code,
-          tu.own_args.empty() ? args : tu.own_args, tu.path, "tree_pipeline",
-          std::make_shared<clang::PCHContainerOperations>(), virtual_files);
-    }
-    return diags.errors.empty();
-  });
+  auto graph = builder.Run(
+      task_targets, tus.size() == 1, /*vendor_scan=*/true, &diags,
+      [&](auto& factory) {
+        for (const VirtualTu& tu : tus) {
+          clang::tooling::runToolOnCodeWithArgs(
+              factory.create(), std::string(kTapaStubDecls) + "\n" + tu.code,
+              tu.own_args.empty() ? args : tu.own_args, tu.path,
+              "tree_pipeline",
+              std::make_shared<clang::PCHContainerOperations>(), virtual_files);
+        }
+        return diags.errors.empty();
+      });
 
   TreePipelineRun run{std::move(builder)};
   run.diags = std::move(diags.errors);

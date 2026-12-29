@@ -21,7 +21,6 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
-#include "clang/Frontend/CompilerInstance.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Casting.h"
@@ -41,15 +40,10 @@ using Check = llvm::function_ref<void(
     const clang::FunctionDecl&, const clang::Stmt&, const TokenRecording&)>;
 bool RunRecorded(const std::string& code, const char* name, Check check,
                  const std::vector<std::string>& args = {"-std=c++17"}) {
-  SourceRecorder* recorder = nullptr;
   bool visited = false;
   const bool parsed = test_support::RunClang(
-      code, args, "input.cc", "expansion-splice-test", {},
-      [&](clang::CompilerInstance& ci) {
-        recorder =
-            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kRewrite);
-      },
-      [&](clang::ASTContext& ctx) {
+      code, args, "input.cc", "expansion-splice-test", {}, SourcePass::kRewrite,
+      [&](clang::ASTContext& ctx, const auto&, const auto* tokens) {
         const auto* task = ctx.getTranslationUnitDecl()
                                ->lookup(&ctx.Idents.get(name))
                                .find_first<clang::FunctionDecl>();
@@ -58,7 +52,7 @@ bool RunRecorded(const std::string& code, const char* name, Check check,
             llvm::dyn_cast_or_null<clang::CompoundStmt>(task->getBody());
         ASSERT_NE(body, nullptr);
         ASSERT_FALSE(body->body_empty());
-        check(*task, *body->body_back(), *recorder->Consume());
+        check(*task, *body->body_back(), *tokens);
         visited = true;
       });
   return parsed && visited;

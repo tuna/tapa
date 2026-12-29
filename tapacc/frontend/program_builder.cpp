@@ -925,6 +925,30 @@ bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
   return true;
 }
 
+std::optional<std::string> ProgramBuilder::Run(const TaskTargets& targets,
+                                               bool single, bool vendor_scan,
+                                               clang::DiagnosticConsumer* diags,
+                                               RunTool run) {
+  bool rewritten = false;
+  const auto parse = [&](SourcePass pass) {
+    bool ok = true;
+    const auto inspect = [&](auto& ctx, const auto& log, const auto* tokens) {
+      const bool done =
+          ProcessTu(ctx, pass, log, tokens, single ? &targets : nullptr);
+      if (single || pass == SourcePass::kRewrite) {
+        rewritten = true;
+        ok &= done;
+      }
+    };
+    return RunSource(run, pass, single, diags, inspect) && ok;
+  };
+  if (!parse(vendor_scan ? SourcePass::kVendorIndex : SourcePass::kIndex))
+    return std::nullopt;
+  if (!single && (!MergeAndDiscover(targets) || !parse(SourcePass::kRewrite)))
+    return std::nullopt;
+  return rewritten ? Emit() : std::nullopt;
+}
+
 bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
                                const std::vector<IncludeDirective>& log,
                                const TokenRecording* recording,

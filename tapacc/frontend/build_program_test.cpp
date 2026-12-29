@@ -9,7 +9,6 @@
 #include "nlohmann/json.hpp"
 
 #include "classify.h"
-#include "codegen/builder_action.h"
 #include "codegen/diag_capture.h"
 #include "codegen/test_util.h"
 #include "codegen/tree_pipeline.h"
@@ -53,16 +52,18 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
     ProgramBuilder builder("probe", FlowTarget::kXilinxHls,
                            {testing::TempDir(), {"input.cc"}});
     CollectingDiagConsumer diags;
-    BuilderAction action(builder, /*vendor_scan=*/false, &diags);
     bool index = true;
-    EXPECT_FALSE(action.Run({}, /*single=*/false, [&](auto& factory) {
-      const auto& code = index ? before : after;
-      index = false;
-      clang::tooling::runToolOnCodeWithArgs(
-          factory.create(), std::string(kTapaStubDecls) + "\n" + code + "\n",
-          {"-std=c++17"}, "input.cc");
-      return diags.errors.empty();
-    }));
+    EXPECT_FALSE(builder.Run({}, /*single=*/false, /*vendor_scan=*/false,
+                             &diags, [&](auto& factory) {
+                               const auto& code = index ? before : after;
+                               index = false;
+                               clang::tooling::runToolOnCodeWithArgs(
+                                   factory.create(),
+                                   std::string(kTapaStubDecls) + "\n" + code +
+                                       "\n",
+                                   {"-std=c++17"}, "input.cc");
+                               return diags.errors.empty();
+                             }));
     ASSERT_EQ(diags.errors.size(), 1u) << before << after;
     EXPECT_NE(diags.errors.front().find(error), std::string::npos)
         << diags.errors.front();

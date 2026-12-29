@@ -5,20 +5,21 @@
 #include <memory>
 #include <set>
 #include <string>
-#include <tuple>
 #include <vector>
 
 #include "clang/Basic/FileEntry.h"
 #include "clang/Basic/SourceLocation.h"
-#include "clang/Lex/PPCallbacks.h"
-#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 #include "edit_sink.h"
 #include "macro_splice.h"
 
 namespace clang {
 class ASTContext;
-class Preprocessor;
+class DiagnosticConsumer;
+namespace tooling {
+class FrontendActionFactory;
+}  // namespace tooling
 }  // namespace clang
 
 namespace tapa::cc {
@@ -61,62 +62,16 @@ struct IncludeDirective {
 
 enum class SourcePass { kIndex, kVendorIndex, kRewrite };
 
-// A parse owns its include log. A rewrite also needs expanded tokens,
-// skipped regions and macro pragmas. Set record on an index pass if
-// the same parse will supply the rewrite.
-class SourceRecorder : public clang::PPCallbacks {
- public:
-  SourceRecorder(const SourceRecorder&) = delete;
-  static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass,
-                                bool record = false);
-  const auto& includes() const { return log_; }
-  // Called from HandleTranslationUnit after preprocessing is complete.
-  const TokenRecording* Consume();
-
- private:
-  explicit SourceRecorder(clang::Preprocessor& pp) : pp_(pp) {}
-  void SourceRangeSkipped(clang::SourceRange range,
-                          clang::SourceLocation) override;
-  void PragmaDirective(clang::SourceLocation loc,
-                       clang::PragmaIntroducerKind kind) override;
-
-  void InclusionDirective(
-      clang::SourceLocation hash_loc, const clang::Token& include_tok,
-      llvm::StringRef file_name, bool is_angled,
-      clang::CharSourceRange filename_range, clang::OptionalFileEntryRef file,
-      llvm::StringRef search_path, llvm::StringRef relative_path,
-      const clang::Module* suggested_module, bool module_imported,
-      clang::SrcMgr::CharacteristicKind file_type) override;
-
-  void LexedFileChanged(clang::FileID file, LexedFileChangeReason reason,
-                        clang::SrcMgr::CharacteristicKind, clang::FileID,
-                        clang::SourceLocation) override;
-
-  struct Pragmas;
-  Pragmas* rewrite_ = nullptr;  // Owned by the preprocessor.
-  bool vendor_scan_ = false;
-  clang::Preprocessor& pp_;
-  std::vector<IncludeDirective> log_;
-
-  // A repeated header can resolve the same macro include differently.
-  // Indices survive log growth. The key excludes search kind and entries.
-  struct ByResolution {
-    const std::vector<IncludeDirective>& log;
-    auto Key(size_t index) const {
-      const auto& r = log[index];
-      static const std::string unresolved;
-      return std::tie(r.offset, r.writer->path, r.spelling,
-                      r.target ? r.target->path : unresolved, r.angled);
-    }
-    bool operator()(size_t a, size_t b) const { return Key(a) < Key(b); }
-  };
-  std::set<size_t, ByResolution> sites_{ByResolution{log_}};
-  size_t pending_ = 0;
-  // FileEntry identity includes hard links and virtual aliases.
-  llvm::DenseMap<clang::FileEntryRef,
-                 std::shared_ptr<const IncludeDirective::File>>
-      files_;
-};
+// One driver for real and virtual inputs. Install the recording before
+// preprocessing and inspect the result while the AST is alive. A single
+// command keeps the token stream from the index pass for rewriting.
+using RunTool =
+    llvm::function_ref<bool(clang::tooling::FrontendActionFactory&)>;
+using InspectSource = llvm::function_ref<void(
+    clang::ASTContext&, const std::vector<IncludeDirective>&,
+    const TokenRecording*)>;
+bool RunSource(RunTool run, SourcePass pass, bool single,
+               clang::DiagnosticConsumer* diags, InspectSource inspect);
 
 // Where each mirrored file lands in the tree. In-root files mirror their
 // src-root-relative path (quoted includes keep resolving); out-of-root

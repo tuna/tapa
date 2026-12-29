@@ -8,7 +8,6 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/Diagnostic.h"
-#include "clang/Frontend/CompilerInstance.h"
 #include "clang/Tooling/Tooling.h"
 
 #include "build_program.h"
@@ -29,13 +28,11 @@ std::vector<std::string> RunScan(
   // must be mapped.
   const bool ok = test_support::RunClang(
       code, {"-std=c++17", "-I."}, "t.cpp", "t", virtual_files,
-      [&](clang::CompilerInstance& ci) {
-        ci.getDiagnostics().setClient(&consumer, /*ShouldOwnClient=*/false);
-        SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kVendorIndex);
-      },
-      [](clang::ASTContext& ctx) {
+      SourcePass::kVendorIndex,
+      [](clang::ASTContext& ctx, const auto&, const auto*) {
         CollectSourceFunctions(ctx, {}, nullptr, ScanVendorCall);
-      });
+      },
+      &consumer);
   EXPECT_TRUE(ok);
   EXPECT_THAT(consumer.errors, ::testing::ElementsAre());
   return consumer.remarks;

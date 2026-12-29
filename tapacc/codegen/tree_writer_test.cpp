@@ -21,7 +21,6 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
-#include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendActions.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -52,18 +51,14 @@ RunResult ParseInto(
     const std::vector<std::string>& args, const FileContentMappings& files,
     llvm::function_ref<void(EditSink&)> edit = [](auto&) {}) {
   RunResult result;
-  SourceRecorder* recorder = nullptr;
   const bool parsed = test_support::RunClang(
       code, args, writer.main_files().at(tu), "tree_writer_test", files,
-      [&](clang::CompilerInstance& ci) {
-        recorder =
-            &SourceRecorder::Attach(ci.getPreprocessor(), SourcePass::kRewrite);
-      },
-      [&](clang::ASTContext& ctx) {
-        result.log = recorder->includes();
+      SourcePass::kRewrite,
+      [&](clang::ASTContext& ctx, const auto& log, const auto* tokens) {
+        result.log = log;
         auto mirrored = MirrorFiles(ctx, writer.main_files(), result.log);
         writer.Index(mirrored);
-        EditSink edits(ctx, std::move(mirrored), *recorder->Consume());
+        EditSink edits(ctx, std::move(mirrored), *tokens);
         edit(edits);
         result.ok = writer.AddTu(edits, result.log, &result.error);
       });

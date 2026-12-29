@@ -9,54 +9,30 @@
 
 #include "gtest/gtest.h"
 
-#include "clang/AST/ASTConsumer.h"
-#include "clang/Frontend/CompilerInstance.h"
-#include "clang/Frontend/FrontendAction.h"
 #include "clang/Tooling/Tooling.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
+
+#include "tree_writer.h"
 
 namespace tapa::cc::test_support {
 
 // Install preprocessing hooks before the first token, then inspect the
 // completed TU while its AST and SourceManager are still alive.
-inline bool RunClang(
-    const std::string& code, const std::vector<std::string>& args,
-    const std::string& file, const char* tool,
-    const clang::tooling::FileContentMappings& mapped,
-    llvm::function_ref<void(clang::CompilerInstance&)> begin,
-    llvm::function_ref<void(clang::ASTContext&)> visit = [](auto&) {}) {
-  using Begin = decltype(begin);
-  using Visit = decltype(visit);
-  class Consumer : public clang::ASTConsumer {
-   public:
-    explicit Consumer(Visit visit) : visit_(visit) {}
-    void HandleTranslationUnit(clang::ASTContext& ctx) override { visit_(ctx); }
-
-   private:
-    Visit visit_;
-  };
-  class Action : public clang::ASTFrontendAction {
-   public:
-    Action(Begin begin, Visit visit) : begin_(begin), visit_(visit) {}
-    bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
-      begin_(ci);
-      return true;
-    }
-    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
-        clang::CompilerInstance&, llvm::StringRef) override {
-      return std::make_unique<Consumer>(visit_);
-    }
-
-   private:
-    Begin begin_;
-    Visit visit_;
-  };
-  return clang::tooling::runToolOnCodeWithArgs(
-      std::make_unique<Action>(begin, visit), code, args, file, tool,
-      std::make_shared<clang::PCHContainerOperations>(), mapped);
+inline bool RunClang(const std::string& code,
+                     const std::vector<std::string>& args,
+                     const std::string& file, const char* tool,
+                     const clang::tooling::FileContentMappings& mapped,
+                     SourcePass pass, InspectSource inspect,
+                     clang::DiagnosticConsumer* diags = nullptr) {
+  return RunSource(
+      [&](auto& factory) {
+        return clang::tooling::runToolOnCodeWithArgs(
+            factory.create(), code, args, file, tool,
+            std::make_shared<clang::PCHContainerOperations>(), mapped);
+      },
+      pass, /*single=*/false, diags, inspect);
 }
 
 // A fresh output tree for each invocation, scoped to its test by default.
