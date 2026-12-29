@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use self::transport::{cleanup_session, local_to_remote_path, unique_session_id, upload_batch};
+use self::transport::{archive_path, cleanup_session, unique_session_id, upload_batch};
 pub use self::transport::{download_path, run_ssh, shell_quote};
 use crate::error::{Result, XilinxError};
 use crate::runtime::process::{
@@ -64,21 +64,21 @@ fn prepare_remote<'a>(
     session_dir: &str,
     xilinx_settings: Option<&str>,
 ) -> RemoteInvocation<'a> {
-    // Relative paths, including the default work directory, are relative to
-    // the caller. Upload the work tree first, then each existing extra once.
+    let rootfs = format!("{session_dir}/rootfs");
+    let remote_path = |p: &Utf8Path| format!("{rootfs}/{}", archive_path(p));
     let cwd = inv.cwd.as_ref().map(crate::util::absolutize);
-    let remote_cwd = match &cwd {
-        Some(cwd) => local_to_remote_path(cwd, session_dir),
-        None => format!("{session_dir}/rootfs"),
-    };
-    let mut seen = std::collections::HashSet::new();
-    let uploads = cwd
+    let remote_cwd = cwd.as_deref().map(remote_path);
+
+    // Path order groups every recursively uploaded directory with its
+    // descendants. Keep parent traversals for tar to diagnose as before.
+    let mut uploads: Vec<_> = cwd
         .into_iter()
         .chain(inv.uploads.iter().map(crate::util::absolutize))
-        .filter(|p| p.exists() && seen.insert(p.clone()))
+        .filter(|p| p.exists())
         .collect();
-    let relocate =
-        |path: &Utf8Path| local_to_remote_path(&crate::util::absolutize(path), session_dir);
+    uploads.sort_unstable();
+    uploads.dedup_by(|p, root| p.starts_with(root.as_path()) && !p.iter().any(|c| c == ".."));
+    let relocate = |path: &Utf8Path| remote_path(&crate::util::absolutize(path));
     let mut script = String::new();
     let mut downloads = Vec::with_capacity(inv.downloads.len());
     for dl in &inv.downloads {
@@ -103,7 +103,7 @@ fn prepare_remote<'a>(
             .join(" ")
     };
     let exec = command(&inv.program, &args);
-    let cwd = shell_quote(&remote_cwd);
+    let cwd = shell_quote(remote_cwd.as_deref().unwrap_or(&rootfs));
     if xilinx_tool_name(&inv.program) == "vitis_hls" {
         // After sourcing the remote settings, prefer classic HLS where available.
         // Vitis 2025.1 and later ship only the unified vitis-run command.
@@ -335,6 +335,22 @@ mod tests {
                 else exec vitis_hls -f \
                 /tmp/tapa-remote/tapa-1-2-3/rootfs/work/top/run.tcl; fi'"
         );
+    }
+
+    #[test]
+    fn recursive_upload_covers_only_its_own_subtree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(temp.path()).unwrap();
+        for name in ["src/include", "src-gen"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut inv = ToolInvocation::new("vitis_hls");
+        inv.cwd = Some(root.join("src/include"));
+        inv.uploads = ["src-gen", "src/../missing", "src"]
+            .map(|p| root.join(p))
+            .into();
+        let plan = prepare_remote(&inv, "/tmp/session", None);
+        assert_eq!(plan.uploads, [root.join("src"), root.join("src-gen")]);
     }
 
     #[test]

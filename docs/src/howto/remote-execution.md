@@ -37,6 +37,8 @@ Planning-only `tapa floorplan` (no `--run-impl`, no `--dse`) needs no vendor too
 ### Files sent to the build server
 
 TAPA uploads inputs and downloads outputs as compressed tar streams.
+A directory upload includes its subtree once, even when a job also lists
+individual files or include directories inside it.
 It reads SSH diagnostics while each archive is in flight and waits for the
 transfer process to finish before cleanup, even if a local file fails.
 Each job runs in its own directory under the remote `work_dir` (a

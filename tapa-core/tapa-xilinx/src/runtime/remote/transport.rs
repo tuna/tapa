@@ -20,13 +20,9 @@ pub fn shell_quote(s: &str) -> Cow<'_, str> {
     shlex::try_quote(s).unwrap_or_else(|_| Cow::Owned(format!("{s:?}")))
 }
 
-/// Map a local absolute path to the corresponding remote path under
-/// the session's `rootfs/` prefix, preserving its layout after the
-/// leading `/`.
-pub(super) fn local_to_remote_path(local: &Utf8PathBuf, session_dir: &str) -> String {
-    let s = local.as_str();
-    let rel = s.trim_start_matches('/');
-    format!("{session_dir}/rootfs/{rel}")
+/// Preserve the absolute layout under the session root.
+pub(super) fn archive_path(local: &Utf8Path) -> &str {
+    local.as_str().trim_start_matches('/')
 }
 
 /// Generate a process-unique id for the per-invocation session
@@ -120,22 +116,17 @@ fn upload_archive(ssh_in: std::process::ChildStdin, local_paths: &[Utf8PathBuf])
     builder.follow_symlinks(true);
     for p in local_paths {
         let Ok(metadata) = p.metadata() else { continue };
-        let rel = p.as_str().trim_start_matches('/');
+        let rel = archive_path(p);
         if metadata.is_dir() {
-            builder.append_dir_all(rel, p.as_std_path()).map_err(|e| {
-                XilinxError::RemoteTransfer(format!(
-                    "cannot add directory `{rel}` to the upload archive: {e}"
-                ))
-            })?;
+            builder.append_dir_all(rel, p)
         } else if metadata.is_file() {
-            let mut f = std::fs::File::open(p.as_std_path())
-                .map_err(|e| XilinxError::RemoteTransfer(format!("cannot open `{p}`: {e}")))?;
-            builder.append_file(rel, &mut f).map_err(|e| {
-                XilinxError::RemoteTransfer(format!(
-                    "cannot add `{rel}` to the upload archive: {e}"
-                ))
-            })?;
+            builder.append_path_with_name(p, rel)
+        } else {
+            continue;
         }
+        .map_err(|e| {
+            XilinxError::RemoteTransfer(format!("cannot add `{p}` to the upload archive: {e}"))
+        })?;
     }
     let gz = builder.into_inner().map_err(|e| {
         XilinxError::RemoteTransfer(format!("cannot finish the upload archive: {e}"))
@@ -238,22 +229,6 @@ mod tests {
     fn shell_quote_multiple_single_quotes() {
         // shlex uses double quotes when single quotes are present
         assert_eq!(shell_quote("a'b'c"), "\"a'b'c\"");
-    }
-
-    #[test]
-    fn local_to_remote_path_strips_leading_slash() {
-        assert_eq!(
-            local_to_remote_path(&Utf8PathBuf::from("/home/alice/project"), "/tmp/session"),
-            "/tmp/session/rootfs/home/alice/project"
-        );
-    }
-
-    #[test]
-    fn local_to_remote_path_preserves_relative() {
-        assert_eq!(
-            local_to_remote_path(&Utf8PathBuf::from("relative/path"), "/tmp/session"),
-            "/tmp/session/rootfs/relative/path"
-        );
     }
 
     #[test]
