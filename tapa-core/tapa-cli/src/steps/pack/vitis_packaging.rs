@@ -97,26 +97,21 @@ fn prepare_package_inputs(
     overlays: Option<&[PathBuf]>,
 ) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
     let design = package.design;
-    let files = super::expand_custom_rtl_paths(overlays.unwrap_or_default())?;
-    // Project the same last replacement that will be published.
-    let source = |task: &str| {
-        let file = format!("{task}.v");
-        files
-            .iter()
-            .rev()
-            .find(|p| p.file_name() == Some(file.as_ref()))
-            .cloned()
-            .unwrap_or_else(|| rtl_dir.join(file))
-    };
+    let staged = super::Replacements::stage(package.work_dir, rtl_dir, design, overlays)?;
     let top_task = resolve_top_task(design)?;
     let controls = top_task.control_names(design.target);
-    let (module, mut kernel_ports) =
-        project_rtl_ports(&source(&design.top), design, &top_task.ports, &controls)?;
+    let (module, mut kernel_ports) = project_rtl_ports(
+        staged.source(&rtl_dir.join(format!("{}.v", design.top))),
+        design,
+        &top_task.ports,
+        &controls,
+    )?;
     let rings = design.rings();
     if !rings.is_empty() {
         let slave = format!("{}_control_s_axi", design.top);
-        let path = source(&slave);
-        let source = std::fs::read_to_string(&path)
+        let dest = rtl_dir.join(format!("{slave}.v"));
+        let (path, input) = staged.source(&dest);
+        let source = std::fs::read_to_string(input)
             .map_err(|e| CliError::Codegen(format!("cannot read `{}`: {e}", path.display())))?;
         kernel_ports.extend(
             ring_register_ports(&rings, &controls, &kernel_ports, &slave, &source)
@@ -130,9 +125,7 @@ fn prepare_package_inputs(
         )));
     }
     let aliased = aliased_top(&module, &mut kernel_ports)?;
-    if overlays.is_some() {
-        super::apply_pack_overlays(package.work_dir, rtl_dir, design, &files)?;
-    }
+    staged.publish()?;
     let report_paths = if overlays.is_some() && package.state.graph.target == Target::XilinxVitis {
         collect_hls_report_paths(package.work_dir, package.state)?
     } else {
@@ -186,13 +179,8 @@ pub fn slash_bindings(
     parse(&BTreeMap::new()).or_else(|original| {
         let (module, mut ports) = top
             .and_then(|task| {
-                project_rtl_ports(
-                    &work.join("rtl").join(format!("{}.v", design.top)),
-                    design,
-                    &task.ports,
-                    &controls,
-                )
-                .ok()
+                let path = work.join("rtl").join(format!("{}.v", design.top));
+                project_rtl_ports((&path, &path), design, &task.ports, &controls).ok()
             })
             .ok_or(original)?;
         parse(&assign_master_aliases(&module, &mut ports))
@@ -328,12 +316,12 @@ fn resolve_device_settings(work_dir: &Path, flow: &FlowSettings) -> Result<Devic
 }
 
 fn project_rtl_ports(
-    rtl_path: &Path,
+    (rtl_path, input): (&Path, &Path),
     design: &Design,
     ports: &[tapa_ir::Port],
     controls: &tapa_ir::port::ControlNames<'_>,
 ) -> Result<(VerilogModule, Vec<KernelXmlPort>)> {
-    let source = std::fs::read_to_string(rtl_path).map_err(|e| {
+    let source = std::fs::read_to_string(input).map_err(|e| {
         CliError::Codegen(format!(
             "cannot read top RTL `{}` for kernel.xml port projection: {e}",
             rtl_path.display(),
@@ -827,7 +815,7 @@ mod tests {
         state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
         let top = &state.graph.tasks["Top"];
         let (module, mut ports) = project_rtl_ports(
-            &path,
+            (&path, &path),
             &state.graph,
             &top.ports,
             &top.control_names(state.graph.target),
@@ -1096,7 +1084,10 @@ mod tests {
             )
         };
         let error = run(&args.custom_rtl).expect_err("missing Top").to_string();
-        assert!(error.contains("Helper") && error.contains("Top"), "{error}");
+        assert!(
+            error.contains("Helper") && error.contains(&args.custom_rtl[0].display().to_string()),
+            "{error}"
+        );
         assert_eq!(fs_err::read(&top_rtl).unwrap(), original);
         run(&[args.custom_rtl[0].clone(), top_rtl.clone()]).unwrap();
         assert_eq!(fs_err::read(&top_rtl).unwrap(), original);

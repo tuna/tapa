@@ -12,45 +12,69 @@ use tapa_rtl::VerilogModule;
 use crate::error::{CliError, Result};
 use crate::steps::synth::rtl_codegen::{template_ports, Templates};
 
-/// Check the entire overlay before copying the first file. Keep a later
-/// file's comparison independent of any earlier replacement.
-pub(super) fn apply_pack_overlays(
-    work_dir: &Path,
-    rtl_dir: &Path,
-    design: &tapa_ir::Design,
-    files: &[PathBuf],
-) -> Result<()> {
-    let templates = template_ports(design);
-    let generated = work_dir.join("template");
-    // Read all sources before replacing a destination. A later input
-    // may be the original RTL file itself or one of its aliases.
-    let mut staged = BTreeMap::new();
-    for src in files {
-        check_custom_rtl_format(src, &generated, &templates);
-        let file_name = src.file_name().ok_or_else(|| {
-            CliError::InvalidArg(format!(
-                "--custom-rtl path `{}` has no file name",
-                src.display()
-            ))
-        })?;
-        let dest = rtl_dir.join(file_name);
-        let temp = tempfile::NamedTempFile::new_in(rtl_dir)?.into_temp_path();
-        tapa_xilinx::copy_file(src, &temp)?;
-        if staged.insert(dest.clone(), temp).is_some() || dest.try_exists()? {
-            log::info!("custom-rtl: using {} for {}", src.display(), dest.display());
-        } else {
-            log::info!(
-                "custom-rtl: added {} from {}",
-                dest.display(),
-                src.display()
-            );
+/// The last staged copy per destination and its original source path.
+pub(super) struct Replacements<'a> {
+    rtl_dir: &'a Path,
+    generated: PathBuf,
+    templates: Templates<'a>,
+    files: BTreeMap<PathBuf, (PathBuf, tempfile::TempPath)>,
+}
+
+impl<'a> Replacements<'a> {
+    pub(super) fn stage(
+        work_dir: &Path,
+        rtl_dir: &'a Path,
+        design: &'a tapa_ir::Design,
+        paths: Option<&[PathBuf]>,
+    ) -> Result<Self> {
+        let templates = paths.map(|_| template_ports(design)).unwrap_or_default();
+        let generated = work_dir.join("template");
+        // Read all sources before replacing a destination. A later input
+        // may be the original RTL file itself or one of its aliases.
+        let mut staged = BTreeMap::new();
+        for src in expand_custom_rtl_paths(paths.unwrap_or_default())? {
+            let file_name = src.file_name().ok_or_else(|| {
+                CliError::InvalidArg(format!(
+                    "--custom-rtl path `{}` has no file name",
+                    src.display()
+                ))
+            })?;
+            let dest = rtl_dir.join(file_name);
+            let temp = tempfile::NamedTempFile::new_in(rtl_dir)?.into_temp_path();
+            tapa_xilinx::copy_file(&src, &temp)?;
+            check_custom_rtl_format(&src, &temp, &generated, &templates);
+            let slot = staged.entry(dest);
+            let (source, target) = (src.display(), slot.key().display());
+            if matches!(slot, std::collections::btree_map::Entry::Occupied(_))
+                || slot.key().try_exists()?
+            {
+                log::info!("custom-rtl: using {source} for {target}");
+            } else {
+                log::info!("custom-rtl: added {target} from {source}");
+            }
+            slot.insert_entry((src, temp));
         }
+        Ok(Self {
+            rtl_dir,
+            generated,
+            templates,
+            files: staged,
+        })
     }
-    for (dest, temp) in staged {
-        temp.persist(dest).map_err(|e| e.error)?;
+
+    pub(super) fn source<'s>(&'s self, destination: &'s Path) -> (&'s Path, &'s Path) {
+        self.files
+            .get(destination)
+            .map_or((destination, destination), |(name, file)| (name, file))
     }
-    warn_unimplemented_templates(&templates, &generated, rtl_dir);
-    Ok(())
+
+    pub(super) fn publish(self) -> Result<()> {
+        for (dest, (_, temp)) in self.files {
+            temp.persist(dest).map_err(|e| e.error)?;
+        }
+        warn_unimplemented_templates(&self.templates, &self.generated, self.rtl_dir);
+        Ok(())
+    }
 }
 
 /// Shells elaborate but do no computation. Warn about byte-identical
@@ -81,7 +105,7 @@ fn warn_unimplemented_templates(templates: &Templates<'_>, generated: &Path, rtl
 }
 
 /// Preserve CLI and directory walk order so later replacements win.
-pub(super) fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+fn expand_custom_rtl_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for path in paths {
         let name = path.display();
@@ -113,23 +137,23 @@ fn module_port_shape(module: &VerilogModule) -> BTreeMap<&str, (Direction, Optio
     module
         .ports
         .iter()
-        .map(|port| {
-            (
-                identifier(&port.name),
-                (port.direction, port.width.as_ref()),
-            )
-        })
+        .map(|p| (identifier(&p.name), (p.direction, p.width.as_ref())))
         .collect()
 }
 
 /// Check named template replacements. Helpers are allowed and every
 /// diagnostic here is advisory.
-fn check_custom_rtl_format(path: &Path, generated: &Path, templates: &Templates<'_>) {
+fn check_custom_rtl_format(
+    path: &Path,
+    staged: &Path,
+    generated: &Path,
+    templates: &Templates<'_>,
+) {
     let file = path.display();
     if path.extension().is_none_or(|ext| ext != "v") {
         return log::warn!("custom-rtl: skip format check for non-verilog file {file}");
     }
-    let Ok(src) = fs_err::read_to_string(path) else {
+    let Ok(src) = fs_err::read_to_string(staged) else {
         return log::warn!("custom-rtl: skipping format check for unreadable verilog {file}");
     };
     let top = path
@@ -192,8 +216,18 @@ mod tests {
             write(&helper, "module Helper(); endmodule\n");
             write(&sub.join("nested/Other.v"), "module Other(); endmodule\n");
 
-            let files = expand_custom_rtl_paths(&[helper, sub]).unwrap();
-            apply_pack_overlays(work, &rtl, &design, &files).unwrap();
+            let paths = [helper, sub];
+            let replacements = Replacements::stage(work, &rtl, &design, Some(&paths)).unwrap();
+            // Only the staged inputs may be published after projection.
+            write(&paths[0], "module LateEdit(); endmodule\n");
+            let dest = rtl.join("Helper.v");
+            let (path, input) = replacements.source(&dest);
+            assert_eq!(path, paths[0]);
+            assert_eq!(
+                fs_err::read_to_string(input).unwrap(),
+                "module Helper(); endmodule\n"
+            );
+            replacements.publish().unwrap();
             for name in ["Helper", "Other"] {
                 let body = fs_err::read_to_string(rtl.join(format!("{name}.v"))).unwrap();
                 assert_eq!(body, format!("module {name}(); endmodule\n"), "{target:?}");
@@ -248,9 +282,15 @@ mod tests {
         assert_eq!(fs_err::read_to_string(&src).unwrap(), body);
         let design = crate::testutil::synthed_vadd_state().graph;
         for path in [&src, &hard_link, &symbolic_link, &rtl_dir] {
-            let files = expand_custom_rtl_paths(std::slice::from_ref(path)).unwrap();
-            apply_pack_overlays(dir.path(), &rtl_dir, &design, &files)
-                .expect("apply in-place overlay");
+            Replacements::stage(
+                dir.path(),
+                &rtl_dir,
+                &design,
+                Some(std::slice::from_ref(path)),
+            )
+            .unwrap()
+            .publish()
+            .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),
                 body,

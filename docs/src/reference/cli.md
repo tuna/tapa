@@ -427,9 +427,10 @@ target part and a positive clock period in `tapa.json`. SLASH reports
 missing settings and zero clock periods before checking overlay files or
 the synthesis report. Rerun `tapa synth` to restore the device settings.
 
-Later `--custom-rtl` inputs win when filenames repeat. For XO and SLASH
-packages, `pack` checks the final top and any ring control registers for
-`kernel.xml` before replacing files in `rtl/`. The top file must declare
+Later `--custom-rtl` inputs win when filenames repeat. TAPA stages custom
+files before replacing anything in `rtl/`. For XO and SLASH packages,
+`pack` uses these same copies to check the final top and any ring
+control registers for `kernel.xml` before publication. The top file must declare
 the top module by its literal name. Helpers can precede it. A macro
 cannot stand in for the module name.
 
