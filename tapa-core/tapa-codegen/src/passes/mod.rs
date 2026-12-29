@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
-use tapa_ir::{ArgSource, FifoBindings, Task};
+use tapa_ir::{ArgSource, FifoBindings, Task, TaskInstance};
 use tapa_protocol::{PortDir, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
 use tapa_rtl::mutation::{Declarations, MutableModule};
@@ -418,6 +418,20 @@ fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
     } else {
         Expr::concat(fields)
     }
+}
+
+/// Distributed controllers retain every scalar. A local call only
+/// requires a binding where the child actually exposes an input.
+fn unbound_scalars<'a>(
+    child: Option<&'a Task>,
+    call: &'a TaskInstance,
+) -> impl Iterator<Item = &'a str> {
+    child
+        .into_iter()
+        .flat_map(|task| &task.ports)
+        .filter(|p| p.cat.is_scalar())
+        .map(|p| p.name.as_str())
+        .filter(|&name| call.args.get(name).is_none_or(|arg| !arg.cat.is_scalar()))
 }
 
 /// A control argument comes either from this module's physical connections

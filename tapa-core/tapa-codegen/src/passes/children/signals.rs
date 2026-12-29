@@ -1,9 +1,11 @@
 //! Child instance connections and local control wiring.
 
-use std::collections::HashMap;
+use std::cell::LazyCell;
+use std::collections::{HashMap, HashSet};
 
 use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST, HANDSHAKE_RST_N};
 use tapa_rtl::builder::{Expr, PortArg};
+use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{Direction, Port, Width};
 use tapa_rtl::signal::Signal;
@@ -31,7 +33,7 @@ pub fn connect(
     let ports = interfaces.get(task_name);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
     for (ordinal, (call, name)) in wires.children.iter().enumerate() {
-        let (child_name, _, instance) = *call;
+        let (child_name, i, instance) = *call;
         let local;
         let bind = |sig| ChildInstance {
             call: *call,
@@ -56,6 +58,17 @@ pub fn connect(
         };
         if let Some(parent) = parent.as_deref_mut() {
             let child = inst.build(parent, instance_reset_exprs(routed_reset))?;
+            if matches!(control, TaskControl::Local(_)) {
+                if let Some(port) = inst.open_scalar(&child.ports) {
+                    return Err(tapa_ir::ParseError::Schema {
+                        path: format!("tasks.{task_name}.tasks.{child_name}[{i}].args.{port}"),
+                        message: format!(
+                            "scalar input `{child_name}.{port}` requires a scalar argument"
+                        ),
+                    }
+                    .into());
+                }
+            }
             parent.add_instance(child);
         }
     }
@@ -71,6 +84,25 @@ pub fn connect(
         }
     }
     Ok(())
+}
+
+impl ChildInstance<'_, '_> {
+    /// A partial header may omit a scalar or reuse its name on a handshake
+    /// or stream. Look for actual inputs left open by the named connections.
+    fn open_scalar(&self, ports: &[PortArg]) -> Option<&str> {
+        let pins = self.ports?;
+        let wired = LazyCell::new(|| {
+            ports
+                .iter()
+                .map(|arg| identifier(&arg.port_name))
+                .collect::<HashSet<_>>()
+        });
+        crate::passes::unbound_scalars(pins.task, self.call.2).find(|name| {
+            pins.scalar(name).is_some_and(|(pin, _)| {
+                pin.direction == Direction::Input && !wired.contains(identifier(&pin.name))
+            })
+        })
+    }
 }
 
 impl LocalControl<'_> {

@@ -403,7 +403,7 @@ fn flattened_detached_scope_preserves_its_joined_children() {
             &json!({"captured":{"cat":"scalar", "arg":"value"}}),
             &json!("captured"),
         );
-        let state = scope_state(graph, sibling);
+        let state = flattened(scope_state(graph, sibling));
         for plan in [None, Some(background_plan())] {
             let testbench = SCOPE_TESTBENCH
                 .replace("FORWARDING_CYCLES", if plan.is_some() { "4" } else { "1" })
@@ -425,18 +425,24 @@ fn flattened_detached_scope_preserves_its_joined_children() {
 }
 
 #[test]
-fn flattened_scope_rejects_missing_scalar_argument_before_mutation() {
+fn local_and_flat_controllers_reject_unbound_scalar_inputs() {
     // A forwarded value would fail during flattening. Even an unused
     // scalar needs a binding at the retained scope controller.
     let graph = scope_design(-1, &json!({}), &json!({"width":32, "value":0}));
-    let state = scope_state(graph, SCOPE_NEVER);
+    // A local call needs an argument when the input pin survives HLS.
+    let mut state = scope_state(graph, SCOPE_NEVER);
+    reject(&state, None, &["Background[0].args.captured", "scalar"]);
+    let header = state.module_map.remove("Background").unwrap();
+    tapa_codegen::render_rtl(&state, None).expect("partial RTL headers");
+    state.module_map.insert("Background".into(), header);
+    let state = flattened(state);
     for plan in [None, Some(background_plan())] {
         reject(&state, plan.as_ref(), &["captured", "scalar"]);
     }
 }
 
 fn scope_state(graph: tapa_ir::Design, sibling: &str) -> TopologyWithRtl {
-    flattened(prepare(
+    prepare(
         graph,
         &[
             SCOPE_TOP,
@@ -445,7 +451,7 @@ fn scope_state(graph: tapa_ir::Design, sibling: &str) -> TopologyWithRtl {
             sibling,
             SCOPE_FINISH,
         ],
-    ))
+    )
 }
 
 fn background_plan() -> FloorplanResult {

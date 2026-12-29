@@ -441,19 +441,10 @@ fn validate_scalar_arguments(
     instance: &str,
     invocation: &TaskInstance,
 ) -> Result<(), CodegenError> {
-    if let Some(child) = graph.tasks.get(child_name) {
-        for port in child.ports.iter().filter(|port| port.cat.is_scalar()) {
-            if invocation
-                .args
-                .get(&port.name)
-                .is_none_or(|argument| !argument.cat.is_scalar())
-            {
-                return Err(invalid_floorplan(format!(
-                    "child `{instance}` scalar port `{}.{}` requires a scalar argument",
-                    child_name, port.name
-                )));
-            }
-        }
+    if let Some(name) = super::unbound_scalars(graph.tasks.get(child_name), invocation).next() {
+        return Err(invalid_floorplan(format!(
+            "child `{instance}` scalar port `{child_name}.{name}` requires a scalar argument"
+        )));
     }
     Ok(())
 }

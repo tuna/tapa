@@ -179,8 +179,14 @@ port, its RTL header can supply the pins. Each argument must agree with
 the kind of every declared endpoint. Forwarded streams preserve direction
 and element width. Source graphs require equal widths for named scalars.
 The lower-level RTL API also accepts scalar registers of different widths
-and sizes the value at each destination. Use the shared `Interfaces`
-index for memory connections and direct AXI interfaces.
+and sizes the value at each destination. A local controller requires
+a scalar binding when the declared child input would otherwise be
+left open in the RTL. A partial header may omit that input. Distributed
+and flattened controllers capture every declared scalar, so each needs
+an argument even when HLS omits the corresponding pin.
+
+Use the shared `Interfaces` index for memory connections and direct
+AXI interfaces.
 The planner and RTL catalog use `PortBinding::direct_mmap` to check
 a leaf's connection to a plain top-level memory port. Their element
 widths must agree and occupy whole bytes. A plain `mmap` can still
