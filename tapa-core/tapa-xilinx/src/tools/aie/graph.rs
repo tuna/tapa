@@ -125,22 +125,16 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
 
 /// The ADF scalar type a runtime parameter of `ctype` travels as.
 fn rtp_type(ctype: &str, width: u32) -> Result<&'static str> {
-    let unsigned = ctype.contains("unsigned")
-        || ctype.trim_start_matches("std::").starts_with("uint")
-        || ctype == "bool"
-        || ctype.contains("size_t");
-    let ty = match (ctype, width) {
-        ("float", 32) => "float",
-        // A bool alias may have any spelling. Its control bit travels
-        // in the same byte the host supplies for the scalar.
-        (_, 8 | 1) if unsigned => "uint8",
-        (_, 8 | 1) => "int8",
-        (_, 16) if unsigned => "unsigned short",
-        (_, 16) => "short",
-        (_, 32) if unsigned => "unsigned int",
-        (_, 32) => "int",
-        (_, 64) if unsigned => "uint64",
-        (_, 64) if !ctype.contains("double") => "int64",
+    // tapacc resolves arithmetic aliases. A TAPA integer can keep its
+    // own name, including an identifier such as `double_count`.
+    let (signed, unsigned) = match (ctype, width) {
+        ("float", 32) => return Ok("float"),
+        (_, 8 | 1) => ("int8", "uint8"),
+        (_, 16) => ("short", "unsigned short"),
+        (_, 32) => ("int", "unsigned int"),
+        (_, 64) if !ctype.split_ascii_whitespace().any(|word| word == "double") => {
+            ("int64", "uint64")
+        }
         _ => {
             return Err(XilinxError::AieGraph(format!(
                 "a scalar of type `{ctype}` ({width} bits) cannot reach the AI Engine; \
@@ -148,7 +142,11 @@ fn rtp_type(ctype: &str, width: u32) -> Result<&'static str> {
             )))
         }
     };
-    Ok(ty)
+    let is_unsigned = ctype.contains("unsigned")
+        || ctype.trim_start_matches("std::").starts_with("uint")
+        || ctype == "bool"
+        || ctype.contains("size_t");
+    Ok(if is_unsigned { unsigned } else { signed })
 }
 
 /// ADF's default kernel stack, which holds the kernel's own frame and
@@ -1109,6 +1107,18 @@ pub(crate) mod tests {
                 let create = format!("k_{name} = adf::kernel::create({function});");
                 assert!(source.contains(&create), "{source}");
             }
+        }
+    }
+
+    #[test]
+    fn runtime_integer_aliases_can_contain_double() {
+        // tapacc preserves aliases of tapa::u<64> but expands aliases of double.
+        assert_eq!(
+            rtp_type("double_count", 64).expect("integer alias"),
+            rtp_type("Count", 64).expect("integer alias")
+        );
+        for ty in ["double", "const double", "long double"] {
+            rtp_type(ty, 64).expect_err("unsupported floating point");
         }
     }
 
