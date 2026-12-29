@@ -128,8 +128,11 @@ visible body may return unless it is marked `[[noreturn]]`.
   statement, a nested block, or a leaf task). Hardware drops the `assert`s,
   as an `NDEBUG` build does. An assertion may call a software predicate,
   but it must leave the bindings unchanged. The analyzer rejects direct
-  updates such as `assert(++n > 0)`. It cannot detect every write hidden
-  behind pointers or inside predicate bodies.
+  updates such as `assert(++n > 0)`, including changes to a value that
+  a surrounding lambda passes to a child. Copying a stream handle inside
+  an assertion still shares its queue, so the assertion must not read or
+  write tokens through the copy. The analyzer cannot detect every write
+  hidden behind pointers or inside predicate bodies.
 - `async_mmap` channel operations (`read_addr`, `read_data`, etc.) are
   leaf-task-only.
 

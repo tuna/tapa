@@ -125,13 +125,15 @@ static const clang::Expr* ComputationSite(const clang::Stmt* node,
     const auto* fn =
         llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
     if (!fn || !fn->isImplicitObjectMemberFunction()) return nullptr;
-    if (!clang::CXXOperatorCallExpr::isAssignmentOp(
-            fn->getOverloadedOperator()) &&
-        (fn->isConst() ||
-         !IsStream(ClassifyTapaType(fn->getFunctionObjectParameterType()))))
-      return nullptr;
-    const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
-    return member ? member->getImplicitObjectArgument() : call->getArg(0);
+    // Assigning a handle changes the handle. Other non-const stream
+    // operations affect the shared queue, even through a private copy.
+    if (clang::CXXOperatorCallExpr::isAssignmentOp(
+            fn->getOverloadedOperator())) {
+      const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+      return member ? member->getImplicitObjectArgument() : call->getArg(0);
+    }
+    const auto type = fn->getFunctionObjectParameterType();
+    return !fn->isConst() && IsStream(ClassifyTapaType(type)) ? call : nullptr;
   }
   const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
   if (!ctor && !llvm::isa<clang::InitListExpr>(expr)) return nullptr;
@@ -151,11 +153,13 @@ static bool IsBinding(const clang::Stmt* site, const clang::FunctionDecl* owner,
   const auto source = GetNamedSource(target, &ctx);
   const auto* decl = source ? source->Declaration() : nullptr;
   if (!decl || decl->getDeclContext() != owner) return false;
-  // The innermost lambda can borrow a copy owned by an outer lambda.
+  // Only a copy inside the assertion is private to the predicate.
+  // A lambda outside it may still pass its copy to a child.
   for (const clang::DeclContext* dc = scope; dc && dc != owner;
        dc = dc->getParent())
     if (const auto* lambda = llvm::dyn_cast<clang::CXXRecordDecl>(dc);
-        lambda && lambda->isLambda())
+        lambda && lambda->isLambda() &&
+        IsAssertion(lambda->getLambdaCallOperator()->getBody(), ctx))
       for (const auto& cap : lambda->captures())
         if (cap.getCaptureKind() == clang::LCK_ByCopy &&
             cap.getCapturedVar() == decl)
@@ -236,7 +240,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
             order.push_front({nullptr, lambda->getCallOperator(), scope});
           Site site = sites.lookup(node);
           if (Site target = effects.lookup(node);
-              target && (!IsAssertion(node, ctx) ||
+              target && (target == node || !IsAssertion(node, ctx) ||
                          IsBinding(target, source.decl, scope)))
             effect = node;
           else if (Site nested = effects.lookup(site);

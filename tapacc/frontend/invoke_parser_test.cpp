@@ -843,6 +843,10 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       constexpr int kDepth = 8;
       const int kCopies = kDepth / 2;
       tapa::stream<Word, kDepth> q;
+      assert([q]() mutable {
+        q.write(1);
+        return true;
+      }());
       ;
       int m = n + kCopies;
       for (int i = 0; i < n; ++i) m += i;
@@ -850,11 +854,16 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       tapa::seq other{(External(&n), 0)};
       tapa::seq before{(Enter(n), 0)};
       tapa::seq after{(Leave{n}, 0)};
-      tapa::task().invoke(Producer, q, n).invoke(Consumer, q, n);
+      (
+          [n, &q]() mutable {
+            assert((++n, true));
+            tapa::task().invoke(Producer, q, n);
+          }(),
+          tapa::task().invoke(Consumer, q, n));
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(8));
+  ASSERT_THAT(run.diags, SizeIs(10));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
