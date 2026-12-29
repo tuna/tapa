@@ -197,15 +197,8 @@ fn harvest_and_stage(
     stage_dir: &camino::Utf8Path,
     out: ToolOutput,
 ) -> Result<HlsOutput> {
-    // The runner already ensured the HLS project tree is on the
-    // local filesystem (Local: it wrote directly under `cwd`; Remote:
-    // `run_once` downloaded `cwd` back into place via the rootfs
-    // mirror). We just need to copy the caller-facing slices out.
-    let syn_rel: Utf8PathBuf = ["project", &job.top_name, "syn"].iter().collect();
-
-    // Validate the fresh project before replacing the previous output. An
-    // old report or helper module must never make an incomplete run succeed.
-    let syn_abs = stage_dir.join(&syn_rel);
+    // Validate the fresh project before replacing either output slice.
+    let syn_abs = stage_dir.join("project").join(&job.top_name).join("syn");
     let reports = syn_abs.join("report");
     let hdl = syn_abs.join("verilog");
     let xml = csynth_report_path(&reports, &job.top_name);
@@ -213,11 +206,18 @@ fn harvest_and_stage(
         .map_err(|_| XilinxError::HlsReportParse(format!("missing csynth.xml at {xml}")))?;
     let csynth = job.parse_report(&bytes)?;
     drop(bytes);
-    if !has_verilog(&hdl)? {
+    // Inspect all entries so a directory error cannot certify a partial tree.
+    let mut found = false;
+    if hdl.is_dir() {
+        for file in crate::regular_files(&hdl, |_| true) {
+            found |= verilog_stem(&file?) == Some(&job.top_name);
+        }
+    }
+    if !found {
         return Err(XilinxError::ToolFailure {
             program: "vitis_hls".into(),
             code: 0,
-            stderr: format!("no HDL output produced in {}", hdl.as_str()),
+            stderr: format!("no HDL output produced in {hdl} for `{}.v`", job.top_name),
         });
     }
 
@@ -240,19 +240,9 @@ fn harvest_and_stage(
     })
 }
 
-/// Fresh synthesis must provide a top-level Verilog file. Inspect every
-/// entry so a directory error cannot certify a partially readable project.
-fn has_verilog(dir: &camino::Utf8Path) -> std::io::Result<bool> {
-    if !dir.exists() {
-        return Ok(false);
-    }
-    let mut found = false;
-    for entry in fs_err::read_dir(dir)? {
-        let entry = entry?;
-        found |=
-            entry.file_type()?.is_file() && entry.path().extension().is_some_and(|ext| ext == "v");
-    }
-    Ok(found)
+/// A task can appear at any depth under the Verilog output directory.
+pub fn verilog_stem(path: &std::path::Path) -> Option<&str> {
+    path.file_name()?.to_str()?.strip_suffix(".v")
 }
 
 /// Retry only a transient tool exit. Runner, workspace and harvest
@@ -529,10 +519,21 @@ mod tests {
             .expect_err("the previous report must not certify a new incomplete project");
         assert!(job.reports_out_dir.join("k_csynth.xml").is_file());
         fs_err::copy(job.reports_out_dir.join("k_csynth.xml"), &report).unwrap();
+        let top = syn.join("verilog/k.v");
+        fs_err::rename(&top, syn.join("verilog/helper.v")).unwrap();
+        fs_err::write(job.reports_out_dir.join("k_csynth.xml"), "published").unwrap();
+        harvest_and_stage(&job, &stage, ToolOutput::default()).expect_err("helper without k.v");
+        assert!(job.hdl_out_dir.join("k.v").is_file());
+        assert_eq!(
+            fs_err::read_to_string(job.reports_out_dir.join("k_csynth.xml")).unwrap(),
+            "published"
+        );
+        fs_err::rename(syn.join("verilog/helper.v"), syn.join("verilog/inc/k.v")).unwrap();
+        harvest_and_stage(&job, &stage, ToolOutput::default()).expect("nested top");
         fs_err::remove_dir_all(syn.join("verilog")).unwrap();
         harvest_and_stage(&job, &stage, ToolOutput::default())
             .expect_err("old HDL must not substitute for missing new HDL");
-        assert!(job.hdl_out_dir.join("k.v").is_file());
+        assert!(job.hdl_out_dir.join("inc/k.v").is_file());
     }
 
     #[test]

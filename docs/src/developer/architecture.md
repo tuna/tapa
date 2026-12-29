@@ -458,11 +458,15 @@ use the same `fifo_signals` iterator for reported pins.
 Native HLS names the FIFO data and peek groups independently. The
 aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
 groups in channel order followed by its peek groups. This location stays
-fixed even when `TASK.v` is nested under `hls/TASK/verilog/`. Use the source
-name and channel to select each pair. Reserve the pair before assigning scalar
-or address aliases only if the top module name, lane count and every pin
-direction match the RTL. Both report readers trim surrounding whitespace
-and use the first nonempty name in `TopModelName` or `TopModuleName`.
+fixed even when `TASK.v` is nested under `hls/TASK/verilog/`. Before replacing
+HDL or reports, a fresh run must supply that exact task file. A helper
+module alone cannot certify the output.
+
+Use the source name and channel to select each pair. Reserve the pair
+before assigning scalar or address aliases only if the top module name,
+lane count and every pin direction match the RTL. Both report readers
+trim surrounding whitespace and use the first nonempty name in
+`TopModelName` or `TopModuleName`.
 The FIFO reader also accepts an exact literal name from a Rust caller.
 If the optional report is absent or unreadable, resolve by declaration.
 In a matching report, repeated arguments must give the same hardware

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tapa_ir::ClockPeriod;
-pub use tapa_xilinx::utf8;
+pub use tapa_xilinx::{regular_files, utf8};
 
 use crate::error::CliError;
 
@@ -55,22 +55,6 @@ pub fn write_sources(
         std::fs::write(path, text.as_ref())?;
     }
     Ok(())
-}
-
-/// Regular files in walk order. Prune excluded directories before
-/// descending, and report traversal errors to the caller.
-pub fn regular_files(
-    root: impl AsRef<Path>,
-    include: impl Fn(&walkdir::DirEntry) -> bool,
-) -> impl Iterator<Item = std::io::Result<PathBuf>> {
-    walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_entry(include)
-        .filter_map(|entry| match entry {
-            Ok(entry) if entry.file_type().is_file() => Some(Ok(entry.into_path())),
-            Ok(_) => None,
-            Err(error) => Some(Err(std::io::Error::other(error))),
-        })
 }
 
 /// Finish every job and collect in submission order so callers can

@@ -149,6 +149,22 @@ pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> std::io::Resu
     Ok(replaced)
 }
 
+/// Regular files in walk order. Prune excluded directories before
+/// descending, and report traversal errors to the caller.
+pub fn regular_files(
+    root: impl AsRef<Path>,
+    include: impl Fn(&walkdir::DirEntry) -> bool,
+) -> impl Iterator<Item = std::io::Result<PathBuf>> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(include)
+        .filter_map(|entry| match entry {
+            Ok(entry) if entry.file_type().is_file() => Some(Ok(entry.into_path())),
+            Ok(_) => None,
+            Err(error) => Some(Err(error.into())),
+        })
+}
+
 /// Copy every regular file under `src` into `dest`, recreating the
 /// directory layout as it goes. Return the sorted destination paths.
 pub fn copy_tree(
@@ -159,12 +175,8 @@ pub fn copy_tree(
     if !src.is_dir() {
         return Ok(files);
     }
-    for entry in walkdir::WalkDir::new(src) {
-        let entry = entry?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let src_path = entry.path();
+    for file in regular_files(src, |_| true) {
+        let src_path = file?;
         let rel = src_path.strip_prefix(src).expect("prefix must match");
         let dest_path = dest.join(rel.to_string_lossy().as_ref());
         if let Some(parent) = dest_path.parent() {

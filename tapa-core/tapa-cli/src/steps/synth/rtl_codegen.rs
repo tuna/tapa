@@ -11,6 +11,7 @@ use tapa_codegen::render_rtl;
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_ir::{task::TaskLevel, Design, FloorplanResult, SynthTarget, Target};
 use tapa_rtl::VerilogModule;
+use tapa_xilinx::tools::hls::verilog_stem;
 
 use super::hls_run::{self, list_hdl_files, task_hls_dir, HDL_DIR};
 use crate::error::{CliError, Result};
@@ -31,7 +32,7 @@ pub(super) fn read_module(
 ) -> Result<(VerilogModule, Vec<Utf8PathBuf>)> {
     let module_path = files
         .iter()
-        .find(|f| f.file_name().and_then(|name| name.strip_suffix(".v")) == Some(task_name))
+        .find(|f| verilog_stem(f.as_std_path()) == Some(task_name))
         .ok_or_else(missing)?;
     let source = fs::read_to_string(module_path)?;
     let mut parsed = VerilogModule::parse_task(&source, task_name).map_err(|e| {
@@ -192,7 +193,7 @@ pub fn stage_rtl_tree<'a>(
             let Some(name) = src.file_name() else {
                 continue;
             };
-            let parsed = header.filter(|_| name.strip_suffix(".v") == Some(task_name));
+            let parsed = header.filter(|_| verilog_stem(src.as_std_path()) == Some(task_name));
             let dest = crate::util::source_path(&rtl_dir, name, &mut buf);
             let bytes = if dest.try_exists()? {
                 let bytes = fs::read(src)?;
