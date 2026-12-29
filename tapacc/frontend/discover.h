@@ -49,7 +49,7 @@ const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt);
 // A null callee denotes a call through a pointer or other non-task expression.
 struct SourceFunction {
   const clang::FunctionDecl* decl = nullptr;
-  const clang::Expr* chain = nullptr;
+  const clang::Stmt* chain = nullptr;
   struct Call {
     const clang::CXXMemberCallExpr* invoke;
     const clang::FunctionDecl* callee;

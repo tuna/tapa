@@ -7,6 +7,7 @@
 #include "clang/AST/StmtCXX.h"
 #include "clang/Analysis/Analyses/Dominators.h"
 #include "clang/Analysis/CFG.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DepthFirstIterator.h"
@@ -98,27 +99,68 @@ static bool Unevaluated(const clang::Stmt* node, const clang::Stmt*) {
 }
 
 static bool IsAssertion(const clang::Stmt* stmt, const clang::ASTContext& ctx) {
-  const auto begin = stmt->getBeginLoc();
-  return begin.isMacroID() &&
-         clang::Lexer::getImmediateMacroName(begin, ctx.getSourceManager(),
-                                             ctx.getLangOpts()) == "assert";
+  const auto& sm = ctx.getSourceManager();
+  for (auto loc = stmt->getBeginLoc(); loc.isMacroID();
+       loc = sm.getImmediateExpansionRange(loc).getBegin())
+    if (clang::Lexer::getImmediateMacroName(loc, sm, ctx.getLangOpts()) ==
+        "assert")
+      return true;
+  return false;
 }
 
-static bool Computes(const clang::Stmt* node, const clang::ASTContext& ctx) {
+// Return the destination of an update, or the runtime expression itself.
+// A debug predicate may call software but cannot change a binding.
+static const clang::Expr* ComputationSite(const clang::Stmt* node,
+                                          const clang::ASTContext& ctx) {
   if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(node))
-    return op->isAssignmentOp();
+    return op->isAssignmentOp() ? op->getLHS() : nullptr;
   if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(node))
-    return op->isIncrementDecrementOp();
+    return op->isIncrementDecrementOp() ? op->getSubExpr() : nullptr;
   const auto* expr = llvm::dyn_cast<clang::Expr>(node);
-  if (!expr || IsAssertion(node, ctx)) return false;
-  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expr))
-    return !call->isUnevaluatedBuiltinCall(ctx) &&
-           !IsBindingOperation(call, ctx);
+  if (!expr) return nullptr;
+  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expr)) {
+    if (call->isUnevaluatedBuiltinCall(ctx) || IsBindingOperation(call, ctx))
+      return nullptr;
+    if (!IsAssertion(call, ctx)) return call;
+    const auto* fn =
+        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
+    if (!fn || !fn->isImplicitObjectMemberFunction()) return nullptr;
+    if (!clang::CXXOperatorCallExpr::isAssignmentOp(
+            fn->getOverloadedOperator()) &&
+        (fn->isConst() ||
+         !IsStream(ClassifyTapaType(fn->getFunctionObjectParameterType()))))
+      return nullptr;
+    const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+    return member ? member->getImplicitObjectArgument() : call->getArg(0);
+  }
   const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
-  return (ctor || llvm::isa<clang::InitListExpr>(expr)) &&
-         ((ctor && !ctor->getConstructor()->isTrivial()) ||
-          expr->getType().isDestructedType()) &&
-         !IsBindingOperation(expr, ctx);
+  if (!ctor && !llvm::isa<clang::InitListExpr>(expr)) return nullptr;
+  if ((!ctor || ctor->getConstructor()->isTrivial()) &&
+      !expr->getType().isDestructedType())
+    return nullptr;
+  return IsAssertion(expr, ctx) || IsBindingOperation(expr, ctx) ? nullptr
+                                                                 : expr;
+}
+
+static bool IsBinding(const clang::Stmt* site, const clang::FunctionDecl* owner,
+                      const clang::FunctionDecl* scope) {
+  const auto& ctx = owner->getASTContext();
+  const auto* target = Referent(llvm::cast<clang::Expr>(site), ctx);
+  if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
+    target = member->getBase();
+  const auto source = GetNamedSource(target, &ctx);
+  const auto* decl = source ? source->Declaration() : nullptr;
+  if (!decl || decl->getDeclContext() != owner) return false;
+  // The innermost lambda can borrow a copy owned by an outer lambda.
+  for (const clang::DeclContext* dc = scope; dc && dc != owner;
+       dc = dc->getParent())
+    if (const auto* lambda = llvm::dyn_cast<clang::CXXRecordDecl>(dc);
+        lambda && lambda->isLambda())
+      for (const auto& cap : lambda->captures())
+        if (cap.getCaptureKind() == clang::LCK_ByCopy &&
+            cap.getCapturedVar() == decl)
+          return false;
+  return true;
 }
 
 // Evaluate in the ordinary call context. A constexpr function can still
@@ -156,8 +198,9 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
             return;
           }
         }
-        if (Computes(node, ctx) && RunsAtRuntime(node, ctx))
-          effects[node] = node;
+        if (const auto* site = ComputationSite(node, ctx);
+            site && RunsAtRuntime(node, ctx))
+          effects[node] = site;
       },
       Unevaluated);
   if (effects.empty() && source.calls.empty()) return {};
@@ -171,12 +214,13 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
   if (!effects.empty()) options.setAllAlwaysAdd();
   for (const auto* scope : scopes) {
     // Analyze just this initializer or task chain. Hardware drops asserts.
-    auto* body = scope == source.decl ? const_cast<clang::Expr*>(source.chain)
+    auto* body = scope == source.decl ? const_cast<clang::Stmt*>(source.chain)
                                       : scope->getBody();
     const auto cfg =
         clang::CFG::buildCFG(scope, body, &scope->getASTContext(), options);
     if (!cfg) return scope->getBeginLoc();
     clang::CFGPostDomTree dom(cfg.get());
+    Site effect = nullptr;
     // Components arrive in reverse topological order. Every path from the
     // entry must pass the call and no cycle may revisit it.
     for (auto it = llvm::scc_begin(cfg.get()); !it.isAtEnd(); ++it) {
@@ -186,11 +230,13 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           if (!stmt) continue;
           Site node = stmt->getStmt();
           Site site = sites.lookup(node);
-          if (Site effect = effects.lookup(node))
-            effects[body] = effect;
+          if (Site target = effects.lookup(node);
+              target && (!IsAssertion(node, ctx) ||
+                         IsBinding(target, source.decl, scope)))
+            effect = node;
           else if (Site nested = effects.lookup(site);
                    nested && RunsAtRuntime(node, ctx))
-            effects[body] = nested;
+            effect = nested;
           auto part = pending.find(site);
           if (part == pending.end()) continue;
           if (part->second.empty() || it.hasCycle() ||
@@ -200,6 +246,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
         }
       }
     }
+    effects[body] = effect;
     if (scope != source.decl && !order.empty())
       order.swap(pending[scope->getBody()]);
   }
@@ -216,16 +263,16 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
 const clang::Stmt* SourceFunction::Computation(const clang::Stmt* stmt) const {
   const auto& ctx = decl->getASTContext();
   if (stmt == chain) return computation;
-  if (llvm::isa<clang::NullStmt>(stmt) || IsAssertion(stmt, ctx))
-    return nullptr;
+  if (llvm::isa<clang::NullStmt>(stmt)) return nullptr;
   if (const auto* ret = llvm::dyn_cast<clang::ReturnStmt>(stmt))
     return ret->getRetValue();
-  const auto inspect = [&](const clang::Expr* expr) -> const clang::Stmt* {
+  const auto inspect = [&](const clang::Stmt* expr) -> const clang::Stmt* {
     SourceFunction local;
     local.decl = decl;
     local.chain = expr;
     return CheckFlow(local).isValid() ? expr : local.computation;
   };
+  if (IsAssertion(stmt, ctx)) return inspect(stmt);
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
     for (const auto* item : decls->decls()) {
       const auto* var = llvm::dyn_cast<clang::VarDecl>(item);
@@ -276,7 +323,7 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
           {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
                      : nullptr});
       subtree = node;
-    } else if (!check_flow && Computes(node, func->getASTContext())) {
+    } else if (!check_flow && ComputationSite(node, func->getASTContext())) {
       check_flow = true;
     }
     // Postorder visits a parent after all its children. Carry the latest

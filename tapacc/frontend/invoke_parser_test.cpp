@@ -816,6 +816,10 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
   // the RTL; each computing statement is its own error.
   const auto run = Analyze("upper_body", R"cpp(
 #define assert(condition) ((void)(condition))
+#define CHECK_VALUE(value) Positive(value)
+    bool Positive(int& value) {
+      return value > 0;
+    }
     void Producer(tapa::ostream<int>& out, int n) {}
     void Consumer(tapa::istream<int>& in, int n) {}
     void External(int* n);
@@ -831,6 +835,11 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       using Word = int;
       static_assert(sizeof(Word) == 4, "");
       assert(n > 0);
+      assert(CHECK_VALUE(n));
+      assert(true || ++n);
+      assert([n]() mutable { return [&] { return ++n > 0; }(); }());
+      assert(++n > 0);
+      assert([&] { return ++n > 0; }());
       constexpr int kDepth = 8;
       const int kCopies = kDepth / 2;
       tapa::stream<Word, kDepth> q;
@@ -845,7 +854,7 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(6));
+  ASSERT_THAT(run.diags, SizeIs(8));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
