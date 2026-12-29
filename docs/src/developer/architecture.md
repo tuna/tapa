@@ -1329,10 +1329,14 @@ read port can serve a low counter even when writes need more bits.
 Verilator searches both its working directory and the directory for
 generated C++ when a module or include is missing. FRT builds and runs
 in a fresh directory with its own testbench so neither Verilator nor
-Make can use files left by another design. The simulation retains its
-private files in `RunFiles` until the child exits. Both backends pass
-the RTL files in archive order so macros and packages can precede their
-users.
+Make can use files left by another design. Both backends pass the RTL
+files in archive order so macros and packages can precede their users.
+
+Use `SimRunner::prepare` for setup only. To run a simulation, call
+`SimRunner::spawn` directly with the work directory. It builds the
+current design and returns a `Simulation` containing the child and
+any private directory the child needs. Keep that directory alive
+until the child exits.
 
 Verilator resolves missing modules from an IP library generated from
 supported `*_ip.tcl` files. Packaged RTL takes precedence. Malformed IP
@@ -1348,9 +1352,9 @@ and the targets of old links. It uses hard links where possible and
 streams a copy otherwise. Verilator handles nonblocking assignments in
 combinational processes without FRT rewriting assignments or comparisons.
 
-The testbench starts with conventional C++ identifiers.
-When `verilator --cc` renames DUT ports, the runner binds them to the
-members declared by its generated header before compiling the testbench.
+Setup alone writes a driver with conventional C++ identifiers, without
+invoking Verilator. A live launch renders the driver once, after
+`verilator --cc` supplies the actual member names and port bounds.
 Escaped pin spellings never rename the host buffer or stream. Both
 testbenches preserve the original UTF-8 bytes of each DPI lookup key.
 For names containing quotes, backslashes, spaces or non-ASCII characters,

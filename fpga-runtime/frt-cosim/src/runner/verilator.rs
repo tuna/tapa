@@ -1,4 +1,4 @@
-use super::{simulator, RunFiles, SimRunner};
+use super::{simulator, SimRunner, Simulation};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -129,27 +129,28 @@ fn write_testbench(work: &Path, dir: &Path, source: String) -> Result<()> {
     copy_file(&tb, dir)
 }
 
+fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<tempfile::TempDir> {
+    std::fs::create_dir_all(tb_dir)?;
+    let tb_dir = std::fs::canonicalize(tb_dir)?;
+    let staging = tempfile::tempdir_in(&tb_dir)?;
+    for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
+        copy_file(source, staging.path())?;
+    }
+    let rtl = tb_dir.join("rtl");
+    prepare_ip_library(staging.path(), &spec.tcl_files, &rtl)?;
+    publish(staging.path(), &rtl)?;
+    Ok(staging)
+}
+
 impl SimRunner for VerilatorRunner {
-    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<RunFiles> {
-        std::fs::create_dir_all(tb_dir)?;
-        let tb_dir = std::fs::canonicalize(tb_dir)?;
-        let staging = tempfile::tempdir_in(&tb_dir)?;
-        for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
-            copy_file(source, staging.path())?;
-        }
-        let rtl = tb_dir.join("rtl");
-        prepare_ip_library(staging.path(), &spec.tcl_files, &rtl)?;
-        publish(staging.path(), &rtl)?;
-        write_testbench(staging.path(), &tb_dir, verilator::render_tb(spec, ctx)?)?;
-        Ok(RunFiles(tb_dir, Some(staging)))
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
+        let staging = stage(spec, tb_dir)?;
+        write_testbench(staging.path(), tb_dir, verilator::render_tb(spec, ctx)?)
     }
 
-    fn spawn(
-        &self,
-        spec: &KernelSpec,
-        ctx: &CosimContext,
-        RunFiles(tb_dir, staging): &RunFiles,
-    ) -> Result<std::process::Child> {
+    fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
+        let staging = stage(spec, tb_dir)?;
+        let work = staging.path();
         let runfiles_root = std::env::var_os("RUNFILES_DIR")
             .or_else(|| std::env::var_os("TEST_SRCDIR"))
             .map(PathBuf::from);
@@ -160,10 +161,6 @@ impl SimRunner for VerilatorRunner {
         #[cfg(unix)]
         let _build_lock = lock_verilator_build()?;
 
-        let work = staging
-            .as_ref()
-            .ok_or_else(|| CosimError::Metadata("missing prepared Verilator inputs".into()))?
-            .path();
         let mut verilate = Command::new(&verilator_bin);
         verilate.args([
             "-y",
@@ -215,9 +212,7 @@ impl SimRunner for VerilatorRunner {
 
         let model = format!("V{}", spec.top_name);
         let header = std::fs::read_to_string(output.join(format!("{model}.h")))?;
-        if let Some(bound) = verilator::bind_header(spec, ctx, &header)? {
-            write_testbench(work, tb_dir, bound)?;
-        }
+        write_testbench(work, tb_dir, verilator::bind_header(spec, ctx, &header)?)?;
 
         let mut make = Command::new("make");
         make.args(["-j", &num_cpus_str(), "-f", &format!("{model}.mk"), &model]);
@@ -233,7 +228,10 @@ impl SimRunner for VerilatorRunner {
         // HLS loads a ROM's contents with `$readmemh("./<rom>.dat")`, relative
         // to the simulation's working directory; xsim's project copies the
         // `.dat` files, here they stay beside the RTL they belong to.
-        Ok(simulator(&top, work, ctx).spawn()?)
+        Ok(Simulation(
+            simulator(&top, work, ctx).spawn()?,
+            Some(staging),
+        ))
     }
 }
 
@@ -648,7 +646,7 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
         let run = |spec: &KernelSpec| {
             runner
                 .prepare(spec, &CosimContext::default(), &dir)
-                .unwrap()
+                .unwrap();
         };
 
         let name = "Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv";
@@ -685,9 +683,9 @@ endmodule
         let wrapper = tmp.path().join(name);
         std::fs::write(&wrapper, &compact).unwrap();
         let plain = std::mem::replace(&mut spec.verilog_files[0], wrapper);
-        let RunFiles(_, work) = run(&spec);
+        let work = stage(&spec, &dir).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), compact);
-        let active = work.as_ref().unwrap().path().to_owned();
+        let active = work.path().to_owned();
         assert_eq!(std::fs::read_to_string(active.join(name)).unwrap(), compact);
         assert!(active.join(IP_LIBRARY).join(module).is_file());
         let fallback = dir.join("rtl/ip").join(module);

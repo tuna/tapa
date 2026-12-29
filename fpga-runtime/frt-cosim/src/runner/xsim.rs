@@ -1,4 +1,4 @@
-use super::{simulator, RunFiles, SimRunner};
+use super::{simulator, SimRunner, Simulation};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -14,7 +14,7 @@ pub struct XsimRunner {
 }
 
 impl SimRunner for XsimRunner {
-    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<RunFiles> {
+    fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
         let part = self
             .part_num_override
             .as_deref()
@@ -26,15 +26,11 @@ impl SimRunner for XsimRunner {
             tb_dir.join("run_cosim.tcl"),
             xsim::render_tcl(spec, tb_dir, &self.dpi_lib, part, self.options)?,
         )?;
-        Ok(RunFiles(tb_dir.to_owned(), None))
+        Ok(())
     }
 
-    fn spawn(
-        &self,
-        _spec: &KernelSpec,
-        ctx: &CosimContext,
-        RunFiles(tb_dir, _): &RunFiles,
-    ) -> Result<std::process::Child> {
+    fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
+        self.prepare(spec, ctx, tb_dir)?;
         let mode = if self.options.start_gui {
             "gui"
         } else {
@@ -43,11 +39,12 @@ impl SimRunner for XsimRunner {
         let home = tb_dir.join("run");
         std::fs::create_dir_all(&home)?;
         let vivado_bin = which("vivado").map_err(|_e| CosimError::ToolNotFound("vivado".into()))?;
-        Ok(simulator(&vivado_bin, tb_dir, ctx)
+        let child = simulator(&vivado_bin, tb_dir, ctx)
             .args(["-mode", mode, "-source", "run_cosim.tcl"])
             .env("HOME", &home)
             .env("TMPDIR", home)
-            .spawn()?)
+            .spawn()?;
+        Ok(Simulation(child, None))
     }
 }
 

@@ -20,11 +20,7 @@ pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
 
 /// `--cc` emits the top's C++ header. Use the elaborated control
 /// address width and actual member spelling for each renamed pin.
-pub(crate) fn bind_header(
-    spec: &KernelSpec,
-    ctx: &CosimContext,
-    header: &str,
-) -> Result<Option<String>> {
+pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -> Result<String> {
     static PORT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?m)^\s*VL_(?:IN|OUT|INOUT)(?:[0-9]+|W)?\(\s*&?(\w+)\s*,").unwrap()
     });
@@ -58,9 +54,7 @@ pub(crate) fn bind_header(
             pins.renamed.insert(raw.into_owned(), member);
         }
     }
-    (!pins.renamed.is_empty() || pins.write.is_some() || pins.read.is_some())
-        .then(|| Backend::Verilator(&pins).render(spec, ctx))
-        .transpose()
+    Backend::Verilator(&pins).render(spec, ctx)
 }
 
 #[cfg(test)]
@@ -90,8 +84,7 @@ mod tests {
                 VL_IN(&a_b,31,0);
                 VL_IN64(&m_axi_a___05F0_ARADDR,63,0);",
         )
-        .unwrap()
-        .expect("renamed members");
+        .unwrap();
         for pin in [
             "m_axi_chan__05b0__05d_ARADDR",
             "chan__05b0__05d_offset",
@@ -123,7 +116,7 @@ mod tests {
             )
         };
         for bounds in ["8,0", "0,8", "4,-4"] {
-            assert_eq!(pin(bounds).unwrap().as_deref(), Some(tb.as_str()));
+            assert_eq!(pin(bounds).unwrap(), tb);
         }
         let error = pin("7,0").unwrap_err().to_string();
         assert!(
