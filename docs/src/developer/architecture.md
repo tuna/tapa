@@ -1543,9 +1543,6 @@ testbenches preserve the original UTF-8 bytes of each DPI lookup key.
 For names containing quotes, backslashes, spaces or non-ASCII characters,
 XSim casts packed bytes to a string and Verilator uses three-digit octal
 escapes in C++.
-If two host names escape to the same testbench identifier, the later
-argument uses its numeric ID for its private state. The host queue and
-DUT pin keep their separate names.
 
 ### Sample stream and control handshakes
 
