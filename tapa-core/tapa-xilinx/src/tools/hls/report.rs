@@ -6,7 +6,7 @@
 //! Vivado's hierarchical ASCII table.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -49,12 +49,21 @@ fn argument_ports(bytes: &[u8], name: &str) -> Result<HashMap<String, Vec<Interf
     if !matches {
         return Ok(HashMap::new());
     }
-    Ok(report
-        .args
-        .into_iter()
-        .flat_map(|a| a.list)
-        .filter_map(|arg| Some((arg.name, arg.ports?.list)))
-        .collect())
+    let mut args = HashMap::new();
+    for arg in report.args.into_iter().flat_map(|a| a.list) {
+        let Some(ports) = arg.ports else { continue };
+        if args
+            .get(&arg.name)
+            .is_some_and(|previous| previous != &ports.list)
+        {
+            return Err(XilinxError::HlsPortConflict(format!(
+                "module `{name}` lists different interfaces for `{}`",
+                arg.name
+            )));
+        }
+        args.insert(arg.name, ports.list);
+    }
+    Ok(args)
 }
 
 /// Restore kernel argument names in the AXIS shell, before replacing its
@@ -80,8 +89,7 @@ pub fn axis_renames(
                 continue;
             };
             let base = &interface.name;
-            if base == &lane
-                || interface.kind != "interface"
+            if interface.kind != "interface"
                 || interface.usage != "data"
                 || !hls_input_matches(&lane, base)
                 || !stream_signals(base, &pins).all(|(n, p)| has_pin(&n, p.direction))
@@ -91,13 +99,14 @@ pub fn axis_renames(
             for suffix in pins.iter().map(|p| p.suffix).chain(["_TKEEP"]) {
                 let pin = format!("{base}{suffix}");
                 if renames.insert(pin, format!("{lane}{suffix}")).is_some() {
-                    return Err(XilinxError::HlsReportParse(format!(
-                        "shared AXIS interface `{base}`"
+                    return Err(XilinxError::HlsPortConflict(format!(
+                        "module `{name}` has a shared AXIS interface `{base}`"
                     )));
                 }
             }
         }
     }
+    renames.retain(|from, to| from != to);
     Ok(renames)
 }
 
@@ -116,6 +125,7 @@ pub fn port_bindings(
 
     let mut args = argument_ports(bytes, name)?;
     let mut fifos = HlsFifos::new();
+    let mut claimed = HashSet::new();
     for port in &task.ports {
         if !port.cat.is_stream() || port.cat.is_frames() {
             continue;
@@ -134,17 +144,25 @@ pub fn port_bindings(
                 peek: peek.name,
                 writes: port.cat.is_output_stream(),
             };
-            if tapa_protocol::fifo_signals(&group.primary, &group.peek, group.writes)
-                .all(|(pin, kind, _)| has_pin(&pin, kind.direction))
-            {
-                fifos.insert(lane.into_owned(), group);
+            let pins = tapa_protocol::fifo_signals(&group.primary, &group.peek, group.writes)
+                .filter(|(_, _, peek)| group.pin_group(*peek).is_some())
+                .map(|(pin, kind, _)| has_pin(&pin, kind.direction).then_some(pin))
+                .collect::<Option<Vec<_>>>();
+            let Some(pins) = pins else { continue };
+            for pin in pins {
+                if let Some(pin) = claimed.replace(pin) {
+                    return Err(XilinxError::HlsPortConflict(format!(
+                        "module `{name}` has a shared FIFO pin `{pin}`"
+                    )));
+                }
             }
+            fifos.insert(lane.into_owned(), group);
         }
     }
     Ok((fifos, leaf_inputs(task, &args, has_pin)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Interface {
     #[serde(rename = "@interface", default)]
     name: String,
@@ -167,7 +185,7 @@ fn leaf_inputs(
         return None;
     }
     let mut leaf = tapa_ir::port::HlsLeafPorts::default();
-    let mut used = std::collections::HashSet::new();
+    let mut used = HashSet::new();
     for port in &task.ports {
         let name = &port.name;
         let refs = args.get(name).map(Vec::as_slice).unwrap_or_default();
@@ -418,7 +436,7 @@ impl<'a> UtilizationRow<'a> {
     pub fn area(&self) -> Result<Area> {
         let mut area = Area::default();
         let mut bram = 0_i128;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for (key, raw) in self.columns() {
             let count = || area_count::<i64>("utilization.rpt", key, raw);
             match key {

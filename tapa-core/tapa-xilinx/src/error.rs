@@ -42,6 +42,9 @@ pub enum XilinxError {
     #[error("HLS report parse error: {0}")]
     HlsReportParse(String),
 
+    #[error("conflicting HLS interface bindings: {0}")]
+    HlsPortConflict(String),
+
     #[error("HLS synthesis failed after {attempts} attempts")]
     HlsRetryExhausted { attempts: u32 },
 

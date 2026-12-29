@@ -46,8 +46,10 @@ pub(super) fn read_module(
         Target::XilinxHls
     };
     if target == Target::XilinxHls || task.level == TaskLevel::Upper {
-        if let Err(error) = attach_bindings(root, task, &mut parsed, target) {
-            log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}");
+        match attach_bindings(root, task, &mut parsed, target) {
+            Err(error @ (CliError::Io(_) | CliError::Xilinx(tapa_xilinx::XilinxError::HlsReportParse(_)))) =>
+                log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}"),
+            result => result?,
         }
     }
     Ok((parsed, files))
@@ -94,7 +96,7 @@ fn attach_bindings(
             .find(|n| pins.contains_key(n.as_str()) && !renames.contains_key(*n))
         {
             return Err(CliError::Codegen(format!(
-                "AXIS alias would replace existing pin `{pin}`"
+                "AXIS alias in `{name}` would replace existing pin `{pin}`"
             )));
         }
         for pin in &mut module.ports {
@@ -470,16 +472,29 @@ mod tests {
             "module Helper; endmodule\nmodule \\Add (input [32:0] bus_dout, input bus_empty_n, output bus_read); endmodule",
         )
         .unwrap();
-        fs::write(
-            root.join("report/csynth.xml"),
-            r#"<profile><UserAssignments><TopModelName>Add</TopModelName><Part>p</Part></UserAssignments>
-               <Args><Arg ArgName="a"><hwRefs><hwRef interface="bus"/><hwRef interface="bus"/>
-               </hwRefs></Arg></Args></profile>"#,
-        ).unwrap();
-        let mut add = task("Add");
-        add.ports.push(port("a", ArgCategory::Istream, "int", 32));
-        let (state, _) = collect_hdl_inputs(dir.path(), fixtures::design([("Add", add)])).unwrap();
+        let arg = r#"<Arg ArgName="a"><hwRefs><hwRef interface="bus"/><hwRef interface="bus"/></hwRefs></Arg>"#;
+        let bind = |second: &str| {
+            fs::write(
+                root.join("report/csynth.xml"),
+                format!("<profile><UserAssignments><TopModelName>Add</TopModelName><Part>p</Part></UserAssignments>
+                    <Args>{arg}{second}</Args></profile>"),
+            ).unwrap();
+            let mut add = task("Add");
+            for name in ["a", "b"] {
+                add.ports.push(port(name, ArgCategory::Istream, "int", 32));
+            }
+            collect_hdl_inputs(dir.path(), fixtures::design([("Add", add)]))
+        };
+        let (state, _) = bind(arg).unwrap();
         assert_eq!(state.module_map["Add"].fifos["a"].primary, "bus");
+        for second in [arg.replace("bus", "other"), arg.replace(r#""a""#, r#""b""#)] {
+            assert!(matches!(
+                bind(&second),
+                Err(CliError::Xilinx(tapa_xilinx::XilinxError::HlsPortConflict(
+                    _
+                )))
+            ));
+        }
     }
 
     #[test]

@@ -444,6 +444,10 @@ or address aliases only if the top module name, lane count and every pin
 direction match the RTL. Both report readers trim surrounding whitespace
 and use the first nonempty name in `TopModelName` or `TopModuleName`.
 The FIFO reader also accepts an exact literal name from a Rust caller.
+If the optional report is absent or unreadable, resolve by declaration.
+In a matching report, repeated arguments must give the same hardware
+references. Two lanes cannot claim the same physical FIFO pin or AXIS
+interface. Either conflict stops synthesis before RTL publication.
 When a report repeats an input group as its own peek, the RTL and
 both simulators connect the primary pins once. An output's extra input
 has no suffix, so even an identical group name selects a distinct pin.
