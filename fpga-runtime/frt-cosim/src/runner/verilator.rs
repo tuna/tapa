@@ -393,11 +393,16 @@ fn parse_xilinx_ip<'a>(module: &'a str, tcl: &str) -> Result<Option<XilinxIp<'a>
             "divider IP widths and latency must be nonzero".into(),
         ));
     }
-    let width = quotient.checked_add(divisor).ok_or_else(|| {
-        CosimError::Metadata(format!(
-            "divider IP output width {quotient} + {divisor} overflows"
-        ))
-    })?;
+    // The HLS wrapper slices the quotient above the divisor's whole-byte lane.
+    let width = quotient
+        .checked_next_multiple_of(8)
+        .zip(divisor.checked_next_multiple_of(8))
+        .and_then(|(q, r)| q.checked_add(r))
+        .ok_or_else(|| {
+            CosimError::Metadata(format!(
+                "divider IP output width {quotient} + {divisor} overflows"
+            ))
+        })?;
     Ok(Some(XilinxIp {
         module,
         kind: IpKind::UnsignedDivider { quotient, divisor },
@@ -577,8 +582,8 @@ set_property -dict [list CONFIG.Operation_Type {Unfused_Multiply_Add} \
     fn parses_and_generates_unsigned_divider_ip_model() {
         let tcl = r"
 create_ip -name div_gen -module_name Divide_ip
-set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
-                          CONFIG.divisor_width 32 \
+set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
+                          CONFIG.divisor_width 11 \
                           CONFIG.operand_sign {Unsigned} \
                           CONFIG.latency_configuration {Manual} \
                           CONFIG.ACLKEN {true} \
@@ -586,12 +591,14 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 32 \
 ";
         let model = render_ip("Divide_ip", tcl);
         assert!(model.contains("wire [31:0] quotient"));
-        assert!(model.contains("wire [31:0] remainder"));
-        assert!(model.contains("s_axis_dividend_tdata / s_axis_divisor_tdata"));
+        assert!(model.contains("wire [15:0] remainder"));
+        assert!(model.contains("s_axis_dividend_tdata[28:0]"));
+        assert!(model.contains("s_axis_divisor_tdata[10:0]"));
+        assert!(model.contains("localparam DATA_WIDTH = 48;"));
         assert!(model.contains("reg [17:0] valid_pipe"));
         assert!(model.contains("data_pipe[17]"));
 
-        let invalid = tcl.replacen("32", &usize::MAX.to_string(), 1);
+        let invalid = tcl.replacen("29", &usize::MAX.to_string(), 1);
         assert!(matches!(parse_xilinx_ip("Divide_ip", &invalid),
             Err(CosimError::Metadata(message)) if message.contains("overflows")));
     }

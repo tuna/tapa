@@ -67,7 +67,7 @@ and unsigned divider IP, including the latency and clock enable.
 | Shared add/subtract | Operation bit 0 selects subtraction. |
 | Single-precision unfused multiply-add | The product rounds before the addition. |
 | Nonblocking `Fixed_to_Float` | Signed 32- or 64-bit integer input with zero fractional bits converts directly to single precision. Requires explicit latency, one input per enabled clock, no reset and no output backpressure. |
-| Unsigned divider | Quotient in the high bits, remainder in the low bits. Widths and latency must be positive. An overflowing combined width is an error. |
+| Unsigned divider | The quotient and remainder each occupy whole bytes. For a 15-bit dividend and an 11-bit divisor, the quotient starts at bit 16. Only declared input bits enter the division. Widths and latency must be positive. An overflowing combined width is an error. |
 
 ### Saving waveforms
 
