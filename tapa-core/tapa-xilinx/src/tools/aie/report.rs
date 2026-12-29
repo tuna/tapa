@@ -295,11 +295,13 @@ fn parse_program_size(text: &str) -> std::result::Result<u64, String> {
     }
     let mut byte_units = false;
     let mut used = None;
-    for line in lines {
-        if line == PM {
-            return Err("duplicate PM memory map".into());
-        }
-        if line.starts_with("Memory map for memory '") {
+    while let Some(line) = lines.next() {
+        if line.starts_with("Memory map for memory '")
+            || line.starts_with("Section summary for memory '")
+        {
+            if line == PM || lines.any(|line| line == PM) {
+                return Err("duplicate PM memory map".into());
+            }
             break;
         }
         let mut fields = line.split_whitespace();
@@ -311,12 +313,12 @@ fn parse_program_size(text: &str) -> std::result::Result<u64, String> {
                 byte_units = true;
             }
             (Some("Used"), Some("=")) => {
-                let (Some(value), None) = (fields.next(), fields.next()) else {
-                    continue;
-                };
                 if used.is_some() {
                     return Err("duplicate Used count in PM memory map".into());
                 }
+                let (Some(value), None) = (fields.next(), fields.next()) else {
+                    return Err(format!("invalid PM Used count: `{line}`"));
+                };
                 used = Some(
                     value
                         .parse::<u64>()
@@ -468,6 +470,18 @@ pub(crate) mod tests {
         let native = read_report_with_control(graph_dir(&temp), false).expect("native report");
         assert!(native.plio_map.contains_key("tapa_ctrl"));
         assert!(native.plio_map.contains_key("tapa_ctrl_ret"));
+    }
+
+    #[test]
+    fn program_bytes_belong_to_one_pm_map() {
+        let pm = linker_map(73);
+        for bad in [
+            format!("{pm}{}", linker_map(41)),
+            format!("{}Used = 41\n", pm.replace("Used = 73", "")),
+            pm.replace("Used = 73", "Used = 41 extra\nUsed = 73"),
+        ] {
+            parse_program_size(&bad).expect_err("ambiguous or missing PM size");
+        }
     }
 
     #[test]

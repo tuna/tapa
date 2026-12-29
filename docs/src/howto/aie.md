@@ -741,7 +741,9 @@ task or graph names, TAPA tries `tapa_kernel_<instance>` and then
 `tapa_entry_<instance>`. For example, a graph with a detached task uses
 `tapa_aie_forever` in XRT, so an instance called `forever` needs a
 different wrapper. Before publishing the graph, TAPA checks that every
-emitted wrapper name has a placement.
+emitted wrapper name has a placement. Each tile's linker map must give
+one `Used` count in its single `PM` memory map and declare 8-bit units.
+The report records that count as `program_bytes`.
 
 AIE1 columns allow eight 64-bit channels into the array and six out.
 Each 128-bit PLIO occupies two channels. Check the synthesis log for the
