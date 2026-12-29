@@ -224,7 +224,10 @@ fraction of available resources fits the cap. For example, the default
 70% cap on a U280 slot with 1,440 DSPs admits 1,008 DSPs. Ordinary
 routing uses the retry ceiling. Multilevel DSE allows block resources
 ten percentage points above the logic cap, up to full capacity, even
-on a flat retry.
+on a flat retry. To choose the next cap, DSE rounds each utilization
+fraction down to a multiple of `0.000000001` using integer arithmetic
+before subtracting the margins. A rounded report cannot make the sweep
+skip its last candidate.
 
 ### Wire frames and asynchronous memory
 

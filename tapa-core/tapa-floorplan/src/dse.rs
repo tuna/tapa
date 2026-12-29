@@ -202,14 +202,10 @@ fn sweep_with(
         let mut next = cap.saturating_sub(options.step);
         match attempt(caps) {
             Ok(floorplan) => {
-                let usage = realized_utilization(&floorplan, device)?;
-                // Even a repeated placement may route differently and must
-                // contribute its realized usage to the next cap.
-                next = next.min(
-                    usage
-                        .binding_logic_cap_units(block_margin.unwrap_or(0))
-                        .saturating_sub(ADAPTIVE_MARGIN),
-                );
+                // A repeated placement may still route differently.
+                let (max_utilization, binding) =
+                    realized_utilization(&floorplan, device, block_margin.unwrap_or(0))?;
+                next = next.min(binding.saturating_sub(ADAPTIVE_MARGIN));
                 if !candidates.iter().any(|candidate| {
                     matches!(
                         candidate, DseCandidate::Feasible { floorplan: prior, .. }
@@ -218,7 +214,7 @@ fn sweep_with(
                 }) {
                     candidates.push(DseCandidate::Feasible {
                         caps,
-                        max_utilization: usage.maximum(),
+                        max_utilization,
                         floorplan,
                     });
                 }
@@ -245,19 +241,6 @@ fn sweep_with(
     Ok(candidates)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "realized utilization is bounded and conservatively floored onto the cap grid"
-)]
-fn utilization_units(utilization: f64) -> u32 {
-    debug_assert!(
-        utilization.is_finite() && (0.0..=1.0).contains(&utilization),
-        "realized utilization must be a finite fraction"
-    );
-    (utilization.clamp(0.0, 1.0) * f64::from(CAP_SCALE)).floor() as u32
-}
-
 /// Return the largest realized resource fraction over every slot and resource.
 ///
 /// `device` must be the model named by `floorplan.device`.
@@ -270,37 +253,24 @@ pub fn maximum_realized_utilization(
     floorplan: &FloorplanResult,
     device: &Device,
 ) -> Result<f64, DseError> {
-    realized_utilization(floorplan, device).map(RealizedUtilization::maximum)
+    realized_utilization(floorplan, device, 0).map(|(maximum, _)| maximum)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct RealizedUtilization {
-    logic: f64,
-    block: f64,
-}
-
-impl RealizedUtilization {
-    fn maximum(self) -> f64 {
-        self.logic.max(self.block)
-    }
-
-    fn binding_logic_cap_units(self, block_margin: u32) -> u32 {
-        utilization_units(self.logic)
-            .max(utilization_units(self.block).saturating_sub(block_margin))
-    }
-}
-
+// Report the largest fraction and compute the binding logic cap directly
+// on the sweep grid. Rounding a reported ratio back to units can skip a cap.
 fn realized_utilization(
     floorplan: &FloorplanResult,
     device: &Device,
-) -> Result<RealizedUtilization, DseError> {
+    block_margin: u32,
+) -> Result<(f64, u32), DseError> {
     if floorplan.device != device.key {
         return Err(DseError::InvalidFloorplan(format!(
             "floorplan device `{}` does not match utilization device `{}`",
             floorplan.device, device.key
         )));
     }
-    let mut utilization = RealizedUtilization::default();
+    let mut maximum = 0.0_f64;
+    let mut binding = 0;
     for (&(x, y), usage) in &floorplan.slot_usage {
         let region = Coor::slot(x, y);
         let slot = device.slot(x, y).ok_or_else(|| {
@@ -322,20 +292,14 @@ fn realized_utilization(
                     resource.name()
                 )));
             }
-            let ratio = resource_ratio(used, available);
-            let group = if resource.is_logic() {
-                &mut utilization.logic
-            } else {
-                &mut utilization.block
-            };
-            *group = group.max(ratio);
+            maximum = maximum.max(used.as_f64() / available.as_f64());
+            let units = u128::from(used) * u128::from(CAP_SCALE) / u128::from(available);
+            let units = u32::try_from(units).expect("usage is at most CAP_SCALE");
+            let margin = if resource.is_logic() { 0 } else { block_margin };
+            binding = binding.max(units.saturating_sub(margin));
         }
     }
-    Ok(utilization)
-}
-
-fn resource_ratio(used: u64, available: u64) -> f64 {
-    used.as_f64() / available.as_f64()
+    Ok((maximum, binding))
 }
 
 #[cfg(test)]
@@ -661,26 +625,27 @@ mod tests {
             slot_usage: BTreeMap::from([(
                 key,
                 Area {
-                    lut: slot.area.lut / 2,
+                    lut: slot.area.lut * 41 / 80,
                     ff: slot.area.ff / 4,
                     bram_18k: 0,
-                    dsp: slot.area.dsp * 89 / 100,
+                    dsp: slot.area.dsp * 3 / 5,
                     uram: 0,
                 },
             )]),
         };
 
-        let utilization = realized_utilization(&floorplan, &device).expect("valid usage");
-        assert!((utilization.logic - 0.5).abs() < f64::EPSILON);
-        assert_eq!(
-            utilization.block.to_bits(),
-            resource_ratio(slot.area.dsp * 89 / 100, slot.area.dsp).to_bits(),
-        );
+        // The DSPs peak at 60%. With the block margin, 41/80 of the
+        // LUTs binds instead. In floating point 0.5125 * CAP_SCALE
+        // rounds just below 512,500,000.
+        let (maximum, binding) =
+            realized_utilization(&floorplan, &device, BLOCK_MARGIN).expect("valid usage");
+        assert_eq!(maximum.to_bits(), 0.6_f64.to_bits());
+        assert_eq!(binding, 512_500_000);
         assert_eq!(
             maximum_realized_utilization(&floorplan, &device)
                 .expect("valid usage")
                 .to_bits(),
-            utilization.maximum().to_bits(),
+            maximum.to_bits(),
         );
 
         let wrong_device = select_device("u250", None).expect("u250");
