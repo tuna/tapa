@@ -326,11 +326,7 @@ impl<'a> DistributedControlPlan<'a> {
             }
         }
         if let Some(ports) = launch {
-            let pack = |mut fields: Vec<Expr>| {
-                fields.reverse();
-                super::concat_or_scalar(fields)
-            };
-            child.connect(module, Launch, ports.map(pack));
+            child.connect(module, Launch, ports.map(super::packed));
         }
         module.add_instance(signals.controller(Some((start, release)), &reset_n, done.as_deref()));
         Ok(reset_n)

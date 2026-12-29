@@ -14,7 +14,7 @@ use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::BuilderError;
 
-use super::{child_memory_interface, ModulePorts, WireNames};
+use super::{child_memory_interface, packed, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::{Connections, MMapConnection};
 
@@ -121,12 +121,6 @@ fn master_ports<'a>(conn: &'a MMapConnection<'_>) -> Vec<Cow<'a, str>> {
 pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
     let base = u64::from(channel).checked_shl(addr_width).unwrap_or(0);
     Expr::lit(format!("{AXI_ADDR_WIDTH}'d{base}"))
-}
-
-/// Field zero occupies the least-significant bits of every crossbar vector.
-fn packed(mut fields: Vec<Expr>) -> Expr {
-    fields.reverse();
-    super::concat_or_scalar(fields)
 }
 
 fn replicate(count: impl fmt::Display, value: impl fmt::Display) -> Expr {

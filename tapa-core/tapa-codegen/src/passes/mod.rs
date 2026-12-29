@@ -411,7 +411,9 @@ fn bit_range(value: Expr, high: u32, low: u32) -> Expr {
     Expr::range(value, Expr::int(high.into()), Expr::int(low.into()))
 }
 
-fn concat_or_scalar(mut fields: Vec<Expr>) -> Expr {
+/// Launch fields and AXI lanes both start at the least-significant bit.
+fn packed(mut fields: Vec<Expr>) -> Expr {
+    fields.reverse();
     if fields.len() == 1 {
         fields.pop().expect("one field")
     } else {
