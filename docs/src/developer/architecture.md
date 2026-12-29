@@ -1305,10 +1305,12 @@ stream, including when the packer renames a memory master.
 Vivado infers IP interfaces without regard to case. When two distinct
 M-AXI masters differ only in case, the packer gives the later one a
 `_tapa` suffix, repeating it until the name is free. A master that would
-overlap a declared stream gets the same treatment. Only the packaging
-copy of the top RTL and the XML port binding use the new name. Argument
-names, IDs, offsets and the synthesis tree stay unchanged. The packer
-bridges each renamed pin at the module boundary and reuses its storage.
+overlap a declared stream gets the same treatment. Reserve every XML
+interface before choosing aliases, even when the RTL header omits its
+pins. Only the packaging copy of the top RTL and the XML port binding
+use the new name. Argument names, IDs, offsets and the synthesis tree
+stay unchanged. The packer bridges each renamed pin at the module
+boundary and reuses its storage.
 When a separate net or variable declaration inherits `signed` from all
 its ports, the packer makes that sign explicit. Vivado and XSim can
 apply one port’s sign to an entire comma group, while Verilator and

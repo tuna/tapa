@@ -186,45 +186,45 @@ fn assign_master_aliases<'a>(
             .eq_ignore_ascii_case(M_AXI_PREFIX)
             .then(|| base.to_ascii_lowercase())
     };
-    let mut first = BTreeMap::new();
-    for base in ports
+    let mut taken: BTreeMap<_, _> = ports
         .iter()
         .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
-        .filter_map(|p| master(&p.name))
-    {
-        first.insert(base, None);
-    }
-    // Every alias ends in _tapa. Reserve matching prefixes of later
-    // masters and internal wires before choosing the first alias.
-    let mut taken = std::cell::LazyCell::new(|| {
-        module
-            .declared_names()
-            .filter_map(|pin| {
-                let (bus, _) = pin.rsplit_once('_')?;
-                let (_, suffix) = bus.rsplit_once('_')?;
-                suffix.eq_ignore_ascii_case("tapa").then_some(bus)
-            })
-            .filter_map(master)
-            .collect::<BTreeSet<_>>()
-    });
-    let mut aliases = BTreeMap::<_, &str>::new();
+        .filter_map(|p| Some((master(&p.name)?, None)))
+        .collect();
+    // Claim every declared bus before allocating aliases. Even a master
+    // with no surviving pin still has an entry in kernel.xml.
+    let mut conflicts = Vec::new();
     for port in ports
         .iter_mut()
         .filter(|p| p.category == PortCategory::MAxi)
     {
         let name = port.name.as_str();
-        if *first.entry(name.to_ascii_lowercase()).or_insert(Some(name)) == Some(name) {
-            continue;
+        if *taken.entry(name.to_ascii_lowercase()).or_insert(Some(name)) != Some(name) {
+            conflicts.push((name, &mut port.port));
         }
-        // Repeated references to one shared bus keep the same spelling.
+    }
+    let mut aliases = BTreeMap::<_, &str>::new();
+    if conflicts.is_empty() {
+        return aliases;
+    }
+    // Internal pins can reserve an alias even without a kernel argument.
+    taken.extend(module.declared_names().filter_map(|pin| {
+        let (bus, _) = pin.rsplit_once('_')?;
+        let (_, tail) = bus.rsplit_once('_')?;
+        if !tail.eq_ignore_ascii_case("tapa") {
+            return None;
+        }
+        Some((master(bus)?, None))
+    }));
+    for (name, port) in conflicts {
         if let Some(&alias) = aliases.get(name) {
-            alias.clone_into(&mut port.port);
+            alias.clone_into(port);
         } else {
-            port.port = format!("{name}_tapa");
-            while !taken.insert(port.port.to_ascii_lowercase()) {
-                port.port.push_str("_tapa");
+            *port = format!("{name}_tapa");
+            while taken.insert(port.to_ascii_lowercase(), None).is_some() {
+                port.push_str("_tapa");
             }
-            aliases.insert(name, port.port.as_str());
+            aliases.insert(name, port.as_str());
         }
     }
     aliases
@@ -799,6 +799,8 @@ mod tests {
             port("A_tapa", Mmap, "int*", 32),
             port("b", Mmap, "int*", 32),
             port("m_axi_b", Istream, "int", 32),
+            // The name is taken even though no pin of this bus survived.
+            port("b_tapa", Mmap, "long long*", 64),
         ];
         state.graph.tasks.get_mut("Top").unwrap().ports = args.into();
         let top = &state.graph.tasks["Top"];
@@ -817,7 +819,7 @@ mod tests {
         let staged = stage_master_aliases(dir.path(), "Top", &module, &mut ports)
             .unwrap()
             .unwrap();
-        assert_eq!(ports[3].port, "b_tapa");
+        assert_eq!(ports[3].port, "b_tapa_tapa");
         assert_eq!(ports[3].width, 64);
         assert_eq!(ports[4].name, "m_axi_b");
         assert_eq!(ports[1].name, "A");
@@ -830,7 +832,7 @@ mod tests {
         assert!(src.contains("wire signed [31:0] m_axi_A_RDATA;"));
         assert!(src.contains("reg m_axi_A_ARVALID;"));
         assert!(src.contains("wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;"));
-        assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_RDATA;"));
+        assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
         assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
