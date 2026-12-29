@@ -1126,7 +1126,10 @@ pub enum AxiWidth {
     Fixed(u32),
     Address,
     Data,
-    Id,
+    /// Read and write requests can carry different transaction IDs.
+    Id {
+        write: bool,
+    },
     Strobe,
 }
 
@@ -1154,7 +1157,7 @@ pub fn axi_data_width<'a>(
                 }
                 continue;
             }
-            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Id => continue,
+            AxiWidth::Fixed(_) | AxiWidth::Address | AxiWidth::Id { .. } => continue,
         }
         let Some(bits) = bits.filter(|&n| n > 0 && n.is_multiple_of(8)) else {
             return Err(format!(
@@ -1203,7 +1206,7 @@ impl AxiPort {
             AxiWidth::Fixed(width) => width,
             AxiWidth::Address => addr_width,
             AxiWidth::Data => data_width,
-            AxiWidth::Id => id_width,
+            AxiWidth::Id { .. } => id_width,
             AxiWidth::Strobe => data_width.div_ceil(8),
         }
     }
@@ -1255,7 +1258,7 @@ macro_rules! channel {
 }
 
 macro_rules! address_channel {
-    ($channel:literal, $fifo:literal) => {
+    ($channel:literal, $fifo:literal, $write:literal) => {
         channel!(
             $channel,
             $fifo,
@@ -1263,7 +1266,7 @@ macro_rules! address_channel {
             (ADDR, Output, AxiWidth::Address, None),
             (BURST, Output, AxiWidth::Fixed(2), None),
             (CACHE, Output, AxiWidth::Fixed(4), Some("4'b0011")),
-            (ID, Output, AxiWidth::Id, None),
+            (ID, Output, AxiWidth::Id { write: $write }, None),
             (LEN, Output, AxiWidth::Fixed(8), None),
             (LOCK, Output, AxiWidth::Fixed(1), Some("1'b0")),
             (PROT, Output, AxiWidth::Fixed(3), Some("3'b000")),
@@ -1276,13 +1279,13 @@ macro_rules! address_channel {
 }
 
 /// Read and write address channels omit REGION, which HLS does not drive.
-pub const AXI_AR: AxiChannelInfo = address_channel!("AR", "read_addr");
-pub const AXI_AW: AxiChannelInfo = address_channel!("AW", "write_addr");
+pub const AXI_AR: AxiChannelInfo = address_channel!("AR", "read_addr", false);
+pub const AXI_AW: AxiChannelInfo = address_channel!("AW", "write_addr", true);
 pub const AXI_B: AxiChannelInfo = channel!(
     "B",
     "write_resp",
     "peek",
-    (ID, Input, AxiWidth::Id, None),
+    (ID, Input, AxiWidth::Id { write: true }, None),
     (READY, Output, AxiWidth::Fixed(1), None),
     (RESP, Input, AxiWidth::Fixed(2), None),
     (VALID, Input, AxiWidth::Fixed(1), None),
@@ -1292,7 +1295,7 @@ pub const AXI_R: AxiChannelInfo = channel!(
     "read_data",
     "peek",
     (DATA, Input, AxiWidth::Data, None),
-    (ID, Input, AxiWidth::Id, None),
+    (ID, Input, AxiWidth::Id { write: false }, None),
     (LAST, Input, AxiWidth::Fixed(1), None),
     (READY, Output, AxiWidth::Fixed(1), None),
     (RESP, Input, AxiWidth::Fixed(2), None),

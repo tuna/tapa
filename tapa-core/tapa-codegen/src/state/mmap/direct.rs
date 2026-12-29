@@ -7,11 +7,10 @@
 
 use tapa_ir::task::TaskLevel;
 use tapa_ir::{ArgCategory, AxiChannel, AxiChannelWidths, AxiEndpoint};
-use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH, AXI_ID_WIDTH};
-use tapa_rtl::port::Direction;
+use tapa_protocol::AXI_ADDR_WIDTH;
 
 use crate::error::CodegenError;
-use crate::passes::async_mmap::{Bridge, EnabledAxiDirections, MmapPins};
+use crate::passes::async_mmap::{Bridge, MmapPins};
 use crate::state::mmap::{Connections, MMapConnection};
 
 /// One child M-AXI interface connected directly to a top-level mmap port.
@@ -27,7 +26,7 @@ pub struct DirectMmapInterface {
     pub data_width: u32,
     /// AXI address width in bits.
     pub addr_width: u32,
-    /// AXI ID width in bits, resolved from all four child RTL ID ports.
+    /// Bus ID width in bits. Carries the wider of the read and write IDs.
     pub id_width: u32,
     /// Physical widths of the independently routed channels. Zero-valued
     /// channels are pruned by a read-only or write-only async mmap bridge.
@@ -88,32 +87,32 @@ impl crate::state::Interfaces<'_> {
         let data_width = connection.bus_width;
         let child_port = ports.controls.memory(port);
         let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, category);
-        let (id_width, enabled, bridge_instance) = match pins {
-            MmapPins::Direct(_) | MmapPins::Partial(_) => (
-                validate_compact_m_axi_ports(ports, child_port, data_width)?,
-                EnabledAxiDirections {
-                    read: true,
-                    write: true,
-                },
-                None,
-            ),
-            MmapPins::Fifo => {
-                let bridge = Bridge::from_fifo(ports, child_port, data_width, |_, _| {})
+        let id_width = connection.id_width;
+        let bridge = match pins {
+            MmapPins::Direct(_) | MmapPins::Partial(_) => {
+                // The connection plan checked each declared pin. Independent
+                // pipelines also need the complete compact interface.
+                if let Some((entry, _)) =
+                    crate::m_axi::declared_axi(ports, child_port).find(|(_, pin)| pin.is_none())
+                {
+                    let pin = crate::m_axi::master_pin(child_port, entry.suffix);
+                    return Err(format!(
+                        "is missing required child RTL port `{child}.{pin}`"
+                    ));
+                }
+                None
+            }
+            MmapPins::Fifo => Some(Bridge::from_fifo(ports, child_port, data_width, |_, _| {})
                     .ok_or_else(|| format!(
                         "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
-                    ))?;
-                (
-                    AXI_ID_WIDTH,
-                    bridge.enabled,
-                    Some(tapa_ir::async_mmap_bridge_instance_name(
-                        &crate::state::ModulePorts::memory(self.get(task_name), top_port),
-                    )),
-                )
-            }
+                    ))?),
         };
 
         let width = |channel: AxiChannel| {
-            if !enabled.contains(channel) {
+            if bridge
+                .as_ref()
+                .is_some_and(|b| !b.enabled.contains(channel))
+            {
                 return Ok(0);
             }
             crate::m_axi::channel_info(channel)
@@ -139,7 +138,12 @@ impl crate::state::Interfaces<'_> {
                 write_data: width(AxiChannel::WriteData)?,
                 write_response: width(AxiChannel::WriteResponse)?,
             },
-            bridge_instance,
+            bridge_instance: bridge.map(|_| {
+                tapa_ir::async_mmap_bridge_instance_name(&crate::state::ModulePorts::memory(
+                    self.get(task_name),
+                    top_port,
+                ))
+            }),
         })
     }
 }
@@ -204,56 +208,6 @@ fn direct_slave<'g>(
     Ok(slave)
 }
 
-fn validate_compact_m_axi_ports(
-    ports: &crate::state::ModulePorts<'_>,
-    port: &str,
-    data_width: u32,
-) -> Result<u32, String> {
-    let master = tapa_ir::port::rtl_array_name(port);
-    let child = &ports.module.name;
-    let mut id_width = None;
-    for (entry, port) in crate::m_axi::declared_axi(ports, &master) {
-        let port = port.ok_or_else(|| {
-            let pin = crate::m_axi::master_pin(&master, entry.suffix);
-            format!("is missing required child RTL port `{child}.{pin}`")
-        })?;
-        let expected = Direction::from(entry.direction);
-        if port.direction != expected {
-            return Err(format!(
-                "has child RTL port `{child}.{}` with direction {:?}, expected {expected:?}",
-                port.name, port.direction
-            ));
-        }
-        let name = &port.name;
-        let actual = ports.pin_width(name);
-        if matches!(entry.width_rule(), AxiWidth::Id) {
-            // The four ID pins must agree. Topology cannot supply their width.
-            let width = actual.ok_or_else(|| {
-                let range = port
-                    .width
-                    .as_ref()
-                    .map_or_else(String::new, |w| format!(" {w}"));
-                format!("cannot resolve ID width of child RTL port `{child}.{name}`{range}")
-            })?;
-            let expected = id_width.get_or_insert(width);
-            if width != *expected {
-                return Err(format!(
-                    "has inconsistent child RTL ID widths: `{child}.{name}` is {width} bits, expected {expected} bits"
-                ));
-            }
-        } else if let Some(actual) = actual {
-            // Opaque non-ID widths remain topology-authoritative.
-            let expected = entry.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH);
-            if actual != expected {
-                return Err(format!(
-                    "has child RTL port `{child}.{name}` width {actual}, expected {expected}"
-                ));
-            }
-        }
-    }
-    id_width.ok_or_else(|| "has no child RTL ID ports from which to derive ID width".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +216,7 @@ mod tests {
     };
     use crate::state::mmap::check_mmap_error;
     use crate::state::rtl_state::TopologyWithRtl;
-    use tapa_protocol::m_axi_compact_ports;
+    use tapa_protocol::{m_axi_compact_ports, AXI_ID_WIDTH};
     use tapa_rtl::VerilogModule;
 
     fn direct_mmap_program(
@@ -475,45 +429,6 @@ mod tests {
             "mmap",
             module,
             &["missing required child RTL port", "leaf.m_axi_data_WVALID"],
-        );
-    }
-
-    #[test]
-    fn direct_mmap_catalog_validates_master_side_directions() {
-        let mut module = compact_m_axi_module(32, 3);
-        module
-            .ports
-            .iter_mut()
-            .find(|port| port.name == "m_axi_data_ARREADY")
-            .expect("fixture ARREADY")
-            .direction = Direction::Output;
-        reject("mmap", module, &["m_axi_data_ARREADY", "expected Input"]);
-    }
-
-    #[test]
-    fn direct_mmap_catalog_rejects_unresolved_id_width() {
-        let mut module = compact_m_axi_module(32, 3);
-        module.parameters.clear();
-        reject(
-            "mmap",
-            module,
-            &["cannot resolve ID width", "m_axi_data_ARID"],
-        );
-    }
-
-    #[test]
-    fn direct_mmap_catalog_rejects_inconsistent_id_widths() {
-        let mut module = compact_m_axi_module(32, 3);
-        module
-            .ports
-            .iter_mut()
-            .find(|port| port.name == "m_axi_data_RID")
-            .expect("fixture RID")
-            .width = tapa_rtl::port::Width::bits(2);
-        reject(
-            "mmap",
-            module,
-            &["inconsistent child RTL ID widths", "m_axi_data_RID"],
         );
     }
 }

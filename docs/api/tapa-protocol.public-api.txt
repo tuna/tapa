@@ -46,6 +46,7 @@ pub tapa_protocol::AxiWidth::Address
 pub tapa_protocol::AxiWidth::Data
 pub tapa_protocol::AxiWidth::Fixed(u32)
 pub tapa_protocol::AxiWidth::Id
+pub tapa_protocol::AxiWidth::Id::write: bool
 pub tapa_protocol::AxiWidth::Strobe
 impl tapa_protocol::AxiWidth
 pub const fn tapa_protocol::AxiWidth::measures_data(self) -> bool

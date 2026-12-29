@@ -159,13 +159,10 @@ impl ChildInstance<'_, '_> {
         let conn = &self.connections[wire];
         let slave = conn.slave(self.call, port);
         let bus = conn.arg_name.as_ref();
-        let shared_ids = conn
-            .needs_crossbar()
-            .then_some((conn.slave_id_width, slave.id_width));
         let pipelined = self.pipelines.get(wire).copied();
         let channels = child_memory_channels(slave.channels());
         for (channel, index) in channels.zip(slave.first..) {
-            let direct = if shared_ids.is_some() {
+            let direct = if conn.needs_crossbar() {
                 self.wires.slave(bus, index)
             } else {
                 m_axi::wire_prefix(bus)
@@ -178,7 +175,7 @@ impl ChildInstance<'_, '_> {
             let signal = |pin: &AxiPort| {
                 PortArg::new(
                     m_axi::master_pin(child_port, pin.suffix),
-                    m_axi::slave_signal(prefix, pin, shared_ids),
+                    m_axi::slave_signal(parent, prefix, pin, conn.slave_id_width, slave.id_widths),
                 )
             };
             match pins {
@@ -200,23 +197,17 @@ impl ChildInstance<'_, '_> {
                         conn.bus_width,
                         port_args,
                     ) {
-                        let (name, width) = match shared_ids {
-                            Some((width, _)) => (direct.as_str(), width),
-                            None => (bus, tapa_protocol::AXI_ID_WIDTH),
-                        };
+                        let name = if conn.needs_crossbar() { &direct } else { bus };
                         bridge.instantiate(
                             parent,
                             &wires,
                             &direct,
-                            Some((prefix, width)),
+                            Some((prefix, conn.slave_id_width)),
                             tapa_ir::async_mmap_bridge_instance_name(name),
                             reset.clone(),
                         )?;
                     }
                 }
-            }
-            if let (Some(_), Some((wire, child))) = (self.ports, shared_ids) {
-                m_axi::pad_slave_ids(parent, prefix, wire, child);
             }
         }
         Ok(())

@@ -192,8 +192,8 @@ impl<'a> ModulePorts<'a> {
         Some((pin, *bits))
     }
 
-    pub fn bus_pin(&self, name: &str) -> Option<&'a Port> {
-        self.pin(name)
+    pub fn bus_pin(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
+        self.pin_with_width(name)
             .filter(|_| !self.pins.is_scalar(identifier(name)))
     }
 

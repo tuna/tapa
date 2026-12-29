@@ -14,6 +14,7 @@ use std::collections::{btree_map::Entry, BTreeMap};
 use tapa_ir::task::{Invocation, TaskLevel};
 use tapa_ir::{MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
+use tapa_rtl::port::Direction;
 
 use crate::error::CodegenError;
 use crate::state::rtl_state::routing_id_bits;
@@ -76,9 +77,8 @@ pub struct MMapSlave<'g> {
     /// The 32-bit `S*_THREADS` parameter for this port. A leaf presents
     /// one thread, an upper child presents the aggregate of its slaves.
     pub threads: u32,
-    /// AXI ID width the child port presents (from its RTL module and
-    /// any nested aggregation).
-    pub id_width: u32,
+    /// Read and write ID widths presented by this child.
+    pub id_widths: [u32; 2],
 }
 
 impl MMapSlave<'_> {
@@ -160,7 +160,7 @@ impl<'g> MMapConnection<'g> {
             slave_count = slave_count
                 .checked_add(count)
                 .ok_or_else(|| invalid("M-AXI slave count exceeds u32"))?;
-            slave_id_width = slave_id_width.max(slave.id_width);
+            slave_id_width = slave.id_widths.into_iter().fold(slave_id_width, u32::max);
             // At most u32::MAX slaves, each with a u32 thread count.
             total_threads += u64::from(slave.threads) * u64::from(count);
         }
@@ -221,7 +221,7 @@ impl<'g> MMapConnection<'g> {
 
 type MmapPlans<'g> = BTreeMap<&'g str, Connections<'g>>;
 /// Parent-facing ID width, outstanding threads and physical data width.
-type MmapSummary = (u32, u32, Option<u32>);
+type MmapSummary = ([u32; 2], u32, Option<u32>);
 
 impl<'g> crate::state::Interfaces<'g> {
     /// Collect each upper task's child memory arguments by parent argument.
@@ -267,7 +267,7 @@ impl<'g> crate::state::Interfaces<'g> {
             let binding = self.declarations.binding(task_name, raw);
             let child_task_name = invocation.0;
             let key = (child_task_name, child_port_name);
-            let (child_id_width, child_threads, child_bus_width) = match summaries.entry(key) {
+            let (id_widths, child_threads, child_bus_width) = match summaries.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => *entry.insert(self.child_mmap_summary(key, done)?),
             };
@@ -288,7 +288,7 @@ impl<'g> crate::state::Interfaces<'g> {
                 binding,
                 first: 0,
                 threads: child_threads,
-                id_width: child_id_width,
+                id_widths,
             });
         }
 
@@ -306,41 +306,74 @@ impl<'g> crate::state::Interfaces<'g> {
     /// record). Without an M-AXI pin, an async bridge uses whole elements.
     fn child_mmap_summary(
         &self,
-        (child_task_name, child_port_name): (&str, &str),
+        (child, port): (&str, &str),
         done: &MmapPlans<'_>,
     ) -> Result<MmapSummary, CodegenError> {
         let upper = self
             .graph
             .tasks
-            .get(child_task_name)
+            .get(child)
             .filter(|task| task.level == TaskLevel::Upper)
-            .and_then(|_| done.get(child_task_name));
+            .and_then(|_| done.get(child));
         let (nested_id_width, threads, bus_width) = upper
-            .and_then(|connections| connections.get(child_port_name))
+            .and_then(|connections| connections.get(port))
             .map_or((1, 1, None), |conn| {
                 (conn.id_width, conn.parent_threads(), Some(conn.bus_width))
             });
-        let Some(pins) = self.get(child_task_name) else {
-            return Ok((nested_id_width, threads, bus_width));
+        let Some(pins) = self.get(child) else {
+            return Ok(([nested_id_width; 2], threads, bus_width));
         };
-        let master = tapa_ir::port::rtl_array_name(pins.pins.memory(child_port_name));
-        // Routing uses the widest declared or aggregated ID. The direct
-        // floorplan catalog additionally requires agreement.
-        let mut id_width = nested_id_width;
-        let data = crate::m_axi::declared_axi(pins, &master).filter_map(|(entry, pin)| {
-            let pin = pin?;
-            let rule = entry.width_rule();
-            if matches!(rule, AxiWidth::Id) {
-                id_width = id_width.max(pins.pin_width(&pin.name)?);
-            } else if upper.is_none() && rule.measures_data() {
-                return Some((pin.name.as_str(), rule, pins.pin_width(&pin.name)));
+        let interface = pins.controls.memory(port);
+        let master = pins.pins.memory(&interface);
+        let invalid =
+            |detail| CodegenError::InvalidMmapConnection(format!("child `{child}`: {detail}"));
+        let mut ids = [None; 2];
+        // The compact master carries one data pin each way and a write strobe.
+        let mut data = [None; 2];
+        let mut strobe = None;
+        for (entry, pin) in crate::m_axi::declared_axi(pins, master) {
+            let Some((pin, bits)) = pin else { continue };
+            let name = &pin.name;
+            let expected = Direction::from(entry.direction);
+            if pin.direction != expected {
+                return Err(invalid(format!(
+                    "port `{child}.{name}` has direction {:?}, expected {expected:?}",
+                    pin.direction
+                )));
             }
-            None
-        });
-        let width = tapa_protocol::axi_data_width(data).map_err(|e| {
-            CodegenError::InvalidMmapConnection(format!("child `{child_task_name}`: {e}"))
-        })?;
-        Ok((id_width, threads, bus_width.or(width)))
+            let field = (name.as_str(), entry.width_rule(), bits);
+            match entry.width_rule() {
+                AxiWidth::Id { write } => {
+                    let width = bits.ok_or_else(|| {
+                        invalid(format!(
+                            "cannot resolve ID width of child RTL port `{child}.{name}`"
+                        ))
+                    })?;
+                    // Each response must return its request ID unchanged.
+                    let expected = ids[usize::from(write)].get_or_insert(width);
+                    if *expected != width {
+                        return Err(invalid(format!(
+                            "inconsistent child RTL ID widths: `{child}.{name}` is {width} bits, expected {expected} bits"
+                        )));
+                    }
+                }
+                _ if upper.is_some() => {}
+                AxiWidth::Data => data[usize::from(expected == Direction::Output)] = Some(field),
+                AxiWidth::Strobe => strobe = Some(field),
+                AxiWidth::Address | AxiWidth::Fixed(_) => {
+                    let expected = entry.width(0, AXI_ADDR_WIDTH, 0);
+                    if let Some(actual) = bits.filter(|&n| n != expected) {
+                        return Err(invalid(format!(
+                            "port `{child}.{name}` has width {actual}, expected {expected}"
+                        )));
+                    }
+                }
+            }
+        }
+        let id_widths = ids.map(|bits| nested_id_width.max(bits.unwrap_or(1)));
+        let width = tapa_protocol::axi_data_width(data.into_iter().flatten().chain(strobe))
+            .map_err(invalid)?;
+        Ok((id_widths, threads, bus_width.or(width)))
     }
 }
 

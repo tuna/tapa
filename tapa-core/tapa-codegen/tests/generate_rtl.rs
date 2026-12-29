@@ -1739,7 +1739,11 @@ fn check_axi_pipelines(top: &str, bus: &str, enabled: &[&str]) {
 
 #[test]
 fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
-    let state = direct_axi_state();
+    // Two-bit write IDs use the low bits of the three-bit fabric.
+    let child = reader_module(32)
+        .replace("[2:0] m_axi_data_AWID", "[1:0] m_axi_data_AWID")
+        .replace("[2:0] m_axi_data_BID", "[1:0] m_axi_data_BID");
+    let state = direct_axi_state_with(32, &child);
     let plan = direct_axi_plan(direct_axi_routes());
     let manifest = render_rtl(&state, Some(&plan)).unwrap();
     let top_v = rtl_file(&manifest, "top.v");
@@ -1762,6 +1766,9 @@ fn test_generate_rtl_floorplanned_direct_axi_pipelines_all_five_channels() {
             __tapa_bus_pipe_mem_child_ARID, __tapa_bus_pipe_mem_child_ARLEN, \
             __tapa_bus_pipe_mem_child_ARSIZE})",
         "output wire [2:0] m_axi_mem_ARID",
+        ".m_axi_data_AWID(__tapa_bus_pipe_mem_child_AWID[1:0])",
+        ".m_axi_data_BID(__tapa_bus_pipe_mem_child_BID[1:0])",
+        "assign __tapa_bus_pipe_mem_child_AWID[2:2] = 1'd0;",
     ]);
 }
 
@@ -1790,12 +1797,32 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             .assert_excludes(&["[95:0]"]);
     }
 
-    // One known data pin cannot excuse an opaque or conflicting peer.
+    // The direct catalog and ordinary wiring must agree on declared pins.
     for (pin, replacement, expected) in [
+        (
+            "input wire m_axi_data_ARREADY",
+            "output wire m_axi_data_ARREADY",
+            &["m_axi_data_ARREADY", "expected Input"][..],
+        ),
+        (
+            "[63:0] m_axi_data_AWADDR",
+            "[31:0] m_axi_data_AWADDR",
+            &["m_axi_data_AWADDR", "expected 64"],
+        ),
+        (
+            "[2:0] m_axi_data_ARID",
+            "[UNKNOWN-1:0] m_axi_data_ARID",
+            &["cannot resolve ID width", "m_axi_data_ARID"],
+        ),
+        (
+            "[2:0] m_axi_data_RID",
+            "[1:0] m_axi_data_RID",
+            &["inconsistent child RTL ID widths", "m_axi_data_RID"],
+        ),
         (
             "[127:0] m_axi_data_WDATA",
             "[$bits(int)*4-1:0] m_axi_data_WDATA",
-            &["cannot resolve", "m_axi_data_WDATA"][..],
+            &["cannot resolve", "m_axi_data_WDATA"],
         ),
         (
             "[127:0] m_axi_data_WDATA",
@@ -1815,6 +1842,12 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
     ] {
         let child = reader_module(128).replace(pin, replacement);
         let state = direct_axi_state_with(96, &child);
+        state
+            .interfaces()
+            .direct_mmap_interfaces("top")
+            .unwrap_err()
+            .to_string()
+            .assert_contains(expected);
         for plan in [None, Some(direct_axi_plan(Vec::new()))] {
             reject(&state, plan.as_ref(), expected);
         }

@@ -179,8 +179,7 @@ the kind of every declared endpoint. Forwarded streams preserve direction
 and element width. Source graphs require equal widths for named scalars.
 The lower-level RTL API also accepts scalar registers of different widths
 and sizes the value at each destination. Use the shared `Interfaces`
-index for memory connections
-and direct AXI interfaces.
+index for memory connections and direct AXI interfaces.
 `Interfaces::connections` borrows logical argument names and child port
 bindings from the graph. Each connection exposes `bus_width`, `id_width`,
 `slave_id_width`, `slave_count` and `total_threads`. Its
@@ -521,6 +520,16 @@ fabric. The full master drives the catalog defaults on the other pins.
 The packer gets each recognized suffix and its width rule together from
 `m_axi_suffixes()`. The packer and simulators use the `Data` rule to
 identify data pins.
+
+When planning connections, check the direction of each declared compact
+pin and the resolved widths of address and fixed-width pins on a leaf.
+An ID pin must have a known width. `AxiWidth::Id { write }` groups
+`ARID` with `RID` and `AWID` with `BID`. Each pair must agree. The
+child's `id_widths` records read and write widths in that order. A bus
+carries the wider ID, plus source bits at a crossbar. Drive unused
+request bits low and return only the matching bits to the child.
+The direct floorplan catalog also requires a complete compact master
+or a generated bridge.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low

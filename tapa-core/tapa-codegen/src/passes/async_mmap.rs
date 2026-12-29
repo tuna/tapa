@@ -442,9 +442,11 @@ impl Bridge {
             for port in channel_info(channel).ports {
                 let connection = if port.tie_off.is_none() || ring {
                     super::m_axi::slave_signal(
+                        module,
                         channel_prefix,
                         port,
-                        Some((wire_id_width, AXI_ID_WIDTH)),
+                        wire_id_width,
+                        [AXI_ID_WIDTH; 2],
                     )
                 } else {
                     Expr::lit("")

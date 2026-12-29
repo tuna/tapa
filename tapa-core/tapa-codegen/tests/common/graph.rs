@@ -181,7 +181,7 @@ pub fn compact_axi_declarations(bus: &str, data_width: u32, id_msb: &str) -> Vec
                 PortDir::Input => "input",
                 PortDir::Output => "output",
             };
-            let width = if matches!(pin.width_rule(), AxiWidth::Id) {
+            let width = if matches!(pin.width_rule(), AxiWidth::Id { .. }) {
                 format!(" [{id_msb}:0]")
             } else {
                 axi_range(pin.width(data_width, AXI_ADDR_WIDTH, AXI_ID_WIDTH))

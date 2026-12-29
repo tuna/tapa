@@ -23,7 +23,7 @@ use crate::rtl_state::{Connections, MMapConnection};
 pub(crate) fn declared_axi<'m, 'a>(
     module: &'m ModulePorts<'a>,
     interface: &str,
-) -> impl Iterator<Item = (&'static AxiPort, Option<&'a Port>)> + 'm {
+) -> impl Iterator<Item = (&'static AxiPort, Option<(&'a Port, Option<u32>)>)> + 'm {
     let mut name = master_pin(interface, "");
     let len = name.len();
     m_axi_compact_ports().map(move |entry| {
@@ -276,40 +276,30 @@ fn crossbar_side(
     Ok(())
 }
 
-/// Direct ports and FIFO bridges both use the low bits of a wider
-/// crossbar ID wire. Non-ID fields always span the full wire.
-pub(super) fn slave_signal(prefix: &str, port: &AxiPort, widths: Option<(u32, u32)>) -> Expr {
-    let wire = Expr::ident([prefix, port.suffix].concat());
-    match (port.width_rule(), widths) {
-        (AxiWidth::Id, Some((target, child))) if child > 0 && child < target => {
-            super::bit_range(wire, child - 1, 0)
-        }
-        _ => wire,
-    }
-}
-
-/// Unused high bits of an output ID are driven low on a wider shared bus.
-pub(super) fn pad_slave_ids(
+/// Requests drive the unused high ID bits low. Responses return only
+/// the ID bits carried by the corresponding request.
+pub(super) fn slave_signal(
     module: &mut Declarations<'_>,
-    wire_prefix: &str,
-    target_width: u32,
-    child_width: u32,
-) {
-    if child_width >= target_width {
-        return;
+    prefix: &str,
+    port: &AxiPort,
+    target: u32,
+    ids: [u32; 2],
+) -> Expr {
+    let wire = Expr::ident([prefix, port.suffix].concat());
+    let AxiWidth::Id { write } = port.width_rule() else {
+        return wire;
+    };
+    let child = ids[usize::from(write)];
+    if child >= target {
+        return wire;
     }
-    for port in m_axi_compact_ports()
-        .filter(|p| p.direction == PortDir::Output && matches!(p.width_rule(), AxiWidth::Id))
-    {
+    if port.direction == PortDir::Output {
         module.assign(
-            super::bit_range(
-                Expr::ident([wire_prefix, port.suffix].concat()),
-                target_width - 1,
-                child_width,
-            ),
-            Expr::int_const(target_width - child_width, 0),
+            super::bit_range(wire.clone(), target - 1, child),
+            Expr::int_const(target - child, 0),
         );
     }
+    super::bit_range(wire, child - 1, 0)
 }
 
 /// Add each parent port and connect shared memories to the crossbar core.
@@ -371,7 +361,7 @@ mod tests {
                     parent_port: None,
                 },
                 threads,
-                id_width,
+                id_widths: [id_width; 2],
             })
             .collect();
         MMapConnection::new(name, geometry, width, slaves)

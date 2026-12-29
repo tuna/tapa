@@ -64,12 +64,12 @@ fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {
 /// The memory model counts bytes in N and ID bits in R and W.
 /// Its local wires take their actual widths from the DUT.
 pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display {
-    let symbolic = match (pin.width_rule(), pin.suffix) {
-        (AxiWidth::Data, _) => "[8*N-1:0] ",
-        (AxiWidth::Strobe, _) => "[N-1:0] ",
-        (AxiWidth::Id, "_AWID" | "_BID") => "[W-1:0] ",
-        (AxiWidth::Id, _) => "[R-1:0] ",
-        (AxiWidth::Fixed(_) | AxiWidth::Address, _) => {
+    let symbolic = match pin.width_rule() {
+        AxiWidth::Data => "[8*N-1:0] ",
+        AxiWidth::Strobe => "[N-1:0] ",
+        AxiWidth::Id { write: true } => "[W-1:0] ",
+        AxiWidth::Id { write: false } => "[R-1:0] ",
+        AxiWidth::Fixed(_) | AxiWidth::Address => {
             return range(Some(pin.width(0, AXI_ADDR_WIDTH, 1)), "");
         }
     };
