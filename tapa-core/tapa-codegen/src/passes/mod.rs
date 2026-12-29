@@ -249,9 +249,9 @@ fn assign_wires<'a>(
 }
 
 /// One controller owns a task's launches and completions throughout wiring.
-enum TaskControl<'a> {
+enum TaskControl<'a, 'g> {
     Local(LocalControl<'a>),
-    Distributed(&'a DistributedControlPlan<'a>),
+    Distributed(&'a mut DistributedControlPlan<'g>),
 }
 
 struct LocalControl<'a> {
@@ -283,7 +283,7 @@ pub fn instrument_task<'g>(
         }
         None => Vec::new(),
     };
-    let distributed = DistributedControlPlan::from_floorplan(interfaces, &wires)?;
+    let mut distributed = DistributedControlPlan::from_floorplan(interfaces, &wires)?;
     let mut parent = None;
     let mut pins = if let Some(source) = source {
         // Only the physical bus base changes. Connections stay keyed by graph argument.
@@ -317,7 +317,7 @@ pub fn instrument_task<'g>(
         None
     };
     let mut fsm = None;
-    let control = if let Some(plan) = &distributed {
+    let control = if let Some(plan) = &mut distributed {
         TaskControl::Distributed(plan)
     } else {
         let name = format!("{name}_fsm");

@@ -27,11 +27,12 @@ pub fn connect(
     (task_name, wires): (&str, &WireNames),
     connections: &Connections<'_>,
     mut parent: Option<&mut Declarations<'_>>,
-    mut control: TaskControl<'_>,
+    mut control: TaskControl<'_, '_>,
     pipelines: &[AxiPipeline<'_>],
 ) -> Result<(), CodegenError> {
     let ports = interfaces.get(task_name);
     let pipelines: HashMap<_, _> = pipelines.iter().map(AxiPipeline::child_wire).collect();
+    let is_local = matches!(control, TaskControl::Local(_));
     for (ordinal, (call, name)) in wires.children.iter().enumerate() {
         let (child_name, i, instance) = *call;
         let local;
@@ -58,7 +59,7 @@ pub fn connect(
         };
         if let Some(parent) = parent.as_deref_mut() {
             let child = inst.build(parent, instance_reset_exprs(routed_reset))?;
-            if matches!(control, TaskControl::Local(_)) {
+            if is_local {
                 if let Some(port) = inst.open_scalar(&child.ports) {
                     return Err(tapa_ir::ParseError::Schema {
                         path: format!("tasks.{task_name}.tasks.{child_name}[{i}].args.{port}"),

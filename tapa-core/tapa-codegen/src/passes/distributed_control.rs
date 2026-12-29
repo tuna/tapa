@@ -23,27 +23,17 @@ use crate::instance_signals::{InstanceSignals, CONTROLLER_HANDSHAKE};
 use crate::state::Interfaces;
 
 #[derive(Debug)]
-struct PayloadField {
-    output: String,
-    source: Expr,
-    width: u32,
-}
-
-#[derive(Debug)]
 struct ChildControlPlan<'a> {
     owner: OccurrenceId,
     signals: InstanceSignals<'a>,
     launch_width: u32,
-    payload: Vec<PayloadField>,
+    // Destination, driver and exact field width, in Launch order.
+    payload: Vec<(String, Expr, u32)>,
     // A routed channel has a Head and Tail even with no Body cells.
     // Absence means a direct connection.
     routes: &'a [Option<&'a PipelineRoute>; ControlChannel::ALL.len()],
-}
-
-#[derive(Debug)]
-struct ScopeControlPlan<'a> {
-    child: ChildControlPlan<'a>,
-    completion_signals: Vec<String>,
+    /// Only an upper scope owns a controller for its nested children.
+    completions: Option<Vec<String>>,
 }
 
 /// A fully validated distributed-control projection for one flattened top.
@@ -54,8 +44,8 @@ struct ScopeControlPlan<'a> {
 #[derive(Debug)]
 pub struct DistributedControlPlan<'a> {
     prefix: String,
-    children: BTreeMap<&'a str, ChildControlPlan<'a>>,
-    scopes: BTreeMap<OccurrenceId, ScopeControlPlan<'a>>,
+    children: BTreeMap<&'a str, usize>,
+    nodes: Vec<ChildControlPlan<'a>>,
     root_completion_signals: Vec<String>,
     pub(super) flush_cycles: u32,
 }
@@ -100,10 +90,10 @@ impl<'a> DistributedControlPlan<'a> {
         })?;
 
         let mut plan = Self::from_topology(interfaces, wires)?;
-        for (&instance, child) in &mut plan.children {
+        for (&instance, &index) in &plan.children {
             validate_child_placement(floorplan, instance)?;
             if let Some(paths) = floorplan.controls.get(instance) {
-                child.routes = paths;
+                plan.nodes[index].routes = paths;
             }
         }
         plan.flush_cycles = floorplan.flush_cycles;
@@ -116,124 +106,100 @@ impl<'a> DistributedControlPlan<'a> {
         interfaces: &'a Interfaces<'_>,
         wires: &'a WireNames<'a>,
     ) -> Result<Self, CodegenError> {
+        let count = match interfaces.projection {
+            Some(projection) => {
+                validate_scope_inventory(interfaces.floorplan, projection)?;
+                projection.occurrences.len().saturating_sub(1)
+            }
+            None => wires.children.len(),
+        };
         let mut plan = Self {
             prefix: format!("{}ctl_", wires.prefix),
             children: BTreeMap::new(),
-            scopes: BTreeMap::new(),
+            nodes: Vec::with_capacity(count),
             root_completion_signals: Vec::new(),
             flush_cycles: 0,
         };
         let graph = interfaces.graph;
-        let source = ControlSource::Parent(interfaces.get(&graph.top), wires);
-        if let Some(projection) = interfaces.projection {
-            plan.retain_scopes(interfaces, projection, source, &wires.prefix)?;
-        } else {
-            for (ordinal, ((definition, _, invocation), instance)) in
-                wires.children.iter().enumerate()
-            {
-                let child = build_child_plan(
-                    interfaces,
-                    definition,
-                    instance,
-                    invocation,
-                    source,
-                    (&wires.prefix, ordinal),
-                )?;
-                plan.root_completion_signals
-                    .extend(child.signals.completion());
-                plan.children.insert(instance, child);
+        let root = ControlSource::Parent(interfaces.get(&graph.top), wires);
+        for ordinal in 0..count {
+            let (owner, definition, instance, invocation, scope) =
+                if let Some(projection) = interfaces.projection {
+                    let id = OccurrenceId(ordinal + 1);
+                    let occurrence = &projection.occurrences[id.0];
+                    let invocation = projected_invocation(interfaces.design, projection, id)?;
+                    let owner = occurrence.source.as_ref().expect("resolved invocation").0;
+                    let definition = occurrence.definition();
+                    let instance = occurrence.global_name.as_str();
+                    let scope = occurrence.flat_index.is_none();
+                    (owner, definition, instance, invocation, scope)
+                } else {
+                    let ((task, _, call), name) = &wires.children[ordinal];
+                    (OccurrenceId(0), *task, name.as_ref(), *call, false)
+                };
+            // Occurrence zero is the root. Every other owner precedes its
+            // children, even when the flattened task groups reorder leaves.
+            let (source, completions) = match (interfaces.projection, owner.0) {
+                (Some(p), id) if id != 0 => {
+                    let (signals, done) = plan
+                        .nodes
+                        .get_mut(id - 1)
+                        .and_then(|n| Some((&n.signals, n.completions.as_mut()?)))
+                        .ok_or_else(|| {
+                            invalid_floorplan(format!(
+                                "generated child `{instance}` has no control owner"
+                            ))
+                        })?;
+                    (
+                        ControlSource::Scope(signals, p.occurrences[id].definition()),
+                        done,
+                    )
+                }
+                _ => (root, &mut plan.root_completion_signals),
+            };
+            validate_scalar_arguments(interfaces.design, definition, instance, invocation)?;
+            let signals =
+                InstanceSignals::for_invocation(instance, invocation, (&wires.prefix, ordinal));
+            let mut launch_width = invocation.launch_header_width();
+            let mut payload = Vec::new();
+            source.drive(interfaces, definition, &signals, |output, source, width| {
+                let width = width.launch(definition)?;
+                payload.push((output, source, width));
+                launch_width = launch_width.checked_add(width).ok_or_else(|| {
+                    invalid_floorplan(format!(
+                        "the Launch width of child `{instance}` exceeds u32::MAX"
+                    ))
+                })?;
+                Ok(())
+            })?;
+            completions.extend(signals.completion());
+            if !scope {
+                plan.children.insert(instance, ordinal);
             }
+            plan.nodes.push(ChildControlPlan {
+                owner,
+                signals,
+                launch_width,
+                payload,
+                routes: &[None; ControlChannel::ALL.len()],
+                completions: scope.then(Vec::new),
+            });
         }
         Ok(plan)
     }
 
-    /// Keep original invocation boundaries while the datapath uses flat leaves.
-    fn retain_scopes(
-        &mut self,
-        interfaces: &'a Interfaces<'_>,
-        projection: &'a FlatProjection,
-        root_source: ControlSource<'_, '_>,
-        wire_prefix: &str,
-    ) -> Result<(), CodegenError> {
-        validate_scope_inventory(interfaces.floorplan, projection)?;
-        let top = &projection.flat.tasks[&projection.flat.top];
-        for (index, occurrence) in projection.occurrences.iter().enumerate().skip(1) {
-            let id = OccurrenceId(index);
-            let invocation = projection
-                .source_invocation(interfaces.design, id)
-                .ok_or_else(|| {
-                    invalid_floorplan("flat projection has an unresolved original invocation")
-                })?;
-            let &(owner, ref endpoint) = occurrence.source.as_ref().expect("resolved invocation");
-            let instance = &occurrence.global_name;
-            if let Some(index) = occurrence.flat_index {
-                let (name, _, flat) = top
-                    .invocation_at(&endpoint.0, index)
-                    .filter(|&(task, index, call)| {
-                        call.canonical_name(task, index) == *instance
-                            && call.is_autorun() == invocation.is_autorun()
-                    })
-                    .ok_or_else(|| {
-                        invalid_floorplan(format!(
-                            "projected leaf `{instance}` has no control plan"
-                        ))
-                    })?;
-                validate_scalar_arguments(interfaces.design, name, instance, flat)?;
-            }
-            // Projection order is parent first. The owner supplies both the
-            // forwarding registers and the controller that waits for this child.
-            let (source, completions) = match owner {
-                OccurrenceId(0) => (root_source, &mut self.root_completion_signals),
-                id => {
-                    let scope = self.scopes.get_mut(&id).ok_or_else(|| {
-                        invalid_floorplan(format!(
-                            "generated child `{instance}` has no control owner"
-                        ))
-                    })?;
-                    let definition = projection.occurrences[id.0].definition();
-                    (
-                        ControlSource::Scope(&scope.child.signals, definition),
-                        &mut scope.completion_signals,
-                    )
-                }
-            };
-            let mut child = build_child_plan(
-                interfaces,
-                &endpoint.0,
-                instance,
-                invocation,
-                source,
-                (wire_prefix, index - 1),
-            )?;
-            completions.extend(child.signals.completion());
-            child.owner = owner;
-            if occurrence.flat_index.is_none() {
-                self.scopes.insert(
-                    id,
-                    ScopeControlPlan {
-                        child,
-                        completion_signals: Vec::new(),
-                    },
-                );
-            } else {
-                self.children.insert(instance, child);
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn instantiate_child(
-        &self,
+        &mut self,
         module: Option<&mut Declarations<'_>>,
         instance: &str,
     ) -> Result<(&InstanceSignals<'a>, Option<String>), CodegenError> {
-        let child = self.children.get(instance).ok_or_else(|| {
+        let &index = self.children.get(instance).ok_or_else(|| {
             invalid_floorplan(format!("generated child `{instance}` has no control plan"))
         })?;
         let reset_n = module
-            .map(|module| self.instantiate(module, child, Wire))
+            .map(|module| self.instantiate(module, index, Wire))
             .transpose()?;
-        Ok((&child.signals, reset_n))
+        Ok((&self.nodes[index].signals, reset_n))
     }
 
     pub(super) fn fabric_reset_n(&self) -> String {
@@ -249,16 +215,18 @@ impl<'a> DistributedControlPlan<'a> {
     }
 
     fn instantiate(
-        &self,
+        &mut self,
         module: &mut Declarations<'_>,
-        child: &ChildControlPlan,
+        index: usize,
         payload_kind: SignalKind,
     ) -> Result<String, CodegenError> {
         use ControlChannel::{Completion, Launch, Reset};
 
+        let payload = std::mem::take(&mut self.nodes[index].payload);
+        let child = &self.nodes[index];
         let owner = match child.owner {
             OccurrenceId(0) => None,
-            id => Some(self.scopes[&id].child.signals.instance_name()),
+            id => Some(self.nodes[id.0 - 1].signals.instance_name()),
         };
         let signals = &child.signals;
         let instance = signals.instance_name();
@@ -279,7 +247,7 @@ impl<'a> DistributedControlPlan<'a> {
         // Placement validation makes all required channels cross or none.
         // Pack both ends of Launch in lockstep, starting with the low bits.
         let mut launch = child.routes[Launch as usize].map(|_| {
-            let size = child.payload.len() + signals.invocation.launch_header_width() as usize;
+            let size = payload.len() + signals.invocation.launch_header_width() as usize;
             std::array::from_fn(|_| Vec::with_capacity(size))
         });
         let wire = |name: &str| self.signal(Some(instance), name);
@@ -307,20 +275,18 @@ impl<'a> DistributedControlPlan<'a> {
             .map(|done| pin(Completion, "local_completion", done))
             .transpose()?;
 
-        for (index, field) in child.payload.iter().enumerate() {
-            let name = &field.output;
-            module.add_signal(Signal::new(name, payload_kind, Width::bits(field.width)))?;
-            let source = field.source.clone();
+        for (index, (name, source, width)) in payload.into_iter().enumerate() {
+            module.add_signal(Signal::new(&name, payload_kind, Width::bits(width)))?;
             if let Some([input, output]) = &mut launch {
                 // Keep both ends at the child's width, even when its
                 // parent supplies a wider or narrower value.
                 let sized = wire(&format!("field{index}"));
-                add_wire(module, &sized, field.width)?;
+                add_wire(module, &sized, width)?;
                 module.drive(&sized, source);
                 input.push(Expr::ident(sized));
                 output.push(Expr::ident(name));
             } else if payload_kind == Reg {
-                module.register(HANDSHAKE_CLK, name, source);
+                module.register(HANDSHAKE_CLK, &name, source);
             } else {
                 module.drive(name, source);
             }
@@ -333,16 +299,18 @@ impl<'a> DistributedControlPlan<'a> {
     }
 
     pub(super) fn instantiate_global(
-        &self,
+        mut self,
         module: &mut Declarations<'_>,
         rings: &[super::rings::RingPins],
     ) -> Result<(), CodegenError> {
-        for scope in self.scopes.values() {
-            self.instantiate(module, &scope.child, Reg)?;
-            let controller = GlobalController::Scope(self, &scope.child.signals);
-            controller.instantiate(module, &scope.completion_signals, &[])?;
+        for index in 0..self.nodes.len() {
+            if let Some(done) = self.nodes[index].completions.take() {
+                self.instantiate(module, index, Reg)?;
+                let scope = &self.nodes[index];
+                GlobalController::Scope(&self, &scope.signals).instantiate(module, &done, &[])?;
+            }
         }
-        GlobalController::Root(self).instantiate(module, &self.root_completion_signals, rings)
+        GlobalController::Root(&self).instantiate(module, &self.root_completion_signals, rings)
     }
 }
 
@@ -431,6 +399,32 @@ fn validate_scope_inventory(
     Ok(())
 }
 
+fn projected_invocation<'a>(
+    graph: &'a tapa_ir::Design,
+    projection: &FlatProjection,
+    id: OccurrenceId,
+) -> Result<&'a TaskInstance, CodegenError> {
+    let invocation = projection.source_invocation(graph, id).ok_or_else(|| {
+        invalid_floorplan("flat projection has an unresolved original invocation")
+    })?;
+    let occurrence = &projection.occurrences[id.0];
+    if let Some(index) = occurrence.flat_index {
+        let top = &projection.flat.tasks[&projection.flat.top];
+        let instance = &occurrence.global_name;
+        let (name, _, flat) = top
+            .invocation_at(occurrence.definition(), index)
+            .filter(|&(task, index, call)| {
+                call.canonical_name(task, index) == *instance
+                    && call.is_autorun() == invocation.is_autorun()
+            })
+            .ok_or_else(|| {
+                invalid_floorplan(format!("projected leaf `{instance}` has no control plan"))
+            })?;
+        validate_scalar_arguments(graph, name, instance, flat)?;
+    }
+    Ok(invocation)
+}
+
 fn validate_scalar_arguments(
     graph: &tapa_ir::Design,
     child_name: &str,
@@ -443,41 +437,6 @@ fn validate_scalar_arguments(
         )));
     }
     Ok(())
-}
-
-fn build_child_plan<'a>(
-    interfaces: &Interfaces<'_>,
-    child_name: &str,
-    instance: &'a str,
-    invocation: &'a TaskInstance,
-    source: ControlSource<'_, '_>,
-    wire_prefix: (&str, usize),
-) -> Result<ChildControlPlan<'a>, CodegenError> {
-    validate_scalar_arguments(interfaces.design, child_name, instance, invocation)?;
-    let signals = InstanceSignals::for_invocation(instance, invocation, wire_prefix);
-    let mut launch_width = invocation.launch_header_width();
-    let mut fields = Vec::new();
-    source.drive(interfaces, child_name, &signals, |output, source, width| {
-        let width = width.launch(child_name)?;
-        fields.push(PayloadField {
-            output,
-            source,
-            width,
-        });
-        launch_width = launch_width.checked_add(width).ok_or_else(|| {
-            invalid_floorplan(format!(
-                "the Launch width of child `{instance}` exceeds u32::MAX"
-            ))
-        })?;
-        Ok(())
-    })?;
-    Ok(ChildControlPlan {
-        owner: OccurrenceId(0),
-        signals,
-        launch_width,
-        payload: fields,
-        routes: &[None; ControlChannel::ALL.len()],
-    })
 }
 
 impl super::ControlWidth<'_> {
