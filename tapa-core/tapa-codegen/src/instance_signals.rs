@@ -123,7 +123,7 @@ mod tests {
             let sig = InstanceSignals::new("child_0", autorun);
             let mut wires: Vec<_> = sig
                 .instance_portargs()
-                .map(|p| p.connection.to_string())
+                .map(|p| p.value.to_string())
                 .collect();
             let mut ports: Vec<_> = sig.fsm_ports().map(|p| p.name).collect();
             assert_eq!(wires.len(), pins);

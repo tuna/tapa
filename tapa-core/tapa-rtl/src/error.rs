@@ -18,11 +18,14 @@ pub enum ParseError {
 /// Errors from builder validation.
 #[derive(Debug, Error)]
 pub enum BuilderError {
-    #[error("a module, instance, port, or signal name must not be empty")]
+    #[error("a module, instance, port, parameter, or signal name must not be empty")]
     EmptyName,
 
     #[error("duplicate port name: `{0}`")]
     DuplicatePort(String),
+
+    #[error("duplicate parameter name: `{0}`")]
+    DuplicateParameter(String),
 
     #[error("module `{module}` has no matching port for `{name}`")]
     MissingPort { module: String, name: String },

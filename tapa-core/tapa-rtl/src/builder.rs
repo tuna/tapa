@@ -112,47 +112,37 @@ impl std::fmt::Display for Expr {
     }
 }
 
-// ── Port/Instance arguments ──────────────────────────────────────────
-
-/// Named port connection: `.port_name(signal_expr)`.
+/// A named Verilog connection. Keep parameter and port lists distinct
+/// even though both emit the same `.name(value)` syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PortArg {
-    pub port_name: String,
-    pub connection: Expr,
+pub struct NamedArg<const PARAMETER: bool> {
+    pub name: String,
+    pub value: Expr,
+}
+
+pub type ParamArg = NamedArg<true>;
+pub type PortArg = NamedArg<false>;
+
+impl<const PARAMETER: bool> NamedArg<PARAMETER> {
+    pub fn new(name: impl Into<String>, value: Expr) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
 }
 
 impl PortArg {
     /// Connect an entire named signal.
-    pub fn signal(port_name: impl Into<String>, name: impl Into<String>) -> Self {
-        Self::new(port_name, Expr::ident(name))
+    pub fn signal(port: impl Into<String>, signal: impl Into<String>) -> Self {
+        Self::new(port, Expr::ident(signal))
     }
-
-    pub fn new(port_name: impl Into<String>, connection: Expr) -> Self {
-        Self {
-            port_name: port_name.into(),
-            connection,
-        }
-    }
-}
-
-/// Named parameter connection: `.param_name(value)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParamArg {
-    pub param_name: String,
-    pub value: Expr,
 }
 
 impl ParamArg {
     /// Pass an unsized, nonnegative integer parameter.
-    pub fn int(param_name: impl Into<String>, value: impl Into<u64>) -> Self {
-        Self::new(param_name, Expr::int(value.into()))
-    }
-
-    pub fn new(param_name: impl Into<String>, value: Expr) -> Self {
-        Self {
-            param_name: param_name.into(),
-            value,
-        }
+    pub fn int(name: impl Into<String>, value: impl Into<u64>) -> Self {
+        Self::new(name, Expr::int(value.into()))
     }
 }
 

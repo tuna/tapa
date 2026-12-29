@@ -57,11 +57,12 @@ pub(crate) struct SignalSyntax {
     pub(crate) suffix: Range<usize>,
 }
 
-/// Declaration identity of one Verilog identifier. Escaping adds a leading
-/// backslash and terminating whitespace, neither of which belongs to the name.
+/// The identity of a Verilog identifier excludes surrounding whitespace
+/// and the leading backslash of an escaped name.
 #[must_use]
 pub fn identifier(name: &str) -> &str {
-    name.strip_prefix('\\').map_or(name, str::trim_ascii_end)
+    let name = name.trim_ascii();
+    name.strip_prefix('\\').unwrap_or(name)
 }
 
 /// The HLS outputs driven by the replacement task controller.

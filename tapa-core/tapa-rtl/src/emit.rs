@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::builder::{ModuleInstance, ParamArg, PortArg};
+use crate::builder::{ModuleInstance, NamedArg};
 use crate::module::{identifier, SignalSyntax};
 use crate::param::Parameter;
 use crate::port::{Direction, Port, Width};
@@ -34,7 +34,7 @@ keywords!(SignalKind { Wire => "wire", Reg => "reg" });
 /// the next whitespace, so it carries its terminating space; without it a
 /// following `,`, `;`, `(` or `[` would join the name.
 pub fn ident_end(name: &str) -> &'static str {
-    if name.starts_with('\\') {
+    if name.trim_ascii_start().starts_with('\\') {
         " "
     } else {
         ""
@@ -151,15 +151,9 @@ impl fmt::Display for Signal {
     }
 }
 
-impl fmt::Display for PortArg {
+impl<const PARAMETER: bool> fmt::Display for NamedArg<PARAMETER> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, ".{}({})", ident(&self.port_name), self.connection)
-    }
-}
-
-impl fmt::Display for ParamArg {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, ".{}({})", ident(&self.param_name), self.value)
+        write!(f, ".{}({})", ident(&self.name), self.value)
     }
 }
 
@@ -279,7 +273,7 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::Expr;
+    use crate::builder::{Expr, ParamArg, PortArg};
 
     #[test]
     fn expr_ident() {

@@ -200,7 +200,11 @@ parameter and range expressions use `Expression` to normalize spacing.
 part-select. `register` samples one expression into a named output on
 a rising clock edge. The module emits instances, continuous assignments
 and clocked assignments in that order, preserving insertion order within
-each group.
+each group. Named parameters and ports share the `NamedArg` representation
+with fields `name` and `value`. `ParamArg` and `PortArg` remain distinct types.
+Module, instance and argument names must be nonempty. An instance can set
+each parameter and bind each port once. Escaping an identifier gives it
+the same identity as its ordinary spelling.
 
 The RTL manifest owns the generated files for one candidate. All candidates
 share one table of Verilog sources embedded from `assets/verilog/` at build time.

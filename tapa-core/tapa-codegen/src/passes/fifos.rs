@@ -472,7 +472,7 @@ mod tests {
         assert!(
             inst.params
                 .iter()
-                .any(|param| param.param_name == "BODY_LEVEL" && param.value == Expr::int(0)),
+                .any(|param| param.name == "BODY_LEVEL" && param.value == Expr::int(0)),
             "BODY_LEVEL=0 must still instantiate the explicit Head/Tail module"
         );
     }
@@ -484,7 +484,7 @@ mod tests {
         assert!(inst
             .params
             .iter()
-            .any(|param| param.param_name == "BODY_LEVEL" && param.value == Expr::int(2)));
+            .any(|param| param.name == "BODY_LEVEL" && param.value == Expr::int(2)));
     }
 
     #[test]

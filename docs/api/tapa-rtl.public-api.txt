@@ -105,100 +105,58 @@ impl<T> core::clone::CloneToUninit for tapa_rtl::builder::ModuleInstance where T
 pub unsafe fn tapa_rtl::builder::ModuleInstance::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_rtl::builder::ModuleInstance
 pub fn tapa_rtl::builder::ModuleInstance::from(T) -> T
-pub struct tapa_rtl::builder::ParamArg
-pub tapa_rtl::builder::ParamArg::param_name: alloc::string::String
-pub tapa_rtl::builder::ParamArg::value: tapa_rtl::builder::Expr
-impl tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::int(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<u64>) -> Self
-pub fn tapa_rtl::builder::ParamArg::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr) -> Self
-impl core::clone::Clone for tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::clone(&self) -> tapa_rtl::builder::ParamArg
-impl core::cmp::Eq for tapa_rtl::builder::ParamArg
-impl core::cmp::PartialEq for tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::eq(&self, &tapa_rtl::builder::ParamArg) -> bool
-impl core::fmt::Debug for tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_rtl::builder::ParamArg
-impl core::marker::Freeze for tapa_rtl::builder::ParamArg
-impl core::marker::Send for tapa_rtl::builder::ParamArg
-impl core::marker::Sync for tapa_rtl::builder::ParamArg
-impl core::marker::Unpin for tapa_rtl::builder::ParamArg
-impl core::marker::UnsafeUnpin for tapa_rtl::builder::ParamArg
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::ParamArg
-impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::ParamArg
-impl<T, U> core::convert::Into<U> for tapa_rtl::builder::ParamArg where U: core::convert::From<T>
-pub fn tapa_rtl::builder::ParamArg::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::ParamArg where U: core::convert::Into<T>
-pub type tapa_rtl::builder::ParamArg::Error = core::convert::Infallible
-pub fn tapa_rtl::builder::ParamArg::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_rtl::builder::ParamArg where U: core::convert::TryFrom<T>
-pub type tapa_rtl::builder::ParamArg::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_rtl::builder::ParamArg::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_rtl::builder::ParamArg where T: core::clone::Clone
-pub type tapa_rtl::builder::ParamArg::Owned = T
-pub fn tapa_rtl::builder::ParamArg::clone_into(&self, &mut T)
-pub fn tapa_rtl::builder::ParamArg::to_owned(&self) -> T
-impl<T> alloc::string::ToString for tapa_rtl::builder::ParamArg where T: core::fmt::Display + ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for tapa_rtl::builder::ParamArg where T: 'static + ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_rtl::builder::ParamArg where T: ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_rtl::builder::ParamArg where T: ?core::marker::Sized
-pub fn tapa_rtl::builder::ParamArg::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_rtl::builder::ParamArg where T: core::clone::Clone
-pub unsafe fn tapa_rtl::builder::ParamArg::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_rtl::builder::ParamArg
-pub fn tapa_rtl::builder::ParamArg::from(T) -> T
-pub struct tapa_rtl::builder::PortArg
-pub tapa_rtl::builder::PortArg::connection: tapa_rtl::builder::Expr
-pub tapa_rtl::builder::PortArg::port_name: alloc::string::String
-impl tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr) -> Self
-pub fn tapa_rtl::builder::PortArg::signal(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
-impl core::clone::Clone for tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::clone(&self) -> tapa_rtl::builder::PortArg
-impl core::cmp::Eq for tapa_rtl::builder::PortArg
-impl core::cmp::PartialEq for tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::eq(&self, &tapa_rtl::builder::PortArg) -> bool
-impl core::fmt::Debug for tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_rtl::builder::PortArg
-impl core::marker::Freeze for tapa_rtl::builder::PortArg
-impl core::marker::Send for tapa_rtl::builder::PortArg
-impl core::marker::Sync for tapa_rtl::builder::PortArg
-impl core::marker::Unpin for tapa_rtl::builder::PortArg
-impl core::marker::UnsafeUnpin for tapa_rtl::builder::PortArg
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::PortArg
-impl core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::PortArg
-impl<T, U> core::convert::Into<U> for tapa_rtl::builder::PortArg where U: core::convert::From<T>
-pub fn tapa_rtl::builder::PortArg::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::PortArg where U: core::convert::Into<T>
-pub type tapa_rtl::builder::PortArg::Error = core::convert::Infallible
-pub fn tapa_rtl::builder::PortArg::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_rtl::builder::PortArg where U: core::convert::TryFrom<T>
-pub type tapa_rtl::builder::PortArg::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_rtl::builder::PortArg::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_rtl::builder::PortArg where T: core::clone::Clone
-pub type tapa_rtl::builder::PortArg::Owned = T
-pub fn tapa_rtl::builder::PortArg::clone_into(&self, &mut T)
-pub fn tapa_rtl::builder::PortArg::to_owned(&self) -> T
-impl<T> alloc::string::ToString for tapa_rtl::builder::PortArg where T: core::fmt::Display + ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for tapa_rtl::builder::PortArg where T: 'static + ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_rtl::builder::PortArg where T: ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_rtl::builder::PortArg where T: ?core::marker::Sized
-pub fn tapa_rtl::builder::PortArg::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_rtl::builder::PortArg where T: core::clone::Clone
-pub unsafe fn tapa_rtl::builder::PortArg::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_rtl::builder::PortArg
-pub fn tapa_rtl::builder::PortArg::from(T) -> T
+pub struct tapa_rtl::builder::NamedArg<const PARAMETER: bool>
+pub tapa_rtl::builder::NamedArg::name: alloc::string::String
+pub tapa_rtl::builder::NamedArg::value: tapa_rtl::builder::Expr
+impl tapa_rtl::builder::NamedArg<false>
+pub fn tapa_rtl::builder::NamedArg<false>::signal(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+impl tapa_rtl::builder::NamedArg<true>
+pub fn tapa_rtl::builder::NamedArg<true>::int(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<u64>) -> Self
+impl<const PARAMETER: bool> tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::new(impl core::convert::Into<alloc::string::String>, tapa_rtl::builder::Expr) -> Self
+impl<const PARAMETER: bool> core::clone::Clone for tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::clone(&self) -> tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::cmp::Eq for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::cmp::PartialEq for tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::eq(&self, &tapa_rtl::builder::NamedArg<PARAMETER>) -> bool
+impl<const PARAMETER: bool> core::fmt::Debug for tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<const PARAMETER: bool> core::fmt::Display for tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<const PARAMETER: bool> core::marker::StructuralPartialEq for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::marker::Freeze for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::marker::Send for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::marker::Sync for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::marker::Unpin for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::marker::UnsafeUnpin for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::panic::unwind_safe::RefUnwindSafe for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<const PARAMETER: bool> core::panic::unwind_safe::UnwindSafe for tapa_rtl::builder::NamedArg<PARAMETER>
+impl<T, U> core::convert::Into<U> for tapa_rtl::builder::NamedArg<PARAMETER> where U: core::convert::From<T>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_rtl::builder::NamedArg<PARAMETER> where U: core::convert::Into<T>
+pub type tapa_rtl::builder::NamedArg<PARAMETER>::Error = core::convert::Infallible
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_rtl::builder::NamedArg<PARAMETER> where U: core::convert::TryFrom<T>
+pub type tapa_rtl::builder::NamedArg<PARAMETER>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_rtl::builder::NamedArg<PARAMETER> where T: core::clone::Clone
+pub type tapa_rtl::builder::NamedArg<PARAMETER>::Owned = T
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::clone_into(&self, &mut T)
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_rtl::builder::NamedArg<PARAMETER> where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for tapa_rtl::builder::NamedArg<PARAMETER> where T: 'static + ?core::marker::Sized
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_rtl::builder::NamedArg<PARAMETER> where T: ?core::marker::Sized
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_rtl::builder::NamedArg<PARAMETER> where T: ?core::marker::Sized
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_rtl::builder::NamedArg<PARAMETER> where T: core::clone::Clone
+pub unsafe fn tapa_rtl::builder::NamedArg<PARAMETER>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_rtl::builder::NamedArg<PARAMETER>
+pub fn tapa_rtl::builder::NamedArg<PARAMETER>::from(T) -> T
+pub type tapa_rtl::builder::ParamArg = tapa_rtl::builder::NamedArg<true>
+pub type tapa_rtl::builder::PortArg = tapa_rtl::builder::NamedArg<false>
 pub mod tapa_rtl::expression
 pub struct tapa_rtl::expression::Expression(_)
 impl tapa_rtl::expression::Expression
@@ -700,6 +658,7 @@ pub tapa_rtl::BuilderError::ConflictingInstance::name: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody
 pub tapa_rtl::BuilderError::DeclaredInBody::module: alloc::string::String
 pub tapa_rtl::BuilderError::DeclaredInBody::name: alloc::string::String
+pub tapa_rtl::BuilderError::DuplicateParameter(alloc::string::String)
 pub tapa_rtl::BuilderError::DuplicatePort(alloc::string::String)
 pub tapa_rtl::BuilderError::DuplicateSignal(alloc::string::String)
 pub tapa_rtl::BuilderError::EmptyName

@@ -9,7 +9,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::builder::{Expr, ModuleInstance};
+use crate::builder::{Expr, ModuleInstance, NamedArg};
 use crate::error::BuilderError;
 use crate::module::{identifier, SignalSyntax};
 use crate::port::{Direction, Port, Width, Widths};
@@ -57,6 +57,33 @@ pub struct Declarations<'a> {
     names: HashMap<Box<str>, Positions>,
 }
 
+fn checked_name(name: &str) -> Result<&str, BuilderError> {
+    let key = identifier(name);
+    (!key.is_empty())
+        .then_some(key)
+        .ok_or(BuilderError::EmptyName)
+}
+
+fn check_args<'a, const PARAMETER: bool>(
+    args: &'a [NamedArg<PARAMETER>],
+    seen: &mut HashSet<&'a str>,
+) -> Result<(), BuilderError> {
+    use BuilderError::{DuplicateParameter, DuplicatePort};
+    seen.clear();
+    seen.reserve(args.len());
+    for arg in args {
+        if !seen.insert(checked_name(&arg.name)?) {
+            let error = if PARAMETER {
+                DuplicateParameter
+            } else {
+                DuplicatePort
+            };
+            return Err(error(arg.name.clone()));
+        }
+    }
+    Ok(())
+}
+
 impl Declarations<'_> {
     /// Whether an existing or newly declared port owns this Verilog identifier.
     pub fn has_port(&self, name: &str) -> bool {
@@ -76,10 +103,10 @@ impl Declarations<'_> {
     }
 
     fn declare_port(&mut self, port: Port, reuse: bool) -> Result<(), BuilderError> {
-        let position = self.names.entry(identifier(&port.name).into()).or_default();
-        if port.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
+        let position = self
+            .names
+            .entry(checked_name(&port.name)?.into())
+            .or_default();
         if !reuse && position.port.is_some() {
             return Err(BuilderError::DuplicatePort(port.name));
         }
@@ -122,11 +149,8 @@ impl Declarations<'_> {
     }
 
     fn declare_signal(&mut self, signal: Signal, reuse: bool) -> Result<&mut Signal, BuilderError> {
-        let key = identifier(&signal.name);
+        let key = checked_name(&signal.name)?;
         let position = self.names.entry(key.into()).or_default();
-        if signal.name.is_empty() {
-            return Err(BuilderError::EmptyName);
-        }
         if !reuse && position.signal.is_some() {
             return Err(BuilderError::DuplicateSignal(signal.name));
         }
@@ -349,12 +373,7 @@ impl MutableModule {
         &self,
         attribute: Option<&str>,
     ) -> Result<String, BuilderError> {
-        if let Some(name) = self.instance_conflict() {
-            return Err(BuilderError::ConflictingInstance {
-                module: self.inner.name.clone(),
-                name: name.to_owned(),
-            });
-        }
+        self.check_instances()?;
         if let Some(name) = self.declared_in_body() {
             return Err(BuilderError::DeclaredInBody {
                 module: self.inner.name.clone(),
@@ -366,14 +385,10 @@ impl MutableModule {
         if !body.is_empty() {
             let _ = writeln!(out, "{body}\n");
         }
-        let mut ports = HashSet::new();
+        let mut names = HashSet::new();
         for inst in &self.added_instances {
-            ports.clear();
-            for pin in &inst.ports {
-                if !ports.insert(identifier(&pin.port_name)) {
-                    return Err(BuilderError::DuplicatePort(pin.port_name.clone()));
-                }
-            }
+            check_args(&inst.ports, &mut names)?;
+            check_args(&inst.params, &mut names)?;
             if let Some(attribute) = attribute {
                 let _ = write!(out, "(* {attribute} *) ");
             }
@@ -410,20 +425,28 @@ impl MutableModule {
 
     // Ports and their backing storage can share a name. Instances cannot.
     // Index only new instances, even for a large retained HLS header.
-    fn instance_conflict(&self) -> Option<&str> {
+    fn check_instances(&self) -> Result<(), BuilderError> {
         if self.added_instances.is_empty() {
-            return None;
+            return Ok(());
         }
+        let conflict = |name: &str| BuilderError::ConflictingInstance {
+            module: self.inner.name.clone(),
+            name: name.to_owned(),
+        };
         let mut instances = HashSet::with_capacity(self.added_instances.len());
-        for instance in &self.added_instances {
-            let name = identifier(&instance.instance_name);
-            if !instances.insert(name) {
-                return Some(name);
+        for inst in &self.added_instances {
+            checked_name(&inst.module_name)?;
+            let key = checked_name(&inst.instance_name)?;
+            if !instances.insert(key) {
+                return Err(conflict(key));
             }
         }
-        self.inner
-            .declared_names()
-            .find(|name| instances.contains(name))
+        for name in self.inner.declared_names() {
+            if instances.contains(name) {
+                return Err(conflict(name));
+            }
+        }
+        Ok(())
     }
 
     /// A name `inner` declares that the body also declares at module scope,
@@ -445,7 +468,7 @@ impl MutableModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::{Expr, PortArg};
+    use crate::builder::{Expr, ParamArg, PortArg};
     use crate::port::Width;
     use crate::signal::SignalKind::Reg;
 
@@ -471,6 +494,7 @@ mod tests {
             Err(DuplicateSignal(_))
         ));
         assert!(matches!(pins.add_port(port("")), Err(EmptyName)));
+        assert!(matches!(pins.add_port(port(r"\ ")), Err(EmptyName)));
 
         // A fresh port and its storage can coexist. An escaped spelling
         // of either must still find the first declaration in the batch.
@@ -493,6 +517,17 @@ mod tests {
             PortArg::signal(r"\enable ", "ap_clk"),
         ]));
         assert!(matches!(mm.emit(), Err(DuplicatePort(_))));
+        let mut parent = mutable("module Parent(); endmodule");
+        parent
+            .declarations()
+            .add_instance(ModuleInstance::new("Child", "u").with_params(vec![
+                ParamArg::int("WIDTH", 13_u32),
+                ParamArg::int(r"\WIDTH ", 115_u32),
+            ]));
+        assert!(matches!(
+            parent.emit(),
+            Err(BuilderError::DuplicateParameter(_))
+        ));
     }
 
     #[test]

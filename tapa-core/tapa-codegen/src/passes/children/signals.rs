@@ -95,7 +95,7 @@ impl ChildInstance<'_, '_> {
         let wired = LazyCell::new(|| {
             ports
                 .iter()
-                .map(|arg| identifier(&arg.port_name))
+                .map(|arg| identifier(&arg.name))
                 .collect::<HashSet<_>>()
         });
         crate::passes::unbound_scalars(pins.task, self.call.2).find(|name| {

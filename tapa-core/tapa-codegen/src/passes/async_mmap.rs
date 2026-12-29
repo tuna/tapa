@@ -593,10 +593,7 @@ mod tests {
                     .unwrap()
                     .unwrap();
             assert_eq!(
-                ports
-                    .iter()
-                    .map(|p| p.port_name.as_str())
-                    .collect::<Vec<_>>(),
+                ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
                 [
                     "mem_read_data_s_dout",
                     "mem_read_data_peek_dout",
@@ -605,11 +602,8 @@ mod tests {
                     "mem_read_data_s_read",
                 ]
             );
-            assert_eq!(
-                ports[0].connection.to_string(),
-                "{32'b0, chan_read_data__dout}"
-            );
-            assert_eq!(ports[1].connection.to_string(), "chan_read_data__dout");
+            assert_eq!(ports[0].value.to_string(), "{32'b0, chan_read_data__dout}");
+            assert_eq!(ports[1].value.to_string(), "chan_read_data__dout");
             assert!(bridge.active.read);
             module.ports.reverse();
         }
@@ -637,9 +631,9 @@ mod tests {
         );
         let peek = ports
             .iter()
-            .find(|port| port.port_name == "mem_write_data_peek")
+            .find(|port| port.name == "mem_write_data_peek")
             .expect("output peek binding");
-        assert_eq!(peek.connection.to_string(), "160'd0");
+        assert_eq!(peek.value.to_string(), "160'd0");
     }
 
     fn instantiate(bridge: &Bridge, prefix: &str) -> String {
