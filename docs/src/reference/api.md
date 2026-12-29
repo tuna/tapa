@@ -314,8 +314,10 @@ successful operation removes the head token.
 | `open()` | yes | yes | Wait for a token, then consume it. The token must be EoT. |
 | `try_open()` | no | yes | Return false if empty. Otherwise consume the token, which must be EoT. |
 
+The `read` and `peek` overloads returning `T` construct the result from
+the token on success and return `T()` on a non-blocking miss.
+`try_read` and `try_peek` assign to the destination on success.
 A failed `try_read`, `try_peek` or `try_eot` leaves its output unchanged.
-The non-blocking overloads of `read` and `peek` return `T()` on failure.
 
 ```admonish warning
 Use `read()`, `read(bool&)`, `read(nullptr)`, `try_read()`, `try_peek()`,

@@ -92,6 +92,14 @@ TEST_F(StreamLogTest, LoggingPrimitiveTypeSucceeds) {
 // If a type does not overload `operator<<`, values are logged in hex format.
 struct Foo {
   int foo;
+  // A value read must not assign from a mutable token. Even a trivial
+  // record can overload that assignment.
+  template <typename U>
+  Foo& operator=(U& other) {
+    foo = other.foo + 1;
+    return *this;
+  }
+  bool operator==(const Foo& other) const { return foo == other.foo; }
   // A byte transfer must still use the record when unary & selects a decoy.
   int* operator&() const {
     static int other;
@@ -583,6 +591,7 @@ TEST(StreamElementTest, InfiniteStreamsTakeElementsThatOwnMemory) {
 
 TEST(StreamReadTest, EmptyReadsReturnValueInitializedElements) {
   CheckEmptyStreamReads(2333);
+  CheckEmptyStreamReads(Foo{42});
   CheckEmptyStreamReads(std::array<int, 3>{1, 2, 3});
 }
 

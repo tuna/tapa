@@ -46,8 +46,6 @@ using StreamPayload =
 template <typename T>
 class tapa_stream {
   using Token = internal::elem_t<internal::StreamPayload<T>>;
-  using Slot = std::conditional_t<internal::immutable_vector<T>,
-                                  internal::StreamPayload<T>, T>;
 
  public:
   tapa_stream() = default;
@@ -129,9 +127,9 @@ class tapa_stream {
   mutable hls::stream<Token> _peek;
 
  private:
-  bool peek_token(Token& elem) const {
+  bool read_token(Token& elem, bool consume) const {
 #pragma HLS inline
-    return !empty() && _peek.read_nb(elem);
+    return consume ? _.read_nb(elem) : !empty() && _peek.read_nb(elem);
   }
 };
 

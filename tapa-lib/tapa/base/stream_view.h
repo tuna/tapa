@@ -188,19 +188,12 @@ class basic_streams {
 /// Consumer-side view of a @c tapa::stream. Use only as a task parameter.
 template <typename T>
 class istream : virtual public internal::basic_stream<T> {
-  using Slot = internal::stream_slot<T>;
-
  public:
   /// Returns true if the stream is empty (non-blocking, non-destructive).
   bool empty() const { return this->get_queue().poll_blocked(/*reads=*/true); }
 
   /// Blocking read; returns the next non-EoT token value.
-  T read() {
-    auto val = internal::initial_slot<T>();
-    while (!try_data(val, /*consume=*/true))
-      this->get_queue().check_wait(/*reads=*/true);
-    return val;
-  }
+  T read() { return read_value(Action::WaitRead); }
 
 #define TAPA_HOST_STREAM_
 #include "tapa/base/istream.inc"
