@@ -2,14 +2,17 @@ use super::{simulator, RunFiles, SimRunner};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{rtl_code, verilator};
+use crate::tb::verilator;
 use askama::Template;
 use regex_lite::Regex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
+use tapa_protocol::verilog::declaration_words;
 use which::which;
+
+const IP_LIBRARY: &str = "ip";
 
 /// Create the file and its parent directories if needed. The open file
 /// holds the exclusive `flock` through build and launch.
@@ -107,6 +110,9 @@ fn publish(staging: &Path, dir: &Path) -> Result<()> {
     let links = tempfile::tempdir_in(dir)?;
     for entry in std::fs::read_dir(staging)? {
         let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            continue;
+        }
         let link = links.path().join(entry.file_name());
         if std::fs::hard_link(entry.path(), &link).is_ok() {
             std::fs::rename(link, dir.join(entry.file_name()))?;
@@ -131,8 +137,9 @@ impl SimRunner for VerilatorRunner {
         for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
             copy_file(source, staging.path())?;
         }
-        prepare_rtl(staging.path())?;
-        publish(staging.path(), &tb_dir.join("rtl"))?;
+        let rtl = tb_dir.join("rtl");
+        prepare_ip_library(staging.path(), &spec.tcl_files, &rtl)?;
+        publish(staging.path(), &rtl)?;
         write_testbench(staging.path(), &tb_dir, verilator::render_tb(spec, ctx)?)?;
         Ok(RunFiles(tb_dir, Some(staging)))
     }
@@ -159,6 +166,8 @@ impl SimRunner for VerilatorRunner {
             .path();
         let mut verilate = Command::new(&verilator_bin);
         verilate.args([
+            "-y",
+            IP_LIBRARY,
             "--cc",
             "--top-module",
             &spec.top_name,
@@ -185,15 +194,16 @@ impl SimRunner for VerilatorRunner {
             "-Wno-TIMESCALEMOD",
             "-Wno-MULTIDRIVEN",
         ]);
-        // Like XSim, preprocess files in archive order. Only the generated
-        // IP models have no archive position.
-        let mut files = rtl_files(work)?;
+        // Keep the archive's preprocessing order and skip protected files.
+        let mut seen = HashSet::new();
         verilate.args(
             spec.verilog_files
                 .iter()
-                .filter_map(|path| files.take(&Path::new(".").join(path.file_name()?))),
+                .filter(|file| crate::has_ext(file, &["v", "sv", "vh"], false))
+                .filter_map(|p| p.file_name())
+                .filter(|name| seen.insert(*name) && work.join(name).is_file())
+                .map(|name| Path::new(".").join(name)),
         );
-        verilate.args(files);
         if let Some(root) = verilator_root_env(&verilator_bin) {
             verilate.env("VERILATOR_ROOT", root);
         }
@@ -249,51 +259,57 @@ fn num_cpus_str() -> String {
     std::thread::available_parallelism().map_or_else(|_| "4".into(), |n| n.to_string())
 }
 
-// Stable relative names keep Verilator diagnostics and generated C++
-// independent of the temporary directory and filesystem enumeration.
-fn rtl_files(dir: &Path) -> Result<BTreeSet<PathBuf>> {
-    let mut files = BTreeSet::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = Path::new(".").join(entry?.file_name());
-        if crate::has_ext(&name, &["v", "sv", "vh"], false) {
-            files.insert(name);
-        }
-    }
-    Ok(files)
-}
-
-/// Find all required and available implementations before adding IP models.
-/// Let Verilator classify nonblocking assignments. A comparison in a case
-/// item can have the same spelling as a procedural assignment.
-fn prepare_rtl(rtl_dir: &Path) -> Result<()> {
-    static IP: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)^\s*(\w+_ip)\s+\w+\s*\(").unwrap());
-    let mut required = BTreeSet::new();
-    let mut implemented = BTreeSet::new();
-    for name in rtl_files(rtl_dir)? {
-        let path = rtl_dir.join(name);
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        if crate::has_ext(&path, &["v", "sv"], false) && !content.contains("`pragma protect") {
-            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                implemented.insert(name.to_owned());
+fn protected(source: &Path) -> bool {
+    std::fs::read_to_string(source).is_ok_and(|src| {
+        let mut tokens = declaration_words(&src).peekable();
+        while let Some(word) = tokens.next() {
+            if word == "`pragma" && tokens.peek() == Some(&"protect") {
+                return true;
             }
         }
-        if content.contains("_ip") {
-            let code = rtl_code(&content);
-            required.extend(IP.captures_iter(&code).map(|caps| caps[1].to_owned()));
-        }
-    }
+        false
+    })
+}
 
-    for name in required.difference(&implemented) {
-        let tcl = std::fs::read_to_string(rtl_dir.join(format!("{name}.tcl"))).unwrap_or_default();
-        if let Some(model) = parse_xilinx_ip(name, &tcl)? {
-            let replacement = model.render().map_err(CosimError::metadata)?;
-            std::fs::write(rtl_dir.join(format!("{name}.sv")), replacement)?;
-        } else {
-            warn_if_unmodeled_fp_ip(name);
+/// Let Verilator resolve missing modules from the IP library after reading
+/// the supplied RTL. An unused Tcl file must not make elaboration fail.
+fn prepare_ip_library(rtl_dir: &Path, scripts: &[PathBuf], inspection: &Path) -> Result<()> {
+    let library = rtl_dir.join(IP_LIBRARY);
+    std::fs::create_dir_all(&library)?;
+    for name in scripts
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str()?.strip_suffix(".tcl"))
+    {
+        if !name.ends_with("_ip") || !tapa_ir::port::is_ascii_identifier(name) {
+            continue;
         }
+        let path = rtl_dir.join(name);
+        let tcl = std::fs::read_to_string(path.with_extension("tcl")).unwrap_or_default();
+        let model = match parse_xilinx_ip(name, &tcl) {
+            Ok(Some(model)) => model.render().map_err(CosimError::metadata)?,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("frt-cosim: skipping IP model for '{name}': {e}");
+                continue;
+            }
+        };
+        for source in [path.with_extension("v"), path.with_extension("sv")] {
+            if protected(&source) {
+                std::fs::remove_file(source)?;
+            }
+        }
+        // -y also searches explicit paths and includes. Use the bare
+        // library name if a .sv is supplied so it keeps precedence.
+        let mut file = library.join(name);
+        let mut output = inspection.to_owned();
+        if path.with_extension("sv").is_file() {
+            output.push(IP_LIBRARY);
+        } else {
+            file.set_extension("sv");
+        }
+        std::fs::write(&file, model)?;
+        std::fs::create_dir_all(&output)?;
+        copy_file(&file, &output)?;
     }
     Ok(())
 }
@@ -449,46 +465,9 @@ fn parse_xilinx_ip<'a>(module: &'a str, tcl: &str) -> Result<Option<XilinxIp<'a>
     }))
 }
 
-/// Without the IP's TCL there is no latency to model, so a module whose
-/// name still looks like a floating-point IP is only worth a warning.
-fn warn_if_unmodeled_fp_ip(ip_module: &str) {
-    const FP_PATTERNS: &[&str] = &[
-        "_fadd_", "_fadds_", "_fsub_", "_fsubs_", "_fmul_", "_fmuls_", "_dadd_", "_dadds_",
-        "_dsub_", "_dsubs_", "_dmul_", "_dmuls_",
-    ];
-    let lower = ip_module.to_ascii_lowercase();
-    if FP_PATTERNS.iter().any(|p| lower.contains(p)) {
-        eprintln!(
-            "frt-cosim: FP IP '{ip_module}' detected by name but no TCL with c_latency found; \
-             skipping replacement",
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn staging_preserves_comparisons_and_nonblocking_assignments() {
-        let original = "module Probe(input wire clk, first, a, b, output reg d, q, ready);
-always @(*) begin
-    case (1'b1)
-        first: d = a;
-        a <= b: d = b;
-        default: d = a;
-    endcase
-end
-always @(*) ready <= first;
-always @(posedge clk) q <= d;
-endmodule
-";
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("Probe.v");
-        std::fs::write(&path, original).unwrap();
-        prepare_rtl(tmp.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
-    }
 
     #[test]
     fn resolve_verilator_bin_prefers_env_override() {
@@ -683,9 +662,36 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
         std::fs::write(&path, model.replace("fp32_add", "fp32_mul")).unwrap();
         let rom = dir.join("rtl/stale.dat");
         std::fs::write(&rom, "FF").unwrap();
+
+        // A file named for the IP may itself use the IP. Its comments,
+        // strings, comparisons and nonblocking assignments stay intact.
+        let module = name.strip_suffix(".sv").unwrap();
+        let compact = format!(
+            r#"// `pragma protect
+module Add(input wire clk, first, a, b, output reg d, q, ready); {module} \unit.0 [0:0] ();
+string label = "`pragma protect";
+always @(*) begin
+    case (1'b1)
+        first: d = a;
+        a <= b: d = b;
+        default: d = a;
+    endcase
+end
+always @(*) ready <= first;
+always @(posedge clk) q <= d;
+endmodule
+"#
+        );
+        let wrapper = tmp.path().join(name);
+        std::fs::write(&wrapper, &compact).unwrap();
+        let plain = std::mem::replace(&mut spec.verilog_files[0], wrapper);
         let RunFiles(_, work) = run(&spec);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), model);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), compact);
         let active = work.as_ref().unwrap().path().to_owned();
+        assert_eq!(std::fs::read_to_string(active.join(name)).unwrap(), compact);
+        assert!(active.join(IP_LIBRARY).join(module).is_file());
+        let fallback = dir.join("rtl/ip").join(module);
+        assert_eq!(std::fs::read_to_string(fallback).unwrap(), model);
         assert!(!active.join("stale.dat").exists());
         drop(work);
         assert!(!active.exists());
@@ -698,6 +704,7 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
         std::fs::write(&stub, original).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::hard_link(&stub, &path).unwrap();
+        spec.verilog_files[0] = plain;
         spec.verilog_files.push(stub.clone());
         run(&spec);
         assert_eq!(std::fs::read_to_string(stub).unwrap(), original);

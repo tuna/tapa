@@ -9,7 +9,6 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
-pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::verilog::{declaration_words, modules};
 use tapa_protocol::{axis_ports, AxiPort, HlsPins, PortDir};
 
@@ -66,27 +65,6 @@ fn register_lookup(map: &BTreeMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Op
 struct Dut<'src> {
     ports: IndexMap<&'src str, (tapa_protocol::verilog::PinWidth<'src>, Option<PortDir>)>,
     parameters: HashMap<&'src str, u32>,
-}
-
-fn comment_or_string(word: &str) -> bool {
-    word.len() > 1 && word.starts_with(['/', '"'])
-}
-
-/// Hide comments and strings while preserving line starts for IP discovery.
-pub(crate) fn rtl_code(src: &str) -> Cow<'_, str> {
-    let mut masked = None;
-    for (word, tail) in rtl_tokens(src).filter(|(word, _)| comment_or_string(word)) {
-        let end = src.len() - tail.len();
-        let bytes = masked.get_or_insert_with(|| src.as_bytes().to_vec());
-        for byte in &mut bytes[end - word.len()..end] {
-            if !matches!(*byte, b'\r' | b'\n') {
-                *byte = b' ';
-            }
-        }
-    }
-    masked.map_or(Cow::Borrowed(src), |bytes| {
-        Cow::Owned(String::from_utf8(bytes).expect("masked complete UTF-8 tokens"))
-    })
 }
 
 impl<'src> Dut<'src> {

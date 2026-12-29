@@ -1332,10 +1332,18 @@ in a fresh directory with its own testbench so neither Verilator nor
 Make can use files left by another design. The simulation retains its
 private files in `RunFiles` until the child exits. Both backends pass
 the RTL files in archive order so macros and packages can precede their
-users. Verilator appends generated IP models in name order.
+users.
+
+Verilator resolves missing modules from an IP library generated from
+supported `*_ip.tcl` files. Packaged RTL takes precedence. Malformed IP
+settings produce a warning naming the model. Elaboration fails if a
+required module has no implementation. Setup includes unused models.
 
 FRT publishes the current inputs in `rtl/` and the generated build files
-in `obj_dir/`. It replaces files by rename, preserving unrelated files
+in `obj_dir/`. If a supplied `.sv` file has a model’s name, FRT keeps
+the source and publishes the fallback in `rtl/ip/` without an extension
+so library lookup cannot shadow the source or its includes.
+It replaces files by rename, preserving unrelated files
 and the targets of old links. It uses hard links where possible and
 streams a copy otherwise. Verilator handles nonblocking assignments in
 combinational processes without FRT rewriting assignments or comparisons.
