@@ -1015,12 +1015,10 @@ impl Task {
             let Some((stream, role)) = argument.stream_endpoint() else {
                 continue;
             };
-            let (producer, consumer) = streams.entry(stream).or_insert((None, None));
-            if role
-                .select(&mut *producer, &mut *consumer)
-                .replace(shape)
-                .is_some()
-            {
+            // A missing declaration still occupies its endpoint. Only
+            // the first shape is needed when the other endpoint arrives.
+            let (producer, consumer, peer) = streams.entry(stream).or_default();
+            if std::mem::replace(role.select(producer, consumer), true) {
                 let action = role.select("produced", "consumed");
                 return Err(ParseError::Schema {
                     path: format!("tasks.{task}.tasks.{child}[{index}].args.{name}"),
@@ -1029,10 +1027,9 @@ impl Task {
                     ),
                 });
             }
-            if let (Some((p, written)), Some((c, read))) = (producer.flatten(), consumer.flatten())
-            {
-                if p != c && fifo.is_some_and(|f| f.depth.is_some()) {
-                    let (first, second) = role.select((c, p), (p, c));
+            let previous = std::mem::replace(peer, shape);
+            if let Some(((first, earlier), (second, current))) = previous.zip(shape) {
+                if first != second && fifo.is_some_and(|f| f.depth.is_some()) {
                     return Err(ParseError::Schema {
                         path: format!("tasks.{task}.fifos.{stream}"),
                         message: format!(
@@ -1041,16 +1038,15 @@ impl Task {
                         ),
                     });
                 }
-                if let (Some(a), Some(b)) = (written, read) {
-                    if a != b {
-                        return Err(ParseError::FrameChannel {
-                            task: task.to_owned(),
-                            stream: stream.to_owned(),
-                            problem: format!(
-                                "its producer moves frames of {a} elements and its consumer frames of {b}"
-                            ),
-                        });
-                    }
+                if let Some((a, b)) = earlier.zip(current).filter(|(a, b)| a != b) {
+                    let (written, read) = role.select((b, a), (a, b));
+                    return Err(ParseError::FrameChannel {
+                        task: task.to_owned(),
+                        stream: stream.to_owned(),
+                        problem: format!(
+                            "its producer moves frames of {written} elements and its consumer frames of {read}"
+                        ),
+                    });
                 }
             }
             let Some(fifo) = fifo else { continue };
@@ -1083,12 +1079,12 @@ impl Task {
             return Err(error);
         }
         for (name, fifo) in &self.fifos {
-            let (producer, consumer) = streams.get(name.as_str()).copied().unwrap_or_default();
+            let (producer, consumer, _) = streams.get(name.as_str()).copied().unwrap_or_default();
             for (field, end, present) in [
                 ("produced_by", &fifo.produced_by, producer),
                 ("consumed_by", &fifo.consumed_by, consumer),
             ] {
-                if let Some(end) = end.as_ref().filter(|_| present.is_none()) {
+                if let Some(end) = end.as_ref().filter(|_| !present) {
                     return Err(ParseError::Schema {
                         path: format!("tasks.{task}.fifos.{name}.{field}"),
                         message: format!(
