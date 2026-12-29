@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 #include "tapa/base/util.h"
 
@@ -46,18 +47,91 @@ struct StreamLanes<vec_t<T, N>> : StreamLanes<T> {
   static constexpr size_t count = N * StreamLanes<T>::count;
 };
 
-// Only the host and AI Engine codecs need this C++17 matcher. This
-// header is also used by the C++14 HLS compiler.
-#if __cplusplus >= 201703L
-#if !defined(TAPA_TARGET_XILINX_HLS_)
 // A const row still contributes all its lanes. Keep their qualification
-// so the host can construct the row after unpacking its numeric payload.
+// when deciding whether the stream needs assignable lane storage.
 template <typename T>
 struct StreamLanes<const T> : StreamLanes<T> {
   using Lane = const typename StreamLanes<T>::Lane;
 };
-#endif
 
+template <typename V>
+constexpr bool immutable_vector =
+    std::is_const<typename StreamLanes<V>::Lane>::value &&
+    !std::is_same<V, typename StreamLanes<V>::Lane>::value;
+
+// Host and HLS can replace a whole vector in a stream or a frame.
+// The lanes of a const row must be initialized, never assigned to.
+// HLS also uses this storage for byte-wide Boolean lanes.
+template <typename T,
+          typename Lane = std::remove_const_t<typename StreamLanes<T>::Lane>>
+struct LanePayload {
+  using Storage = std::array<Lane, StreamLanes<T>::count>;
+  static_assert(sizeof(T) == sizeof(Storage), "incompatible lane storage");
+  Storage lanes;
+
+  LanePayload() = default;
+  LanePayload(const T& value) : lanes(convert<Storage>(value)) {}
+  operator T() const { return convert<T>(lanes); }
+
+ private:
+  template <typename To, typename From>
+  static To convert(const From& value) {
+    TAPA_PRAGMA(HLS inline)
+    if constexpr (!immutable_vector<T>) return ::tapa::bit_cast<To>(value);
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_bit_cast)
+    // Avoid expanding large vectors lane by lane on modern compilers.
+    else if constexpr (std::is_trivially_copyable<To>::value &&
+                       std::is_trivially_copyable<From>::value)
+      return __builtin_bit_cast(To, value);
+#endif
+#endif
+    else if constexpr (std::is_same<To, T>::value)
+      return load<T>(value.data(), std::make_index_sequence<T::length>{});
+    else
+      return store(value, std::make_index_sequence<StreamLanes<T>::count>{});
+  }
+
+  // Vendor integers need not be trivially copyable. Initialize each
+  // lane through its type, including records without a default constructor.
+  template <typename V>
+  static Lane get(const V& value, size_t i) {
+    TAPA_PRAGMA(HLS inline)
+    if constexpr (std::is_same<V, typename StreamLanes<V>::Lane>::value) {
+      return static_cast<Lane>(value);
+    } else {
+      constexpr auto stride = StreamLanes<typename V::value_type>::count;
+      return get(value[i / stride], i % stride);
+    }
+  }
+
+  template <size_t... I>
+  static Storage store(const T& value, std::index_sequence<I...>) {
+    TAPA_PRAGMA(HLS inline)
+    return {get(value, I)...};
+  }
+
+  template <typename V, size_t... I>
+  static V load(const Lane* values, std::index_sequence<I...>) {
+    TAPA_PRAGMA(HLS inline)
+    using U = typename V::value_type;
+    using Scalar = std::remove_const_t<typename StreamLanes<V>::Lane>;
+    if constexpr (std::is_same<std::remove_const_t<U>, Scalar>::value) {
+      return V(std::array<U, V::length>{static_cast<Scalar>(values[I])...});
+    } else {
+      return V(std::array<U, V::length>{
+          load<U>(values + I * StreamLanes<U>::count,
+                  std::make_index_sequence<U::length>{})...});
+    }
+  }
+};
+
+template <typename T>
+using stream_slot = std::conditional_t<immutable_vector<T>, LanePayload<T>, T>;
+
+// Only the host and AI Engine codecs need this C++17 matcher. This
+// header is also used by the C++14 HLS compiler.
+#if __cplusplus >= 201703L
 template <typename T, typename = void>
 struct StreamWidth : IntegerWidth<T> {};
 
@@ -81,9 +155,8 @@ struct StreamLayout {
   static constexpr size_t kBits = StreamWidth<std::remove_cv_t<Lane>>::value;
   static constexpr size_t kStride = sizeof(Lane) * 8;
   static constexpr bool kNumeric = kCount && kBits;
-  static constexpr bool kNumericVector = kNumeric && !std::is_same_v<T, Lane>;
   static constexpr bool kLanePadding = kNumeric && kBits < kStride;
-  static constexpr bool kPacked = kNumericVector && kLanePadding;
+  static constexpr bool kPacked = kLanePadding && !std::is_same_v<T, Lane>;
   static constexpr size_t kPayload = kNumeric ? kBits * kCount : sizeof(T) * 8;
   static constexpr size_t kBytes = (kPayload + 7) / 8;
 

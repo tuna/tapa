@@ -223,11 +223,18 @@ For example, `vec_t<const vec_t<u<4>, 4>, 2>` carries 32 payload bits
 on a stream but occupies eight bytes in memory.
 
 A `bool` or an enum with underlying type `bool` occupies a byte in an
-mmap, stream or frame, including each lane of a nested `tapa::vec_t`.
-For example, `vec_t<bool, 3>` has a 24-bit payload on a frame bank and
-a 25-bit FIFO wire including EoT. The frontend can size a stream or
-frame from the lane type even when the task only refers to the vector
-through its port and never instantiates the vector itself.
+mmap, stream or frame, including each lane of a nested `tapa::vec_t`
+with or without `const` rows or lanes. For example, `vec_t<bool, 3>`
+has a 24-bit payload on a frame bank and a 25-bit FIFO wire including
+EoT. The frontend can size a stream or frame from the lane type even
+when the task only refers to the vector through its port and never
+instantiates the vector itself.
+
+On the host and in HLS, read a vector with `const` lanes or rows using
+a form that returns the value, such as `read()`, `read(success)` or
+`peek(success)`. A frame can also transfer the whole vector. Operations
+that assign to a destination, such as `try_read(value)` and `operator>>`,
+require an assignable element.
 
 Host queues keep values aligned for their C++ type. The stream transport
 writes the payload and the EoT byte consecutively, without any trailing

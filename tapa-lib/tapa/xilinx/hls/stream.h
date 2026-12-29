@@ -35,25 +35,19 @@ struct IsBoolean : std::is_same<T, bool> {};
 template <typename T>
 struct IsBoolean<T, true> : std::is_same<std::underlying_type_t<T>, bool> {};
 
-template <typename T>
-struct [[gnu::packed]] BooleanBytes {
-  std::array<uint8_t, StreamLanes<T>::count> bytes;
-  BooleanBytes() = default;
-  BooleanBytes(const T& value)
-      : bytes(::tapa::bit_cast<decltype(bytes)>(value)) {}
-  operator T() const { return ::tapa::bit_cast<T>(bytes); }
-};
-
-template <typename T>
+template <typename T,
+          typename Lane = std::remove_const_t<typename StreamLanes<T>::Lane>>
 using StreamPayload =
-    std::conditional_t<IsBoolean<typename StreamLanes<T>::Lane>::value,
-                       BooleanBytes<T>, T>;
+    std::conditional_t<IsBoolean<Lane>::value, LanePayload<T, uint8_t>,
+                       stream_slot<T>>;
 
 }  // namespace internal
 
 template <typename T>
 class tapa_stream {
   using Token = internal::elem_t<internal::StreamPayload<T>>;
+  using Slot = std::conditional_t<internal::immutable_vector<T>,
+                                  internal::StreamPayload<T>, T>;
 
  public:
   tapa_stream() = default;
@@ -65,58 +59,12 @@ class tapa_stream {
     return _.empty();
   }
 
-  bool try_eot(bool& is_eot) const {
-#pragma HLS inline
-    Token elem;
-    if (!peek_token(elem)) return false;
-    is_eot = elem.eot;
-    return true;
-  }
-
-  bool try_peek(T& value) const {
-#pragma HLS inline
-    Token elem;
-    if (!peek_token(elem)) return false;
-    value = elem.val;
-    return true;
-  }
-
-  T peek(bool& is_success, bool& is_eot) const {
-#pragma HLS inline
-    Token peek_val;
-    is_success = peek_token(peek_val);
-    if (is_success) {
-      is_eot = peek_val.eot;
-      return peek_val.val;
-    }
-    is_eot = false;
-    return T{};
-  }
-
-  bool try_read(T& value) {
-#pragma HLS inline
-    // read_nb supplies the whole token on success. Zero-initializing the
-    // packed temporary makes Vitis HLS 2025.2 reject a burst's first field.
-    Token elem;
-    const bool is_success = _.read_nb(elem);
-    if (is_success) value = elem.val;
-    return is_success;
-  }
-
   T read() {
 #pragma HLS inline
     return _.read().val;
   }
 
 #include "tapa/base/istream.inc"
-
-  bool try_open() {
-#pragma HLS inline
-    Token elem;
-    const bool succeeded = _.read_nb(elem);
-    assert(!succeeded || elem.eot);
-    return succeeded;
-  }
 
   void open() {
 #pragma HLS inline

@@ -177,7 +177,7 @@ class base_queue : public type_erased_queue,
   Queue forward(std::function<void()>& run, output_ring ring = {}) final;
   void close() override {
     this->wait_for_space();
-    push({{}, true});
+    push({stream_slot<T>{}, true});
   }
   Queue copy(bool reads) final;
 
@@ -423,7 +423,7 @@ class stream_copy final : public frt_queue<T> {
   void push(const elem_t<T>& elem) override {
     if (!elem.eot) put(elem);
   }
-  void close() override { put({{}, true}); }
+  void close() override { put({stream_slot<T>{}, true}); }
 
  private:
   void put(const elem_t<T>& elem) {

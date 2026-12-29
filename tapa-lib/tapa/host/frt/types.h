@@ -7,7 +7,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <utility>
 
 #include <glog/logging.h>
 
@@ -109,45 +108,15 @@ struct StreamCodec<elem_t<T>> : StreamLayout<T> {
     return bytes;
   }
 
-  // Vendor integers need not be trivially copyable. Initialize each
-  // immutable row from its lanes through vec_t's array constructor.
-  template <typename V, typename Lane, size_t... I>
-  static V MakeVector(const Lane* lanes, std::index_sequence<I...>) {
-    using U = typename V::value_type;
-    if constexpr (std::is_same_v<std::remove_cv_t<U>, Lane>) {
-      return V(std::array<U, V::length>{lanes[I]...});
-    } else {
-      return V(std::array<U, V::length>{
-          MakeVector<U>(lanes + I * StreamLanes<U>::count,
-                        std::make_index_sequence<U::length>{})...});
-    }
-  }
-
   template <typename Bytes>
   static elem_t<T> Decode(const Bytes& bytes) {
     CHECK_EQ(bytes.size(), kBytes);
     const bool eot = bytes[kBytes - 1] != 0;
-    using Lane = typename Layout::Lane;
-    if constexpr (Layout::kNumericVector && std::is_const_v<Lane>) {
-      // Restore the sign while the lanes are mutable. Writing even the
-      // payload bits directly into a const row would modify a const object.
-      std::array<std::remove_cv_t<Lane>, Layout::kCount> lanes{};
-      static_assert(sizeof(lanes) == sizeof(T));
-      Payload::template transfer<false>(lanes.data(), bytes.data());
-      for (auto& lane : lanes) frt::RestoreSign(lane);
-#if defined(__has_builtin)
-#if __has_builtin(__builtin_bit_cast)
-      // Avoid expanding large arrays lane by lane on modern compilers.
-      if constexpr (std::is_trivially_copyable_v<T>) {
-        return {__builtin_bit_cast(T, lanes), eot};
-      } else
-#endif
-#endif
-      {
-        return {
-            MakeVector<T>(lanes.data(), std::make_index_sequence<T::length>{}),
-            eot};
-      }
+    if constexpr (immutable_vector<T>) {
+      LanePayload<T> payload{};
+      Payload::template transfer<false>(payload.lanes.data(), bytes.data());
+      for (auto& lane : payload.lanes) frt::RestoreSign(lane);
+      return {payload, eot};
     } else {
       elem_t<T> val{};
       Payload::template transfer<false>(std::addressof(val.val), bytes.data());

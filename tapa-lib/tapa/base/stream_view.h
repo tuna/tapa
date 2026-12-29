@@ -188,57 +188,22 @@ class basic_streams {
 /// Consumer-side view of a @c tapa::stream. Use only as a task parameter.
 template <typename T>
 class istream : virtual public internal::basic_stream<T> {
+  using Slot = internal::stream_slot<T>;
+
  public:
   /// Returns true if the stream is empty (non-blocking, non-destructive).
   bool empty() const { return this->get_queue().poll_blocked(/*reads=*/true); }
 
-  /// Sets @p is_eot and returns true if next token is available (non-blocking,
-  /// non-destructive).
-  bool try_eot(bool& is_eot) const {
-    if (empty()) return false;
-    is_eot = this->get_queue().front().eot;
-    return true;
-  }
-
-  /// Sets @p value to the next non-EoT token and returns true if available
-  /// (non-blocking).
-  bool try_peek(T& value) const { return try_data(value, /*consume=*/false); }
-
-  /// Returns next token and sets @p is_success and @p is_eot (non-blocking).
-  T peek(bool& is_success, bool& is_eot) const {
-    is_success = !empty();
-    if (!is_success) {
-      is_eot = false;
-      return T{};
-    }
-    auto elem = this->get_queue().front();
-    is_eot = elem.eot;
-    return elem.val;
-  }
-
-  /// Sets @p value and returns true if a non-EoT token was popped
-  /// (non-blocking).
-  bool try_read(T& value) { return try_data(value, /*consume=*/true); }
-
   /// Blocking read; returns the next non-EoT token value.
   T read() {
-    T val;
-    while (!try_read(val)) this->get_queue().check_wait(/*reads=*/true);
+    Slot val;
+    while (!try_data(val, /*consume=*/true))
+      this->get_queue().check_wait(/*reads=*/true);
     return val;
   }
 
 #define TAPA_HOST_STREAM_
 #include "tapa/base/istream.inc"
-
-  /// Non-blocking consume of an EoT token; returns true if consumed.
-  bool try_open() {
-    if (empty()) return false;
-    if (!this->get_queue().pop().eot) {
-      LOG(FATAL) << "channel '" << this->get_name()
-                 << "' opened when not closed";
-    }
-    return true;
-  }
 
   /// Blocking consume of an EoT token.
   void open() {
@@ -249,18 +214,6 @@ class istream : virtual public internal::basic_stream<T> {
   istream() : internal::basic_stream<T>() {}
 
  private:
-  bool try_data(T& value, bool consume) const {
-    if (empty()) return false;
-    auto& queue = this->get_queue();
-    auto elem = consume ? queue.pop() : queue.front();
-    if (elem.eot) {
-      LOG(FATAL) << "channel '" << this->get_name() << "' "
-                 << (consume ? "read" : "peeked") << " when closed";
-    }
-    value = elem.val;
-    return true;
-  }
-
   friend class internal::basic_streams<T>;
   template <typename, uint64_t>
   friend class istreams;
@@ -299,7 +252,7 @@ class ostream : virtual public internal::basic_stream<T> {
   /// Non-blocking write of an EoT token; returns true on success.
   bool try_close() {
     if (full()) return false;
-    this->get_queue().push({{}, true});
+    this->get_queue().push({internal::stream_slot<T>{}, true});
     return true;
   }
 
@@ -367,6 +320,8 @@ class frame_port : public basic_stream<T> {
   };
 
   class frame {
+    using Slot = stream_slot<T>;
+
    public:
     frame(frame&&) noexcept = default;
     ~frame() { release(); }
@@ -386,9 +341,9 @@ class frame_port : public basic_stream<T> {
    protected:
     friend class frame_port;
     explicit frame(frame_port& port)
-        : port_(port), data_(std::make_unique<T[]>(N)) {}
+        : port_(port), data_(std::make_unique<Slot[]>(N)) {}
 
-    using address = T&;
+    using address = Slot&;
     address locate(int i) const {
       constexpr const char* op = Writes ? "written" : "read";
       CHECK(port_.queue != nullptr)
@@ -404,7 +359,7 @@ class frame_port : public basic_stream<T> {
    private:
     binding port_;
     // Views need addressable elements even for bool.
-    std::unique_ptr<T[]> data_;
+    std::unique_ptr<Slot[]> data_;
   };
 
  public:

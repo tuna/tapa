@@ -359,6 +359,21 @@ TEST(StringifyTest, ConstRowsKeepTheirMemoryStrideAndPackOnTheStream) {
   EXPECT_EQ(decoded.val[1][0], 5);
   EXPECT_TRUE(decoded.eot);
 
+  // A queue must construct the result, even on a miss or a close.
+  stream<Matrix> data;
+  bool ready, eot;
+  data.read(ready);
+  EXPECT_FALSE(ready);
+  data.write(value);
+  data.close();
+  EXPECT_EQ(data.peek(ready)[1][0], 5);
+  EXPECT_TRUE(ready);
+  EXPECT_EQ(data.read(ready)[0][3], 4);
+  EXPECT_TRUE(ready);
+  data.peek(ready, eot);
+  EXPECT_TRUE(ready && eot);
+  data.open();
+
   // Replay zeroes padding at the original offsets. Raw copies retain it.
   EXPECT_EQ(internal::StreamLayout<Matrix>::storage<Bytes>(value),
             (Bytes{1, 2, 3, 4, 5, 6, 7, 8}));

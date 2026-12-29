@@ -1,7 +1,10 @@
 #include "stream.h"
 
+#include <array>
+
 enum Flag : bool { kOff, kOn };
-using Codes = tapa::vec_t<Flag, Flags::length>;
+using CodeRow = tapa::vec_t<Flag, Flags::length>;
+using Codes = tapa::vec_t<const CodeRow, 1>;
 
 // Both frame banks must have the same byte-wide lanes as the element
 // streams on their other ends. Only the outer streams carry EoT.
@@ -10,7 +13,8 @@ void FrameFlags(tapa::iframes<Flags, 1>& in, tapa::oframes<Codes, 1>& out) {
     for (int i = 0; i < TransactionSize(transaction); ++i) {
       auto src = in.acquire();
       auto dst = out.acquire();
-      dst[0] = static_cast<Codes>(src[0]);
+      dst[0] =
+          Codes(std::array<const CodeRow, 1>{static_cast<CodeRow>(src[0])});
     }
   }
 }
@@ -36,7 +40,7 @@ void Forward(tapa::istream<Wide>& wide_in, tapa::istream<Signed>& signed_in,
       packed_out.write(packed);
       to_frames.write(flags_in.read());
       tapa::fence();
-      flags_out.write(static_cast<Flags>(from_frames.read()));
+      flags_out.write(static_cast<Flags>(from_frames.read()[0]));
     }
     wide_in.open();
     signed_in.open();
