@@ -79,8 +79,12 @@ impl crate::state::Interfaces<'_> {
         let data_width = connection.bus_width;
         let child_port = ports.controls.memory(port);
         let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, category);
-        let id_width = connection.id_width;
-        let bridge = match pins {
+        let endpoint = AxiEndpoint {
+            instance: instance.into_owned(),
+            port: port.to_owned(),
+            top_port: parent.name.clone(),
+        };
+        match pins {
             MmapPins::Direct(_) | MmapPins::Partial(_) => {
                 // The connection plan checked each declared pin. Independent
                 // pipelines also need the complete compact interface.
@@ -92,27 +96,18 @@ impl crate::state::Interfaces<'_> {
                         "is missing required child RTL port `{child}.{pin}`"
                     ));
                 }
-                None
+                AxiBus::compact(endpoint, data_width, connection.id_width)
             }
             MmapPins::Fifo => {
-                let bridge=Bridge::from_fifo(ports, child_port, data_width, None)
-                    .map_err(|e|format!("is invalid: {e}"))?
+                let bridge = Bridge::from_fifo(ports, child_port, data_width, None)
+                    .map_err(|e| format!("is invalid: {e}"))?
                     .ok_or_else(|| format!(
                         "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
                     ))?;
                 let bus = crate::state::ModulePorts::memory(self.get(task_name), &parent.name);
-                Some((
-                    bridge.active,
-                    tapa_ir::async_mmap_bridge_instance_name(&bus),
-                ))
+                AxiBus::bridge(endpoint, bridge.data_width, bridge.active, &bus)
             }
-        };
-        let endpoint = AxiEndpoint {
-            instance: instance.into_owned(),
-            port: port.to_owned(),
-            top_port: parent.name.clone(),
-        };
-        AxiBus::compact(endpoint, data_width, id_width, bridge)
+        }
             .map_err(|detail| format!("has {detail}"))
     }
 }

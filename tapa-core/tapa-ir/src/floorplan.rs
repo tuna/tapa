@@ -517,14 +517,8 @@ pub struct AxiBus {
 }
 
 impl AxiBus {
-    /// Derive the five routed widths from the compact pins. A FIFO bridge
-    /// supplies its enabled directions and the instance name emitted in RTL.
-    pub fn compact(
-        endpoint: AxiEndpoint,
-        data_width: u32,
-        id_width: u32,
-        bridge: Option<(AxiDirections, String)>,
-    ) -> Result<Self, String> {
+    /// Derive all five physical channel widths from a complete compact master.
+    pub fn compact(endpoint: AxiEndpoint, data_width: u32, id_width: u32) -> Result<Self, String> {
         if id_width == 0 || data_width == 0 || !data_width.is_multiple_of(8) {
             return Err(format!(
                 "invalid M-AXI data/ID widths {data_width}/{id_width}"
@@ -532,23 +526,42 @@ impl AxiBus {
         }
         let mut widths = [0; 5];
         for channel in AxiChannel::all() {
-            if bridge.as_ref().is_none_or(|(b, _)| b.enabled(channel)) {
-                widths[channel as usize] = channel
-                    .info()
-                    .compact_width(data_width, tapa_protocol::AXI_ADDR_WIDTH, id_width)
-                    .ok_or_else(|| {
-                        let name = channel.rtl_name().to_ascii_uppercase();
-                        format!("a channel width exceeding u32 on {name}")
-                    })?;
-            }
+            widths[channel as usize] = channel
+                .info()
+                .compact_width(data_width, tapa_protocol::AXI_ADDR_WIDTH, id_width)
+                .ok_or_else(|| {
+                    let name = channel.rtl_name().to_ascii_uppercase();
+                    format!("a channel width exceeding u32 on {name}")
+                })?;
         }
         Ok(Self {
             endpoint,
             widths,
             data_width,
             id_width,
-            bridge_instance: bridge.map(|(_, name)| name),
+            bridge_instance: None,
         })
+    }
+
+    /// A direct FIFO bridge moves one element per beat, carries no
+    /// crossbar routing bits and may disable either AXI direction.
+    pub fn bridge(
+        endpoint: AxiEndpoint,
+        element_width: u32,
+        active: AxiDirections,
+        base: &str,
+    ) -> Result<Self, String> {
+        crate::ArgCategory::AsyncMmap.check_async_mmap_width(
+            &endpoint.instance,
+            &endpoint.port,
+            element_width,
+        )?;
+        let mut bus = Self::compact(endpoint, element_width, tapa_protocol::AXI_ID_WIDTH)?;
+        for channel in AxiChannel::all().filter(|&c| !active.enabled(c)) {
+            bus.widths[channel as usize] = 0;
+        }
+        bus.bridge_instance = Some(async_mmap_bridge_instance_name(base));
+        Ok(bus)
     }
 
     #[must_use]

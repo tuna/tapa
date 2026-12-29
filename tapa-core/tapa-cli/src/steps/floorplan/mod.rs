@@ -524,7 +524,6 @@ mod tests {
             },
             32,
             1,
-            None,
         )
         .unwrap()
     }

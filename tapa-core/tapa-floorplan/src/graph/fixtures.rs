@@ -140,7 +140,7 @@ pub fn readers<const N: usize>(
                 top_port: parent,
             };
             memory.push(MemoryInterface {
-                bus: AxiBus::compact(endpoint, 32, 1, None).unwrap(),
+                bus: AxiBus::compact(endpoint, 32, 1).unwrap(),
                 bank: bank.parse().unwrap(),
             });
         }
@@ -165,7 +165,7 @@ pub fn hbm(instance: &str, port: &str, index: u32, data_width: u32) -> MemoryInt
         top_port: "mem".into(),
     };
     MemoryInterface {
-        bus: AxiBus::compact(endpoint, data_width, 1, None).unwrap(),
+        bus: AxiBus::compact(endpoint, data_width, 1).unwrap(),
         bank: MemoryBank::Hbm { index },
     }
 }
@@ -186,16 +186,12 @@ pub fn async_mmap_graph(instance_name: &str) -> TaskGraph {
 }
 
 pub fn async_mmap_interface(instance: &str, read: bool, write: bool) -> MemoryInterface {
-    let bridge = (
-        AxiDirections { read, write },
-        tapa_ir::async_mmap_bridge_instance_name("mem"),
-    );
     let endpoint = AxiEndpoint {
         instance: instance.into(),
         ..mmap_interface().bus.endpoint
     };
     MemoryInterface {
-        bus: AxiBus::compact(endpoint, 32, 1, Some(bridge)).unwrap(),
+        bus: AxiBus::bridge(endpoint, 32, AxiDirections { read, write }, "mem").unwrap(),
         bank: MemoryBank::Hbm { index: 0 },
     }
 }

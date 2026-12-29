@@ -91,7 +91,6 @@ impl Case {
                         },
                         32,
                         1,
-                        None,
                     )
                     .unwrap(),
                     bank: bank.parse::<MemoryBank>().expect("bank tag"),

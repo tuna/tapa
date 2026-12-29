@@ -615,9 +615,11 @@ request bits low and return only the matching bits to the child.
 The direct floorplan catalog requires a complete compact master or a
 generated bridge. `AxiBus::compact` in `tapa-ir` derives all five channel
 widths from those transport widths and the pins in `tapa-protocol`.
+`AxiBus::bridge` uses one bit for each ID and one element per beat.
 Only a bridge can omit a read or write group. `MemoryInterface` pairs
-the same bus with a bank. The planner checks the generated bridge name
-against the flattened top, including any memory aliases.
+the same bus with a bank. The planner checks the generated bridge's
+element width and instance name against the flattened top, including
+any memory aliases. Direct HLS buses retain their physical widths.
 
 The parent instantiates `axi_crossbar` directly as `axi_crossbar__<memory>`.
 Each AXI field is packed in interface order with lane zero in the low

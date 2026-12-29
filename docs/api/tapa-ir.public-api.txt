@@ -1742,9 +1742,10 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::Area where T: f
 pub struct tapa_ir::floorplan::AxiBus
 pub tapa_ir::floorplan::AxiBus::endpoint: tapa_ir::floorplan::AxiEndpoint
 impl tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::bridge(tapa_ir::floorplan::AxiEndpoint, u32, tapa_ir::floorplan::AxiDirections, &str) -> core::result::Result<Self, alloc::string::String>
 pub fn tapa_ir::floorplan::AxiBus::bridge_instance(&self) -> core::option::Option<&str>
 pub fn tapa_ir::floorplan::AxiBus::channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
-pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32, core::option::Option<(tapa_ir::floorplan::AxiDirections, alloc::string::String)>) -> core::result::Result<Self, alloc::string::String>
+pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32) -> core::result::Result<Self, alloc::string::String>
 pub const fn tapa_ir::floorplan::AxiBus::data_width(&self) -> u32
 pub fn tapa_ir::floorplan::AxiBus::enabled_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
 pub const fn tapa_ir::floorplan::AxiBus::id_width(&self) -> u32
@@ -5139,9 +5140,10 @@ impl<T> serde_core::de::DeserializeOwned for tapa_ir::instance::Arg where T: for
 pub struct tapa_ir::AxiBus
 pub tapa_ir::AxiBus::endpoint: tapa_ir::floorplan::AxiEndpoint
 impl tapa_ir::floorplan::AxiBus
+pub fn tapa_ir::floorplan::AxiBus::bridge(tapa_ir::floorplan::AxiEndpoint, u32, tapa_ir::floorplan::AxiDirections, &str) -> core::result::Result<Self, alloc::string::String>
 pub fn tapa_ir::floorplan::AxiBus::bridge_instance(&self) -> core::option::Option<&str>
 pub fn tapa_ir::floorplan::AxiBus::channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
-pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32, core::option::Option<(tapa_ir::floorplan::AxiDirections, alloc::string::String)>) -> core::result::Result<Self, alloc::string::String>
+pub fn tapa_ir::floorplan::AxiBus::compact(tapa_ir::floorplan::AxiEndpoint, u32, u32) -> core::result::Result<Self, alloc::string::String>
 pub const fn tapa_ir::floorplan::AxiBus::data_width(&self) -> u32
 pub fn tapa_ir::floorplan::AxiBus::enabled_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = (tapa_ir::floorplan::AxiChannel, u32)> + '_
 pub const fn tapa_ir::floorplan::AxiBus::id_width(&self) -> u32

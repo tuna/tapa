@@ -206,7 +206,7 @@ pub struct Bridge {
     // The five protocol channels have contiguous discriminants.
     widths: [Option<u32>; AxiChannel::READ.len() + AxiChannel::WRITE.len()],
     pub(crate) active: tapa_ir::AxiDirections,
-    data_width: u32,
+    pub(crate) data_width: u32,
     request_width: u32,
 }
 

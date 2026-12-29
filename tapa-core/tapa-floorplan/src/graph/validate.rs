@@ -240,7 +240,8 @@ impl NameOwner<'_> {
 pub(super) struct MemoryBinding<'a> {
     pub interface: &'a MemoryInterface,
     pub task_vertex: usize,
-    category: tapa_ir::ArgCategory,
+    /// Expected data width if this port can use a FIFO bridge.
+    async_width: Option<u32>,
 }
 
 pub(super) fn validate_bus(
@@ -258,19 +259,24 @@ pub(super) fn validate_bus(
         detail,
     };
     if let Some(actual) = interface.bridge_instance() {
-        if binding.category != tapa_ir::ArgCategory::AsyncMmap {
+        let Some(width) = binding.async_width else {
             return Err(unsupported(format!(
                 "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
             )));
-        }
+        };
         let stable = async_mmap_bridge_instance_name(&names.memory(top_port));
         if actual != stable {
             return Err(unsupported(format!(
                 "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
             )));
         }
+        if interface.data_width() != width {
+            return Err(unsupported(format!(
+                "async bridge `{actual}` has a {}-bit data bus for {width}-bit elements",
+                interface.data_width()
+            )));
+        }
     }
-
     Ok(())
 }
 
@@ -283,7 +289,6 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
     let mut expected = Vec::with_capacity(memory.len());
     for (task_vertex, instance, binding) in bindings {
         let port = binding.port_name;
-        let category = binding.argument.cat;
         let parent = binding.direct_mmap(instance).map_err(|detail| {
             GraphError::UnsupportedMemoryInterface {
                 port: binding.argument.name().unwrap_or(port).to_owned(),
@@ -291,7 +296,9 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
             }
         })?;
         let top = parent.name.as_str();
-        expected.push((instance, port, top, task_vertex, category));
+        let async_width =
+            (binding.argument.cat == tapa_ir::ArgCategory::AsyncMmap).then_some(parent.width);
+        expected.push((instance, port, top, task_vertex, async_width));
     }
     // Keep declaration order for the first shared port's diagnostic.
     expected.sort_by_key(|&(_, _, top, ..)| top);
@@ -319,7 +326,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         }
     }
     let mut matched = Vec::with_capacity(expected.len());
-    for (instance, port, top_port, task_vertex, category) in expected {
+    for (instance, port, top_port, task_vertex, async_width) in expected {
         let Some(interface) = provided.remove(&(instance, port, top_port)) else {
             return Err(GraphError::MissingMemoryInterface {
                 instance: instance.to_owned(),
@@ -330,7 +337,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         matched.push(MemoryBinding {
             interface,
             task_vertex,
-            category,
+            async_width,
         });
     }
     if let Some(interface) = provided.into_values().next() {
@@ -566,6 +573,17 @@ mod tests {
                 Err(GraphError::UnsupportedMemoryInterface { port, .. }) if port == "mem"
             ));
         }
+        // A direct AXI master can use a different bus width. A FIFO
+        // bridge has one beat per element, even when only one half is live.
+        let mut edited = async_mmap_graph("Reader_0");
+        edited.tasks.get_mut("Top").unwrap().ports[0].width = 16;
+        edited.tasks.get_mut("Reader").unwrap().ports[0].width = 16;
+        FloorGraph::build_with_memory(&edited, &[mmap_interface()]).unwrap();
+        assert!(matches!(
+            FloorGraph::build_with_memory(&edited, &[async_mmap_interface("Reader_0", true, false)]),
+            Err(GraphError::UnsupportedMemoryInterface { detail, .. })
+                if detail.contains("32-bit") && detail.contains("16-bit")
+        ));
         // An edited projection can leave the bridge in a different hierarchy.
         let flat = async_mmap_graph("Reader_0");
         let mut interface = async_mmap_interface("Reader_0", true, false);
@@ -573,13 +591,8 @@ mod tests {
             read: true,
             write: false,
         };
-        interface.bus = tapa_ir::AxiBus::compact(
-            interface.bus.endpoint,
-            32,
-            1,
-            Some((directions, "old__m_axi".into())),
-        )
-        .unwrap();
+        interface.bus =
+            tapa_ir::AxiBus::bridge(interface.bus.endpoint, 32, directions, "old").unwrap();
         assert!(matches!(
             FloorGraph::build_with_memory(&flat, &[interface]),
             Err(GraphError::UnsupportedMemoryInterface { detail, .. })
