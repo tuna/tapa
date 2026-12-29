@@ -880,15 +880,16 @@ parameter or omit its name. The first definition supplies the port
 names and owns body analysis. Each later definition and its calls must
 agree with that owner. Matching sightings need no
 retained copy. Differences stay in input order until task targets
-determine which checks apply. Each pass maps canonical Clang declarations
-to one local entry per function identity. Calls and annotations link to
-the same merged function, even if a later file supplies the definition.
+determine which checks apply. Each syntax tree maps canonical Clang
+declarations to one local entry per function identity. Calls and
+annotations link to the same merged function, even if a later file
+supplies the definition.
 
-For a single Clang command, the index and rewrite passes share the same
-syntax tree. The vendor scan and macro rewriter share pragma tokens.
-With multiple commands, even for the same file, the frontend indexes
-all translation units before merging. It then reparses them one at a
-time so only one syntax tree needs to stay live.
+For a single Clang command, the rewrite reuses the syntax tree and the
+index of declarations and invokes. The vendor scan and macro rewriter
+share pragma tokens. With multiple commands, even for the same file,
+the frontend indexes all translation units before merging. It then
+reparses them one at a time so only one syntax tree needs to stay live.
 
 The rewrite pass checks those links before expanding invocation lanes.
 For each selected task it checks every definition, including the owner's,

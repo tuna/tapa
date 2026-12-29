@@ -52,12 +52,12 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
     const auto first = ParseProbe(before);
     ProgramBuilder builder("probe", FlowTarget::kXilinxHls,
                            {testing::TempDir(), {"input.cc"}});
-    builder.IndexTu(first.ast->getASTContext(), {});
+    builder.ProcessTu(first.ast->getASTContext(), SourcePass::kIndex, {});
     ASSERT_TRUE(builder.MergeAndDiscover());
     CollectingDiagConsumer diags;
     const auto second = ParseProbe(after);
     second.ast->getDiagnostics().setClient(&diags, /*ShouldOwn=*/false);
-    builder.RewriteTreeTu(second.ast->getASTContext(), {});
+    builder.ProcessTu(second.ast->getASTContext(), SourcePass::kRewrite, {});
     ASSERT_EQ(diags.errors.size(), 1u) << before << after;
     EXPECT_NE(diags.errors.front().find(error), std::string::npos)
         << diags.errors.front();
@@ -98,7 +98,7 @@ void CheckMerge(const std::string& code, FlowTarget flow,
                 const std::string& error = {}) {
   const auto parsed = ParseProbe(code);
   ProgramBuilder builder("probe", flow, {testing::TempDir(), {"input.cc"}});
-  builder.IndexTu(parsed.ast->getASTContext(), {});
+  builder.ProcessTu(parsed.ast->getASTContext(), SourcePass::kIndex, {});
   EXPECT_EQ(builder.MergeAndDiscover(), error.empty()) << code;
   if (!error.empty()) {
     ASSERT_EQ(builder.errors().size(), 1u);

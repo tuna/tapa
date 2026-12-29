@@ -27,6 +27,7 @@
 #include "invoke_parser.h"
 #include "ports.h"
 #include "type_args.h"
+#include "vendor_scan.h"
 
 namespace tapa::cc {
 
@@ -221,10 +222,11 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
       unit(builder.UnitFor(ctx, index)),
       builder_(builder),
       index_(index) {
-  file_funcs = CollectSourceFunctions(
-      ctx, files, !index && builder.stream_closes_ ? &instantiated : nullptr,
-      check);
   const bool single = builder.tree_writer_.main_files().size() == 1;
+  // A single-command index may supply stream-close analysis after merge.
+  file_funcs = CollectSourceFunctions(
+      ctx, files, single || builder.stream_closes_ ? &instantiated : nullptr,
+      check);
   llvm::SmallPtrSet<const Function*, 8> detached;
   const auto written = file_funcs.size();
   for (size_t i = 0; i < file_funcs.size(); ++i) {
@@ -287,7 +289,7 @@ ProgramBuilder::TranslationUnit& ProgramBuilder::UnitFor(
     if (unit.file == file) return unit;
   if (index) return units_.emplace_back(TranslationUnit{std::move(file), {}});
   llvm::report_fatal_error(
-      "ProgramBuilder: RewriteTreeTu called on a TU that IndexTu never saw");
+      "ProgramBuilder: rewriting an unindexed translation unit");
 }
 
 // The scanned-TU list every "found nothing anywhere" diagnostic carries.
@@ -303,13 +305,6 @@ std::string ProgramBuilder::ScannedTus() const {
 bool ProgramBuilder::Fail(std::string message) {
   errors_.push_back(std::move(message));
   return false;
-}
-
-void ProgramBuilder::IndexTu(clang::ASTContext& ctx,
-                             const std::vector<IncludeDirective>& log,
-                             CallCheck check) {
-  const auto files = MirrorFiles(ctx, tree_writer_.main_files(), log);
-  TuIndex(*this, ctx, tree_writer_.Index(files), /*index=*/true, check);
 }
 
 void ProgramBuilder::ApplyTaskAnnotations() {
@@ -929,13 +924,19 @@ bool ProgramBuilder::FillOwnedTasks(TuIndex& tu) {
   return true;
 }
 
-void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
-                                   const std::vector<IncludeDirective>& log,
-                                   const TokenRecording* recording) {
+bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
+                               const std::vector<IncludeDirective>& log,
+                               const TokenRecording* recording,
+                               const TaskTargets* merge) {
   auto files = MirrorFiles(ctx, tree_writer_.main_files(), log);
-  TuIndex tu(*this, ctx, tree_writer_.Index(files), /*index=*/false);
+  const bool index = pass != SourcePass::kRewrite;
+  TuIndex tu(*this, ctx, tree_writer_.Index(files), index,
+             pass == SourcePass::kVendorIndex ? ScanVendorCall : nullptr);
+  if (index && (!merge || ctx.getDiagnostics().hasErrorOccurred() ||
+                !MergeAndDiscover(*merge)))
+    return false;
   BindTasks(tu);
-  if (!FillOwnedTasks(tu)) return;
+  if (!FillOwnedTasks(tu)) return false;
 
   EditSink edits(ctx, std::move(files), recording);
   RewriteTreeFiles(tu, edits);
@@ -947,9 +948,10 @@ void ProgramBuilder::RewriteTreeTu(clang::ASTContext& ctx,
                 ctx.getSourceManager().getMainFileID()),
             "rewritten-tree emission failed: %0")
         << error;
-    return;
+    return false;
   }
   for (const auto& file : edits.buffers()) ReportLeakedAttrs(file.first, ctx);
+  return true;
 }
 
 bool ProgramBuilder::CheckAieEot() {

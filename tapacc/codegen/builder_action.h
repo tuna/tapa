@@ -62,16 +62,9 @@ class BuilderAction : public clang::tooling::SourceFileCallbacks {
     Consumer(BuilderAction& action, SourceRecorder& source)
         : action(action), source(source) {}
     void HandleTranslationUnit(clang::ASTContext& ctx) override {
-      auto& builder = action.builder_;
-      const auto* recording = source.Consume();
-      if (!recording || action.merge_) {
-        builder.IndexTu(ctx, source.includes(), source.call_check());
-        if (!action.merge_ || ctx.getDiagnostics().hasErrorOccurred() ||
-            !builder.MergeAndDiscover(*action.merge_))
-          return;
-      }
-      builder.RewriteTreeTu(ctx, source.includes(), recording);
-      action.rewritten_ = true;
+      action.rewritten_ =
+          action.builder_.ProcessTu(ctx, action.phase_, source.includes(),
+                                    source.Consume(), action.merge_);
     }
     BuilderAction& action;
     SourceRecorder& source;

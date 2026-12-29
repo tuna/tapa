@@ -14,7 +14,6 @@
 #include "llvm/ADT/DenseMap.h"
 
 #include "edit_sink.h"
-#include "frontend/vendor_scan.h"
 #include "macro_splice.h"
 
 namespace clang {
@@ -70,7 +69,6 @@ class SourceRecorder : public clang::PPCallbacks {
   SourceRecorder(const SourceRecorder&) = delete;
   static SourceRecorder& Attach(clang::Preprocessor& pp, SourcePass pass,
                                 bool record = false);
-  auto call_check() const { return vendor_scan_ ? ScanVendorCall : nullptr; }
   const auto& includes() const { return log_; }
   // Called from HandleTranslationUnit after preprocessing is complete.
   const TokenRecording* Consume();

@@ -155,6 +155,7 @@ tapacc_library(
         ":ports",
         ":program",
         ":type_args",
+        ":vendor_scan",
         "//tapacc/codegen:backend",
         "//tapacc/codegen:conventions",
         "//tapacc/codegen:edit_sink",

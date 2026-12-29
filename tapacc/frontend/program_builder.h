@@ -28,22 +28,11 @@ namespace tapa::cc {
 
 using TaskTargets = std::map<std::string, SynthTarget>;
 
-// Builds one merged task graph out of any number of translation units, in two
-// passes over the same file list (each ClangTool action owns its ASTContext,
-// so AST nodes never survive their TU):
+// Index all translation units, discover tasks from the merged graph and
+// rewrite their source files. A single command uses its local index for
+// both passes. No AST node survives its translation unit.
 //
-//   pass 1  IndexTu          collect definitions and invoke edges from every
-//                            mirrored user file of the TU; no rewriting, no
-//                            JSON.
-//   merge   MergeAndDiscover build the merged definition index, BFS from the
-//                            top over the merged invoke edges, and check the
-//                            merge rules below; pure data, no AST.
-//   pass 2  RewriteTreeTu    apply one guarded rewrite to the mirrored
-//                            files from the declarations in this TU.
-//
-// After both passes, Emit validates the graph and writes the mirror.
-//
-// Merge rules (each with a diagnostic collected into `errors()`):
+// Merge rules:
 //   1. a task defined in one TU and invoked from another takes its ports,
 //      instances, streams, and rewritten text from the owning TU; an invoke
 //      whose callee has no definition anywhere is an error naming the invoke
@@ -72,12 +61,12 @@ class ProgramBuilder {
   ProgramBuilder(ProgramBuilder&&) noexcept = default;
   ProgramBuilder& operator=(ProgramBuilder&&) noexcept = default;
 
-  // Pass 1. Registers the TU (by main-file path, in first-seen order) and
-  // folds its sightings and invoke edges into the shared index. `log` is
-  // the TU's recorded include directives: they decide which files are user
-  // code and therefore indexed and mirrored.
-  void IndexTu(clang::ASTContext& ctx, const std::vector<IncludeDirective>& log,
-               CallCheck check = nullptr);
+  // Return true after a rewrite. With a single command, pass the
+  // targets on the indexing pass to merge and rewrite in the same AST.
+  bool ProcessTu(clang::ASTContext& ctx, SourcePass pass,
+                 const std::vector<IncludeDirective>& log,
+                 const TokenRecording* recording = nullptr,
+                 const TaskTargets* merge = nullptr);
 
   // Merge + discovery. Returns false (and fills `errors()`) on a violated
   // merge rule; the caller must not run pass 2 afterwards. It also puts
@@ -85,15 +74,9 @@ class ProgramBuilder {
   // Command-line targets override annotations on the merged declarations.
   bool MergeAndDiscover(const TaskTargets& targets = {});
 
-  // Pass 2. Apply one guarded rewrite while this TU's include log and
-  // optional recording of expanded tokens and directives are alive.
-  void RewriteTreeTu(clang::ASTContext& ctx,
-                     const std::vector<IncludeDirective>& log,
-                     const TokenRecording* recording = nullptr);
-
   // The merged model of a task by graph name (the JSON `tasks` key), or
   // nullptr. Ports/instances/streams are filled once the owning TU has gone
-  // through RewriteTreeTu. The retained graph contains no AST pointers.
+  // through the rewrite. The retained graph contains no AST pointers.
   const TaskModel* FindTask(const std::string& name) const;
 
   // Encode the graph before writing any files. Return it only when both
@@ -192,8 +175,7 @@ class ProgramBuilder {
   class TuIndex {
    public:
     TuIndex(ProgramBuilder& builder, clang::ASTContext& ctx,
-            const std::set<clang::FileID>& files, bool index,
-            CallCheck check = nullptr);
+            const std::set<clang::FileID>& files, bool index, CallCheck check);
 
     struct Binding : SourceFunction {
       // Only a primary template needs an unexpanded local parameter list.
