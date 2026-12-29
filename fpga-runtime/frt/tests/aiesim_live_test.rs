@@ -87,8 +87,8 @@ fn replay_validates_queues_before_recording() {
     manifest["plios"].as_array_mut().expect("plios").push(other);
     std::fs::write(root.path().join("manifest.json"), manifest.to_string()).expect("manifest");
     let mut device = frt::open(root.path(), &Simulator::Verilator).expect("open");
-    let output = SharedMemoryQueue::create("replay_output", 1, 5).expect("queue");
-    let narrow = SharedMemoryQueue::create("replay_bad_input", 1, 4).expect("no flag byte");
+    let output = SharedMemoryQueue::create(1, 5).expect("queue");
+    let narrow = SharedMemoryQueue::create(1, 4).expect("no flag byte");
     output.try_push(&[37, 0, 0, 0, 0]).expect("first word");
     for (index, queue) in [(0, &output), (1, &narrow)] {
         device
@@ -131,7 +131,7 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
     std::env::set_var("PATH", std::env::join_paths(paths).expect("PATH"));
 
     // One slot: the relay fills it and then waits for the host.
-    let queue = SharedMemoryQueue::create("aiesim_live_out", 1, 13).expect("queue");
+    let queue = SharedMemoryQueue::create(1, 13).expect("queue");
     let mut device = frt::open(&package, &Simulator::Xsim { legacy: false }).expect("open");
     device
         .set_stream_arg(0, &queue.path().to_string_lossy())

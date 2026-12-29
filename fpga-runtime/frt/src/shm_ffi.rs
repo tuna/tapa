@@ -35,7 +35,7 @@ pub extern "C" fn frt_shmq_create(
     out_path_len: usize,
 ) -> *mut c_void {
     clear_last_error();
-    let Ok(queue) = SharedMemoryQueue::create("stream", depth.max(1), width.max(1))
+    let Ok(queue) = SharedMemoryQueue::create(depth.max(1), width.max(1))
         .map_err(|e| set_last_error(format!("cannot create the shared-memory queue: {e}")))
     else {
         return std::ptr::null_mut();

@@ -92,7 +92,7 @@ mod tests {
     fn masked_partial_write_preserves_host_updates_to_disabled_lanes() {
         // The testbench and host map the same five bytes. An eight-byte
         // transfer reaches those bytes on lanes 6..11 of a 16-byte bus.
-        let mut host = MmapSegment::create("axi_lanes", 5).unwrap();
+        let mut host = MmapSegment::create(5).unwrap();
         host.as_mut_slice().copy_from_slice(b"abcde");
         let mapping = MmapSegment::open(host.path().to_str().unwrap()).unwrap();
         let regions = &[(0x106, Some(&mapping))];
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn crossing_the_bus_preserves_both_buffers() {
-        let mut mapped = MmapSegment::create("full_beat", 4).unwrap();
+        let mut mapped = MmapSegment::create(4).unwrap();
         mapped.as_mut_slice().copy_from_slice(b"host");
         let regions = &[(u64::MAX - 3, Some(&mapped))];
         let mut data = *b"test";
@@ -127,8 +127,8 @@ mod tests {
 
     #[test]
     fn a_missing_region_does_not_alias_its_neighbors() {
-        let mut low = MmapSegment::create("low", 4).unwrap();
-        let mut high = MmapSegment::create("high", 4).unwrap();
+        let mut low = MmapSegment::create(4).unwrap();
+        let mut high = MmapSegment::create(4).unwrap();
         low.as_mut_slice().copy_from_slice(b"left");
         high.as_mut_slice().copy_from_slice(b"top!");
         let regions = &[(0, Some(&low)), (4, None), (8, Some(&high))];

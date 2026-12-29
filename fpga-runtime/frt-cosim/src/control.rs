@@ -29,8 +29,8 @@ pub struct Control {
 
 impl Control {
     pub fn create() -> Result<Self> {
-        let requests = SharedMemoryQueue::create("ctrl_requests", DEPTH, REQUEST_BYTES as u32)?;
-        let replies = SharedMemoryQueue::create("ctrl_replies", DEPTH, REPLY_BYTES as u32)?;
+        let requests = SharedMemoryQueue::create(DEPTH, REQUEST_BYTES as u32)?;
+        let replies = SharedMemoryQueue::create(DEPTH, REPLY_BYTES as u32)?;
         Ok(Self {
             queues: Mutex::new((requests, replies)),
             done: AtomicBool::new(false),

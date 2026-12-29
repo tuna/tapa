@@ -6,7 +6,7 @@ const ENV_OUT: &str = "FRT_SHM_CHILD_OUT";
 
 #[test]
 fn cross_process_read_write() {
-    let mut seg = MmapSegment::create("xproc_test", 8).expect("create shm segment");
+    let mut seg = MmapSegment::create(8).expect("create shm segment");
     let path = seg.path().to_str().expect("utf8 path").to_owned();
     seg.as_mut_slice()[..5].copy_from_slice(b"xproc");
 
@@ -47,13 +47,14 @@ fn child_shm_reader() {
     };
 
     let seg = MmapSegment::open(&path.to_string_lossy()).expect("open segment");
-    // This child has its own counter, so the first candidate is
-    // deterministic even when the parent runs other tests concurrently.
-    let occupied = seg
-        .path()
-        .with_file_name(format!("tapa_xproc_collision_{}_0", std::process::id()));
+    // Reserve the first free name in this child's counter sequence.
+    let pid = std::process::id();
+    let occupied = (0..=u64::MAX)
+        .map(|n| seg.path().with_file_name(format!("tapa_{pid}_{n}")))
+        .find(|path| !path.exists())
+        .unwrap();
     std::fs::hard_link(seg.path(), &occupied).expect("reserve the old segment name");
-    let fresh = MmapSegment::create("xproc_collision", 16);
+    let fresh = MmapSegment::create(16);
     std::fs::remove_file(&occupied).expect("the old name was left intact");
     let fresh = fresh.expect("skip the occupied name");
     assert_ne!(fresh.path(), occupied);

@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_frame_the_host_closes_part_way_is_zero_padded() {
-        let queue = SharedMemoryQueue::create("frt_frames_fill", 8, 9).expect("queue");
+        let queue = SharedMemoryQueue::create(8, 9).expect("queue");
         for element in [
             slot([1, 2], false),
             slot([3, 4], false),
@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_frame_reaches_the_host_element_by_element() {
-        let queue = SharedMemoryQueue::create("frt_frames_drain", 8, 9).expect("queue");
+        let queue = SharedMemoryQueue::create(8, 9).expect("queue");
         let frames = bound(&queue);
         let frame: Vec<u8> = [element([1, 2]), element([3, 4])].concat();
         assert!(frames.drain(&frame).expect("drain"));

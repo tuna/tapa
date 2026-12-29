@@ -618,7 +618,7 @@ mod tests {
         device.rings.push(ring);
         device.bindings.args.push((0, super::Port::Ring(0)));
         // The kernel is done, but the host queue holds only half its frame.
-        let queue = frt_shm::SharedMemoryQueue::create("xrt_bound", 1, 2).expect("queue");
+        let queue = frt_shm::SharedMemoryQueue::create(1, 2).expect("queue");
         device
             .set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");

@@ -563,7 +563,7 @@ mod tests {
         };
         let mut top = device(&API, fake, vec![port(true), second]);
         let inputs = [0, 1].map(|index| {
-            let queue = SharedMemoryQueue::create("aie_retry", 4, 5).expect("queue");
+            let queue = SharedMemoryQueue::create(4, 5).expect("queue");
             top.set_stream_arg(index, &queue.path().to_string_lossy())
                 .expect("bind");
             queue
@@ -613,7 +613,7 @@ mod tests {
         let fake = Fake::leak();
         let mut top = device(&API, fake, vec![port(false)]);
         top.gmio = &ONE_FRAME;
-        let queue = SharedMemoryQueue::create("aie_top_narrow", 4, 1).expect("queue");
+        let queue = SharedMemoryQueue::create(4, 1).expect("queue");
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         top.exec().expect("exec");
@@ -644,7 +644,7 @@ mod tests {
         };
         let fake = Fake::leak();
         let mut top = device(&FAILED, fake, vec![port(true)]);
-        let queue = SharedMemoryQueue::create("failed_input", 4, 5).unwrap();
+        let queue = SharedMemoryQueue::create(4, 5).unwrap();
         let path = queue.path().to_string_lossy();
         top.set_stream_arg(0, &path).unwrap();
         top.exec().unwrap();
@@ -714,7 +714,7 @@ mod tests {
         let fake = Fake::leak();
         let mut top = device(&GRAPH, fake, vec![port(false)]);
         top.gmio = &PORT;
-        let queue = SharedMemoryQueue::create("late_drain", 4, 5).unwrap();
+        let queue = SharedMemoryQueue::create(4, 5).unwrap();
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .unwrap();
 
@@ -752,7 +752,7 @@ mod tests {
     #[test]
     fn a_graph_writing_no_gmio_runs_once_per_invoke() {
         let fake = Fake::leak();
-        let queue = SharedMemoryQueue::create("aie_top_input", 4, 5).expect("queue");
+        let queue = SharedMemoryQueue::create(4, 5).expect("queue");
         let mut top = device(&API, fake, vec![port(true)]);
         top.kill().expect("no transfers to cancel");
         assert!(top.is_finished().unwrap());

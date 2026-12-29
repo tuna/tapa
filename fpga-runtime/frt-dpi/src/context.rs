@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn attachment_checks_rebound_queues() {
-        let q = SharedMemoryQueue::create("outputs", 2, 5).unwrap();
+        let q = SharedMemoryQueue::create(2, 5).unwrap();
         let alias = q.path().with_extension("link");
         let config = serde_json::from_value(serde_json::json!({
             "buffers": {},

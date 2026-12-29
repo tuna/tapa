@@ -65,7 +65,7 @@ impl CosimContext {
                 ArgKind::Mmap { addr_width, .. } => {
                     let buffer = match ctx.buffers.entry(arg.name.clone()) {
                         Entry::Vacant(slot) => slot.insert(BufferEntry {
-                            segment: MmapSegment::create(&arg.name, PLACEHOLDER_BUFFER_BYTES)?,
+                            segment: MmapSegment::create(PLACEHOLDER_BUFFER_BYTES)?,
                             base_addr: next,
                         }),
                         Entry::Occupied(slot) => slot.into_mut(),
@@ -79,7 +79,7 @@ impl CosimContext {
                     // Both default queues and tapa-lib encode the RTL payload
                     // bytes followed by a separate EoT or TLAST byte.
                     let width_bytes = (*width).div_ceil(8) + 1;
-                    let q = SharedMemoryQueue::create(&arg.name, *depth, width_bytes)?;
+                    let q = SharedMemoryQueue::create(*depth, width_bytes)?;
                     let binding = StreamEntry {
                         dir: *dir,
                         dpi_width_bytes: q.width(),
@@ -195,7 +195,7 @@ impl CosimContext {
             .get_mut(name)
             .ok_or_else(|| missing_argument("buffer", name))?
             .segment;
-        let mut seg = MmapSegment::create(name, size.max(1))?;
+        let mut seg = MmapSegment::create(size.max(1))?;
         let len = old.byte_len().min(seg.byte_len());
         seg.as_mut_slice()[..len].copy_from_slice(&old.as_slice()[..len]);
         *old = seg;
@@ -255,10 +255,16 @@ mod tests {
     }
 
     #[test]
-    fn creates_shm_resources() {
-        let ctx = CosimContext::new(&make_spec()).expect("new");
-        assert!(ctx.buffers.contains_key("a"));
-        assert!(ctx.streams.contains_key("s"));
+    fn long_argument_names_keep_distinct_resources() {
+        let mut spec = make_spec();
+        let prefix = "p".repeat(1024);
+        for arg in &mut spec.args {
+            arg.name.insert_str(0, &prefix);
+        }
+        let ctx = CosimContext::new(&spec).expect("new");
+        let buffer = &ctx.buffers[&spec.args[0].name];
+        let stream = &ctx.streams[&spec.args[1].name];
+        assert_ne!(buffer.segment.path(), stream.queue.path());
     }
 
     #[test]

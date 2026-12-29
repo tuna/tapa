@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn an_input_ring_fills_free_slots_only_and_wraps() {
-        let queue = SharedMemoryQueue::create("frt_ring_input", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create(8, 2).expect("queue");
         for value in 1..=6u8 {
             queue.try_push(&[value, 0]).expect("push");
         }
@@ -380,8 +380,8 @@ mod tests {
 
     #[test]
     fn rebinding_an_input_discards_only_the_partial_frame() {
-        let first = SharedMemoryQueue::create("frt_ring_first", 4, 2).expect("queue");
-        let second = SharedMemoryQueue::create("frt_ring_second", 4, 2).expect("queue");
+        let first = SharedMemoryQueue::create(4, 2).expect("queue");
+        let second = SharedMemoryQueue::create(4, 2).expect("queue");
         let mut running = start(&first, layout(true), 0, vec![0; 4]);
         for (count, next) in [(1, &first), (2, &second)] {
             first.try_push(&[41, 0]).expect("partial frame");
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn an_output_ring_delivers_every_frame_the_kernel_wrote() {
-        let queue = SharedMemoryQueue::create("frt_ring_output", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create(8, 2).expect("queue");
         // The host took frame 0 in an earlier run; the kernel writes frame 1.
         let mut running = start(&queue, layout(false), 1, vec![0, 0, 7, 8]);
         let ring = &running.pump.access;
@@ -421,7 +421,7 @@ mod tests {
         const START: u32 = u32::MAX - 100;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let element = |n: u32| (n % 251) as u8 + 1;
-        let queue = SharedMemoryQueue::create("frt_ring_wrap", 8, 2).expect("queue");
+        let queue = SharedMemoryQueue::create(8, 2).expect("queue");
         let mut running = start(
             &queue,
             RingLayout {

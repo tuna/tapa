@@ -302,7 +302,7 @@ mod tests {
         let mut ring = fake.output_ring(&API).expect("open");
         // The kernel wrote a frame, which the host stream is too narrow for.
         fake.set_register(ring.pump.layout.kernel_frames, 1);
-        let queue = SharedMemoryQueue::create("xrt_ring_narrow", 4, 1).expect("queue");
+        let queue = SharedMemoryQueue::create(4, 1).expect("queue");
         ring.bind(&queue.path().to_string_lossy());
         ring.start().expect("start");
         let (delivered, result) = std::sync::mpsc::channel();

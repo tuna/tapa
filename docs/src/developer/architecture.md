@@ -1339,7 +1339,10 @@ host and kernel objects linked into the executable and relink it.
 ### Divide responsibility across runtime crates
 
 - `frt-shm` owns shared-memory queue geometry and the DPI configuration
-  exchanged with simulator processes. Only the creator unlinks a segment.
+  exchanged with simulator processes. Argument names stay in that
+  configuration. A segment filename identifies the process and a counter,
+  so long names never have to fit in a filesystem component.
+  Only the creator unlinks a segment.
   Once cleanup removes a name or finds it missing, the mapping stays
   live and subsequent cleanup leaves any replacement file intact.
   Other errors keep the name owned so a later cleanup can retry.

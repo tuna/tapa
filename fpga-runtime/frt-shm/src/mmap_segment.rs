@@ -9,11 +9,11 @@ pub struct MmapSegment {
 }
 
 impl MmapSegment {
-    pub fn create(name: &str, size_bytes: usize) -> std::io::Result<Self> {
+    pub fn create(size_bytes: usize) -> std::io::Result<Self> {
         // A reused PID can encounter segments left by a previous process.
         // Only exclusive creation gives us ownership of a name.
         loop {
-            match Self::create_at(shm_path(name), size_bytes) {
+            match Self::create_at(shm_path(), size_bytes) {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 result => return result,
             }
@@ -106,19 +106,16 @@ impl Drop for MmapSegment {
 
 static SHM_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn shm_path(name: &str) -> PathBuf {
+fn shm_path() -> PathBuf {
     let pid = std::process::id();
     let nonce = SHM_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let invalid = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-');
-    let escaped = name.contains(invalid).then(|| name.replace(invalid, "_"));
-    let safe_name = escaped.as_deref().unwrap_or(name);
     #[cfg(target_os = "linux")]
     {
-        PathBuf::from(format!("/dev/shm/tapa_{safe_name}_{pid}_{nonce}"))
+        PathBuf::from(format!("/dev/shm/tapa_{pid}_{nonce}"))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        std::env::temp_dir().join(format!("tapa_{safe_name}_{pid}_{nonce}"))
+        std::env::temp_dir().join(format!("tapa_{pid}_{nonce}"))
     }
 }
 
@@ -128,14 +125,14 @@ mod tests {
 
     #[test]
     fn test_create_write_read() {
-        let mut seg = MmapSegment::create("test_rw", 64).expect("create");
+        let mut seg = MmapSegment::create(64).expect("create");
         seg.as_mut_slice()[..4].copy_from_slice(b"tapa");
         assert_eq!(&seg.as_slice()[..4], b"tapa");
     }
 
     #[test]
     fn creation_failure_and_drop_release_the_name() {
-        let path = shm_path("test_drop");
+        let path = shm_path();
         // On 64-bit hosts this length cannot fit a signed file offset.
         #[cfg(target_pointer_width = "64")]
         assert!(MmapSegment::create_at(path.clone(), usize::MAX).is_err());
@@ -147,7 +144,7 @@ mod tests {
 
     #[test]
     fn explicit_unlink_relinquishes_the_name() {
-        let first = MmapSegment::create("test_release", 16).expect("create");
+        let first = MmapSegment::create(16).expect("create");
         let path = first.path().to_owned();
         first.unlink();
         let replacement = MmapSegment::create_at(path.clone(), 32).expect("reuse");
@@ -160,7 +157,7 @@ mod tests {
 
     #[test]
     fn test_open_existing() {
-        let seg = MmapSegment::create("test_open", 32).expect("create");
+        let seg = MmapSegment::create(32).expect("create");
         let path = seg.path().to_str().expect("utf8").to_owned();
         let mapped = MmapSegment::open(&path).expect("open");
         assert_eq!(mapped.byte_len(), 32);
@@ -169,8 +166,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn create_refuses_an_existing_symlink_without_touching_its_target() {
-        let target = shm_path("test_collision_target");
-        let link = shm_path("test_collision_link");
+        let target = shm_path();
+        let link = shm_path();
         std::fs::write(&target, b"keep me").expect("write target");
         std::os::unix::fs::symlink(&target, &link).expect("create symlink");
 

@@ -1091,7 +1091,7 @@ mod tests {
         let entry = control.entry();
         let requests = SharedMemoryQueue::open(&entry.requests).expect("requests");
         let replies = SharedMemoryQueue::open(&entry.replies).expect("replies");
-        let stream = SharedMemoryQueue::create("ring_out", 4, 5).expect("stream");
+        let stream = SharedMemoryQueue::create(4, 5).expect("stream");
         dev.set_stream_arg(0, &stream.path().to_string_lossy())
             .expect("bind");
         dev.exec().expect("run");

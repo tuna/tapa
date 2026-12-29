@@ -214,7 +214,7 @@ mod tests {
             dpi_width_bytes: usize,
             plio: bool,
         ) -> Self {
-            let q = SharedMemoryQueue::create(name, depth, width).expect("create stream queue");
+            let q = SharedMemoryQueue::create(depth, width).expect("create stream queue");
             let entry = StreamEntry {
                 dir: frt_shm::config::StreamDir::In,
                 path: q.path().display().to_string(),

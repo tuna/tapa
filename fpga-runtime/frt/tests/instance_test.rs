@@ -126,7 +126,7 @@ fn pack_stream_elem_u32(value: u32, eot: bool) -> [u8; 5] {
 // The DUT reads 7, fills the free slot with its result, then reads 8
 // to release the slot needed by its pending EoT. No host timing involved.
 fn manual_loopback() -> SharedMemoryQueue {
-    let queue = SharedMemoryQueue::create("manual_result", 2, 8).expect("loopback queue");
+    let queue = SharedMemoryQueue::create(2, 8).expect("loopback queue");
     for word in [7, 8] {
         queue.try_push(&[word, 0, 0, 0, 0, 0, 0, 0]).expect("input");
     }
@@ -186,7 +186,7 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
 
     let zip_path = make_manual_zip();
     let loopback = manual_loopback();
-    let end_queue = SharedMemoryQueue::create("manual_end", 2, 2).expect("end queue");
+    let end_queue = SharedMemoryQueue::create(2, 2).expect("end queue");
     end_queue.try_push(&[0, 1]).expect("push 7-bit EoT");
     let result = run_manual_mmap(&zip_path, |instance| {
         for index in [1, 2, 3] {
@@ -585,8 +585,7 @@ fn open_cosim_verilator_xo_mmap_axis_roundtrip() {
     ensure_dpi_lib_built("verilator");
 
     let xo_path = make_manual_xo();
-    let stream_name = format!("manual_axis_{}_{}", std::process::id(), INITIAL_WORD);
-    let stream_q = SharedMemoryQueue::create(&stream_name, 16, 5).expect("create stream shm queue");
+    let stream_q = SharedMemoryQueue::create(16, 5).expect("create stream shm queue");
     stream_q
         .try_push(&pack_stream_elem_u32(7, false))
         .expect("push stream word");
@@ -624,7 +623,7 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         &[("kernel.xml", xml), ("rtl/axis_handshake.v", rtl)],
     );
 
-    let input = SharedMemoryQueue::create("axis_settle_input", 2, 5).expect("input queue");
+    let input = SharedMemoryQueue::create(2, 5).expect("input queue");
     input
         .try_push(&pack_stream_elem_u32(1, false))
         .expect("first input");
@@ -632,7 +631,7 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         .try_push(&pack_stream_elem_u32(2, true))
         .expect("second input");
     // A single output slot forces the second transfer to wait for host readback.
-    let output = SharedMemoryQueue::create("axis_settle_output", 1, 5).expect("output queue");
+    let output = SharedMemoryQueue::create(1, 5).expect("output queue");
     let mut instance = frt::open(&xo_path, &Simulator::Verilator).expect("open instance");
     instance
         .set_stream_arg(0, &input.path().to_string_lossy())

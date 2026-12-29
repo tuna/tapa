@@ -62,8 +62,8 @@ impl SharedMemoryQueue {
         }
     }
 
-    pub fn create(name: &str, depth: u32, width: u32) -> io::Result<Self> {
-        let seg = MmapSegment::create(name, byte_len(depth, width)?)?;
+    pub fn create(depth: u32, width: u32) -> io::Result<Self> {
+        let seg = MmapSegment::create(byte_len(depth, width)?)?;
         // SAFETY: The fresh page-aligned mapping holds a complete, zeroed
         // header. The creator has exclusive access during setup.
         let hdr = unsafe { &mut *seg.shared_ptr().cast::<QueueHeader>() };
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn push_pop_roundtrip() {
-        let q = SharedMemoryQueue::create("test_q_pp", 8, 4).expect("create");
+        let q = SharedMemoryQueue::create(8, 4).expect("create");
         assert!(q.is_empty());
         q.try_push(b"abcd").expect("push");
         assert!(!q.is_empty());
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn full_blocks_push() {
-        let q = SharedMemoryQueue::create("test_q_full", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create(2, 4).expect("create");
         q.try_push(b"aaaa").expect("push");
         q.try_push(b"bbbb").expect("push");
         assert!(q.is_full());
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn wraparound() {
-        let q = SharedMemoryQueue::create("test_q_wrap", 4, 2).expect("create");
+        let q = SharedMemoryQueue::create(4, 2).expect("create");
         for i in 0u8..4 {
             q.try_push(&[i, i]).expect("push");
         }
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn peek_does_not_consume() {
-        let q = SharedMemoryQueue::create("test_q_peek", 4, 2).expect("create");
+        let q = SharedMemoryQueue::create(4, 2).expect("create");
         q.try_push(b"ab").expect("push");
         let mut buf = [0u8; 2];
         assert!(q.peek_into(&mut buf));
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn short_reads_preserve_the_token_and_long_reads_preserve_the_suffix() {
-        let q = SharedMemoryQueue::create("test_q_read_width", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create(2, 4).expect("create");
         q.try_push(b"abcd").expect("push");
 
         let mut short = [0xee; 3];
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn open_rejects_invalid_header() {
-        let seg = MmapSegment::create("test_q_invalid", 32).expect("create");
+        let seg = MmapSegment::create(32).expect("create");
         let path = seg.path().to_owned();
         std::fs::write(&path, [0u8; 32]).expect("write invalid queue");
         let path_str = path.to_str().expect("utf8").to_owned();
@@ -361,9 +361,8 @@ mod tests {
 
     #[test]
     fn open_rejects_a_valid_header_with_truncated_payload() {
-        let q = SharedMemoryQueue::create("test_q_payload_source", 2, 4).expect("create");
-        let mut seg = MmapSegment::create("test_q_truncated_payload", q.seg.byte_len() - 1)
-            .expect("create truncated segment");
+        let q = SharedMemoryQueue::create(2, 4).expect("create");
+        let mut seg = MmapSegment::create(q.seg.byte_len() - 1).expect("create truncated segment");
         let len = seg.byte_len();
         seg.as_mut_slice().copy_from_slice(&q.seg.as_slice()[..len]);
 
@@ -377,7 +376,7 @@ mod tests {
     #[test]
     fn create_rejects_invalid_shapes() {
         for (depth, width) in [(0, 4), (2, 0), (u32::MAX, u32::MAX)] {
-            match SharedMemoryQueue::create("test_q_invalid_shape", depth, width) {
+            match SharedMemoryQueue::create(depth, width) {
                 Ok(_) => panic!("depth={depth} width={width} must be rejected"),
                 Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput),
             }
@@ -386,7 +385,7 @@ mod tests {
 
     #[test]
     fn create_uses_version_one() {
-        let q = SharedMemoryQueue::create("test_q_version", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create(2, 4).expect("create");
         assert_eq!(q.hdr().version, 1);
         let reopened = SharedMemoryQueue::open(q.path().to_str().expect("utf8")).expect("open");
         assert_eq!(reopened.hdr().version, 1);
@@ -397,7 +396,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Barrier;
 
-        let q = SharedMemoryQueue::create("test_q_concurrent_full", 1, 8).expect("create");
+        let q = SharedMemoryQueue::create(1, 8).expect("create");
         let path = q.path().to_str().expect("utf8");
         let peer = SharedMemoryQueue::open(path).expect("open consumer");
         let observer = SharedMemoryQueue::open(path).expect("open observer");
@@ -438,7 +437,7 @@ mod tests {
 
     #[test]
     fn push_rejects_short_or_long_payloads() {
-        let q = SharedMemoryQueue::create("test_q_exact", 2, 4).expect("create");
+        let q = SharedMemoryQueue::create(2, 4).expect("create");
         assert!(q.try_push(b"abc").is_err());
         assert!(q.try_push(b"abcde").is_err());
         q.try_push(b"abcd")
