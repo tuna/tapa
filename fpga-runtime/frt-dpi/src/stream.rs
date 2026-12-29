@@ -1,7 +1,7 @@
-use crate::context::{DpiContext, DpiStream};
+use crate::context::DpiStream;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 impl DpiStream {
@@ -16,14 +16,14 @@ impl DpiStream {
         Some((beat, last))
     }
 
-    fn retry_later(&self, port: &str, misses: &AtomicU64) -> bool {
+    fn retry_later(&self, misses: &AtomicU64) -> bool {
         if report_due(&LAST_REPORT, misses.fetch_add(1, Ordering::Relaxed)) {
             let rok = READ_OK.load(Ordering::Relaxed);
             let rmiss = READ_MISS.load(Ordering::Relaxed);
             let wok = WRITE_OK.load(Ordering::Relaxed);
             let wfull = WRITE_FULL.load(Ordering::Relaxed);
             let (head, tail) = self.queue.head_tail();
-            eprintln!("frt-dpi: progress[{port}]: read_ok={rok} read_empty={rmiss} write_ok={wok} write_full={wfull} q_head={head} q_tail={tail}");
+            eprintln!("frt-dpi: progress[{}]: read_ok={rok} read_empty={rmiss} write_ok={wok} write_full={wfull} q_head={head} q_tail={tail}", self.name);
         }
         if *YIELD {
             // Let the peer run. Several simulators can otherwise starve it.
@@ -32,10 +32,10 @@ impl DpiStream {
         false
     }
 
-    fn read(&mut self, port: &str, buf: &mut [MaybeUninit<u8>], pop: bool) -> bool {
+    fn read(&mut self, buf: &mut [MaybeUninit<u8>], pop: bool) -> bool {
         if pop {
             if self.plio_offset == Some(0) && !self.queue.pop_into(&mut self.bytes) {
-                return self.retry_later(port, &READ_MISS);
+                return self.retry_later(&READ_MISS);
             }
             if let Some((beat, last)) = self.plio_beat() {
                 buf[..beat.len()].write_copy_of_slice(beat);
@@ -44,7 +44,7 @@ impl DpiStream {
             }
         }
         let Some(prefix) = self.queue.read_prefix(buf, pop) else {
-            return self.retry_later(port, &READ_MISS);
+            return self.retry_later(&READ_MISS);
         };
         // The host token may omit EoT or have extra padding.
         let n = prefix.len();
@@ -52,7 +52,7 @@ impl DpiStream {
         true
     }
 
-    fn push(&mut self, src: &[u8]) -> Result<bool, &'static str> {
+    fn push_beat(&mut self, src: &[u8]) -> Result<bool, &'static str> {
         // The sole producer owns the slot from the first beat through
         // the last. No partial element is visible to the host.
         if self.plio_offset == Some(0) && self.queue.is_full() {
@@ -68,6 +68,54 @@ impl DpiStream {
         } else {
             self.queue.push_prefix(src)
         }
+    }
+
+    /// A FIFO peeks until the driver reports an accepted read. AXIS
+    /// transfers ownership to the simulator's input slot.
+    ///
+    /// # Safety
+    /// `out` must be an exclusive writable frame of `dpi_width_bytes` bytes.
+    pub(crate) unsafe fn pull(&mut self, fifo: bool, retire: bool, out: *mut u8) -> bool {
+        if fifo && retire && self.queue.read_prefix(&mut [], true).is_some() {
+            READ_OK.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: the caller supplies one writable DPI beat.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast(), self.dpi_width_bytes) };
+        let have = self.read(buf, !fifo);
+        if have && !fifo {
+            READ_OK.fetch_add(1, Ordering::Relaxed);
+            if *DEBUG {
+                eprintln!(
+                    "frt-dpi: stream_pull '{}': got {} bytes",
+                    self.name,
+                    self.queue.width()
+                );
+            }
+        }
+        have
+    }
+
+    /// Commit a beat and report remaining space. Only `XSim` FIFOs stall
+    /// on this snapshot. AXIS and Verilator can observe a later host pop.
+    pub(crate) fn push(&mut self, src: &[u8], stall_if_full: bool) -> Result<bool, &'static str> {
+        let full = self.push_beat(src)?;
+        WRITE_OK.fetch_add(1, Ordering::Relaxed);
+        if *DEBUG {
+            let (h, t) = self.queue.head_tail();
+            eprintln!(
+                "frt-dpi: stream_push '{}': wrote {} bytes (h={h} t={t})",
+                self.name,
+                self.queue.width()
+            );
+        }
+        if full && stall_if_full {
+            self.retry_later(&WRITE_FULL);
+        }
+        Ok(!full)
+    }
+
+    pub(crate) fn can_write(&self) -> bool {
+        !self.queue.is_full() || self.retry_later(&WRITE_FULL)
     }
 }
 
@@ -101,91 +149,10 @@ fn report_due(timer: &Mutex<Option<Instant>>, misses: u64) -> bool {
     true
 }
 
-/// The stream for `port` with its state locked, or None after reporting.
-fn lock_stream<'c>(ctx: &'c DpiContext, port: &str, op: &str) -> Option<MutexGuard<'c, DpiStream>> {
-    let Some(stream) = ctx.streams.get(port) else {
-        eprintln!("frt-dpi: {op}: unknown port '{port}'");
-        return None;
-    };
-    stream.lock().ok()
-}
-
-/// Refill the simulator's input slot. A FIFO peeks until the driver
-/// reports an accepted read. AXIS transfers ownership to the slot.
-///
-/// # Safety
-/// For the call, `out` must point to an exclusive writable buffer of
-/// `dpi_width_bytes` bytes, separate from the stream's storage.
-pub unsafe fn stream_pull_impl(
-    ctx: &DpiContext,
-    port: &str,
-    fifo: bool,
-    retire: bool,
-    out: *mut u8,
-) -> bool {
-    lock_stream(ctx, port, "stream_pull").is_some_and(|mut s| {
-        if fifo && retire && s.queue.read_prefix(&mut [], true).is_some() {
-            READ_OK.fetch_add(1, Ordering::Relaxed);
-        }
-        // SAFETY: the caller supplies one writable DPI beat.
-        let buf = unsafe { std::slice::from_raw_parts_mut(out.cast(), s.dpi_width_bytes) };
-        let have = s.read(port, buf, !fifo);
-        if have && !fifo {
-            READ_OK.fetch_add(1, Ordering::Relaxed);
-            if *DEBUG {
-                eprintln!(
-                    "frt-dpi: stream_pull '{port}': got {} bytes",
-                    s.queue.width()
-                );
-            }
-        }
-        have
-    })
-}
-
-/// Commit an accepted beat. Return -1 on failure, 0 if the push filled
-/// the queue or 1 if space remains. Only `XSim` FIFOs stall on that
-/// snapshot. AXIS and Verilator can observe a subsequent host pop.
-///
-/// # Safety
-/// For the call, `data` must point to a separate, initialized buffer
-/// readable for at least `min(dpi_width_bytes, queue.width())` bytes.
-pub unsafe fn stream_push_impl(
-    ctx: &DpiContext,
-    port: &str,
-    data: *const u8,
-    stall_if_full: bool,
-) -> i32 {
-    let Some(mut s) = lock_stream(ctx, port, "stream_push") else {
-        return -1;
-    };
-    // SAFETY: the caller provides the readable prefix of this beat.
-    let src = unsafe { std::slice::from_raw_parts(data, s.dpi_width_bytes.min(s.queue.width())) };
-    let Ok(full) = s.push(src) else {
-        return -1;
-    };
-    WRITE_OK.fetch_add(1, Ordering::Relaxed);
-    if *DEBUG {
-        let (h, t) = s.queue.head_tail();
-        eprintln!(
-            "frt-dpi: stream_push '{port}': wrote {} bytes (h={h} t={t})",
-            s.queue.width()
-        );
-    }
-    if full && stall_if_full {
-        s.retry_later(port, &WRITE_FULL);
-    }
-    i32::from(!full)
-}
-
-pub fn stream_can_write_impl(ctx: &DpiContext, port: &str) -> bool {
-    lock_stream(ctx, port, "stream_can_write")
-        .is_some_and(|s| !s.queue.is_full() || s.retry_later(port, &WRITE_FULL))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::DpiContext;
     use frt_shm::config::{DpiConfig, StreamEntry};
     use frt_shm::SharedMemoryQueue;
     use std::collections::BTreeMap;
@@ -203,7 +170,7 @@ mod tests {
     struct Stream {
         ctx: DpiContext,
         queue: SharedMemoryQueue,
-        port: &'static str,
+        port: u32,
     }
 
     impl Stream {
@@ -228,35 +195,35 @@ mod tests {
                 streams: [(name.to_owned(), entry)].into(),
             })
             .expect("open stream");
+            let port = ctx
+                .bind_stream(name, u32::try_from(dpi_width_bytes).unwrap(), true)
+                .unwrap();
             Self {
                 ctx,
                 queue: q,
-                port: name,
+                port: u32::try_from(port).unwrap(),
             }
         }
 
-        fn width(&self) -> usize {
-            self.ctx.streams[self.port].lock().unwrap().dpi_width_bytes
-        }
-
         fn can_write(&self) -> bool {
-            stream_can_write_impl(&self.ctx, self.port)
+            self.ctx.stream(self.port).can_write()
         }
 
-        fn push(&self, data: &[u8], stall_if_full: bool) -> i32 {
-            assert!(data.len() >= self.width().min(self.queue.width()));
-            // SAFETY: the slice supplies the full prefix copied into the queue.
-            unsafe { stream_push_impl(&self.ctx, self.port, data.as_ptr(), stall_if_full) }
+        fn push(&self, data: &[u8], stall_if_full: bool) -> Result<bool, &'static str> {
+            let mut stream = self.ctx.stream(self.port);
+            let n = stream.dpi_width_bytes.min(self.queue.width());
+            stream.push(&data[..n], stall_if_full)
         }
 
         fn write(&self, data: &[u8]) -> bool {
-            self.push(data, false) >= 0
+            self.push(data, false).is_ok()
         }
 
         fn pull(&self, fifo: bool, retire: bool, out: &mut [u8]) -> bool {
-            assert!(out.len() >= self.width());
+            let mut stream = self.ctx.stream(self.port);
+            assert!(out.len() >= stream.dpi_width_bytes);
             // SAFETY: the slice supplies one writable beat.
-            unsafe { stream_pull_impl(&self.ctx, self.port, fifo, retire, out.as_mut_ptr()) }
+            unsafe { stream.pull(fifo, retire, out.as_mut_ptr()) }
         }
 
         fn read(&self, out: &mut [u8]) -> bool {
@@ -265,12 +232,24 @@ mod tests {
     }
 
     #[test]
+    fn binding_checks_the_driver_frame_before_queue_padding() {
+        let s = Stream::new("q", 1, 4, 5, false);
+        s.ctx.bind_stream("q", 4, true).expect_err("missing marker");
+        s.ctx
+            .bind_stream("q", 5, false)
+            .expect_err("wrong direction");
+        s.ctx
+            .bind_stream("other", 5, true)
+            .expect_err("unknown port");
+    }
+
+    #[test]
     fn can_write_false_when_full() {
         let port = "stream_can_write_full";
         let stream = Stream::new(port, 2, 4, 4, false);
         assert!(stream.can_write());
-        assert_eq!(stream.push(&1u32.to_le_bytes(), true), 1);
-        assert_eq!(stream.push(&2u32.to_le_bytes(), true), 0);
+        assert_eq!(stream.push(&1u32.to_le_bytes(), true), Ok(true));
+        assert_eq!(stream.push(&2u32.to_le_bytes(), true), Ok(false));
         assert!(!stream.can_write());
     }
 
@@ -387,14 +366,14 @@ mod tests {
 
             let mut out = [0u8; 5];
             assert!(!stream.read(&mut out));
-            assert_eq!(stream.push(&first, true), 0);
-            assert_eq!(stream.push(&second, true), -1);
+            assert_eq!(stream.push(&first, true), Ok(false));
+            assert_eq!(stream.push(&second, true), Err("the queue is full"));
 
             assert!(stream.read(&mut out));
             assert_eq!(out, first);
             assert!(stream.can_write());
 
-            assert_eq!(stream.push(&second, true), 0);
+            assert_eq!(stream.push(&second, true), Ok(false));
             out.fill(0);
             assert!(stream.read(&mut out));
             assert_eq!(out, second);

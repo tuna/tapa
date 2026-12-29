@@ -1,11 +1,13 @@
-use frt_shm::config::{BufferEntry, DpiConfig, StreamRoles};
+use frt_shm::config::{BufferEntry, DpiConfig, StreamDir, StreamRoles};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 pub struct DpiStream {
+    pub name: String,
+    dir: StreamDir,
     pub dpi_width_bytes: usize,
     pub queue: SharedMemoryQueue,
     /// One host token during PLIO assembly or splitting.
@@ -16,7 +18,8 @@ pub struct DpiStream {
 
 pub struct DpiContext {
     pub buffers: HashMap<String, BufferEntry<MmapSegment>>,
-    pub streams: HashMap<String, Mutex<DpiStream>>,
+    /// Ordered by logical port name. Drivers resolve their keys once.
+    pub streams: Vec<Mutex<DpiStream>>,
     /// The host's control-register requests and the replies to them.
     pub control: Option<(SharedMemoryQueue, SharedMemoryQueue)>,
 }
@@ -55,6 +58,24 @@ fn parse_config(raw: Option<&OsStr>) -> Result<DpiConfig, DpiError> {
 }
 
 impl DpiContext {
+    /// Check the driver's frame before any callback copies a byte.
+    pub(crate) fn bind_stream(&self, name: &str, bytes: u32, input: bool) -> Result<i32, String> {
+        let i = self
+            .streams
+            .binary_search_by(|s| s.lock().unwrap().name.as_str().cmp(name))
+            .map_err(|_insertion| format!("unknown port '{name}'"))?;
+        let stream = self.streams[i].lock().unwrap();
+        let dir = if input { StreamDir::In } else { StreamDir::Out };
+        if dir != stream.dir || bytes as usize != stream.dpi_width_bytes {
+            return Err(format!("stream '{name}' expects {dir:?} with {bytes} bytes, configuration has {:?} with {} bytes", stream.dir, stream.dpi_width_bytes));
+        }
+        i32::try_from(i).map_err(|e| format!("stream index {i} exceeds the DPI range: {e}"))
+    }
+
+    pub(crate) fn stream(&self, id: u32) -> MutexGuard<'_, DpiStream> {
+        self.streams[id as usize].lock().unwrap()
+    }
+
     pub fn from_env() -> Result<Self, DpiError> {
         let raw = std::env::var_os(frt_shm::env::TAPA_DPI_CONFIG);
         Self::from_config(parse_config(raw.as_deref())?)
@@ -66,7 +87,7 @@ impl DpiContext {
             buffers.insert(name, entry.open()?);
         }
 
-        let mut streams = HashMap::new();
+        let mut streams = Vec::with_capacity(cfg.streams.len());
         let mut roles = StreamRoles::default();
         for (name, entry) in &cfg.streams {
             let q = roles.open(name, entry.dir, &entry.path)?;
@@ -95,15 +116,14 @@ impl DpiContext {
                     entry.dpi_width_bytes,
                 );
             }
-            streams.insert(
-                name.clone(),
-                Mutex::new(DpiStream {
-                    bytes,
-                    plio_offset: entry.plio.then_some(0),
-                    queue: q,
-                    dpi_width_bytes: entry.dpi_width_bytes,
-                }),
-            );
+            streams.push(Mutex::new(DpiStream {
+                name: name.clone(),
+                dir: entry.dir,
+                bytes,
+                plio_offset: entry.plio.then_some(0),
+                queue: q,
+                dpi_width_bytes: entry.dpi_width_bytes,
+            }));
         }
 
         let control = cfg

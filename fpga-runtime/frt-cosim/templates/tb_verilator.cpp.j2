@@ -11,9 +11,11 @@
 #include <deque>
 
 extern "C" {
-uint8_t tapa_stream_pull(const char* port, uint8_t fifo, uint8_t retire, uint8_t* out);
-int tapa_stream_push(const char* port, const uint8_t* data, uint8_t stall_if_full);
-uint8_t tapa_stream_can_write(const char* port);
+uint8_t tapa_dpi_init();
+int tapa_stream_bind(const char* name, uint32_t bytes, uint8_t reader);
+uint8_t tapa_stream_pull(uint32_t port, uint8_t fifo, uint8_t retire, uint8_t* out);
+int tapa_stream_push(uint32_t port, const uint8_t* data, uint8_t stall_if_full);
+uint8_t tapa_stream_can_write(uint32_t port);
 void tapa_axi_bind(const char* port, uint32_t bus, uint64_t base);
 uint8_t tapa_axi_beat(uint32_t, uint64_t, uint32_t, uint32_t,
                    void*, const void*, uint8_t);
@@ -24,6 +26,12 @@ void tapa_ctrl_reply(uint64_t reply);
 }
 
 static V{{ spec.top_name }}* dut;
+{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
+static uint32_t checked_stream(int result) {
+  if (result < 0) std::exit(EXIT_FAILURE);
+  return static_cast<uint32_t>(result);
+}
+{% endif %}
 
 {% if !buses.is_empty() %}
 static constexpr size_t kMaxOutstanding = {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
@@ -158,6 +166,7 @@ static uint32_t control_data = 0;
 {% if !args.inputs.is_empty() -%}
 template <size_t Bytes>
 struct StreamInput {
+  uint32_t port;
   std::array<uint8_t, Bytes + 1> frame{};
   bool have = false;
   bool consumed = false;
@@ -165,7 +174,7 @@ struct StreamInput {
   // Sample before the edge. The DUT can change its request on the edge.
   void capture(bool read) { consumed = have && read; }
 
-  void refill(const char* port) {
+  void refill() {
     if (!have || consumed) have = tapa_stream_pull(port, {{ hls }}, consumed, frame.data());
   }
 
@@ -182,9 +191,9 @@ struct StreamInput {
   }
 {% else %}
   template <typename Pin, typename Valid, typename Last>
-  void drive(const char* port, Pin& pin, Valid& valid, Last& last) {
+  void drive(Pin& pin, Valid& valid, Last& last) {
     static_assert(sizeof(Pin) >= Bytes, "AXIS input pin too small for stream frame");
-    refill(port);
+    refill();
     valid = have;
     last = have ? frame.back() : 0;
     if (have) std::memcpy(&pin, frame.data(), Bytes);
@@ -194,8 +203,15 @@ struct StreamInput {
 {% endfor %}
 {% endif -%}
 {% if !args.outputs.is_empty() -%}
+static struct {
+  const char* name;
+  uint32_t bytes, port = 0;
+} outputs[] = {
+{% for arg in args.outputs %}  { {{ backend.dpi_port(arg.host) }}, {{ arg.width_bytes + 1 }} },
+{% endfor %}};
+
 template <size_t Bytes, typename Pin>
-static void write_stream(const char* port, const Pin& pin, {% if hls %}size_t bits{% else %}uint8_t last{% endif %}) {
+static void write_stream(uint32_t port, const Pin& pin, {% if hls %}size_t bits{% else %}uint8_t last{% endif %}) {
   std::array<uint8_t, Bytes + 1> frame{};
 {% if hls %}  const size_t byte = bits / 8, shift = bits % 8;
   const auto* data = reinterpret_cast<const uint8_t*>(&pin);
@@ -205,10 +221,7 @@ static void write_stream(const char* port, const Pin& pin, {% if hls %}size_t bi
 {% else %}  static_assert(sizeof(Pin) >= Bytes, "AXIS output pin too small for stream frame");
   std::memcpy(frame.data(), &pin, Bytes);
   frame.back() = last;
-{% endif %}  if (tapa_stream_push(port, frame.data(), false) < 0) {
-    std::fprintf(stderr, "stream '%s': dropped an accepted beat\n", port);
-    std::exit(EXIT_FAILURE);
-  }
+{% endif %}  checked_stream(tapa_stream_push(port, frame.data(), false));
 }
 
 {% endif -%}
@@ -234,7 +247,7 @@ static void tick() {
 {% endfor %}
 {% for arg in args.outputs %}
     if (dut->{{ arg.valid }} && dut->{{ arg.ready }}) {
-      write_stream<{{ arg.width_bytes }}>({{ backend.dpi_port(arg.host) }}, dut->{{ arg.data }},
+      write_stream<{{ arg.width_bytes }}>(outputs[{{ loop.index0 }}].port, dut->{{ arg.data }},
           {%- if hls %} {{ arg.payload_width_bits }}{% else %} dut->{{ arg.last }}{% endif %});
     }
 {% endfor %}
@@ -324,17 +337,17 @@ static bool serve_control() {
 
 static void service_streams() {
 {% for arg in args.inputs -%}
-{% if hls %}  stream_in_{{ arg.host.id }}.refill({{ backend.dpi_port(arg.host) }});
+{% if hls %}  stream_in_{{ arg.host.id }}.refill();
   stream_in_{{ arg.host.id }}.drive<{{ arg.payload_width_bits }}>(dut->{{ arg.data }}, dut->{{ arg.valid }});
 {% if let Some((data, valid)) = arg.peek %}  stream_in_{{ arg.host.id }}.drive<{{ arg.payload_width_bits }}>(dut->{{ data }}, dut->{{ valid }});
 {% endif -%}
-{% else %}  stream_in_{{ arg.host.id }}.drive({{ backend.dpi_port(arg.host) }}, dut->{{ arg.data }},
+{% else %}  stream_in_{{ arg.host.id }}.drive(dut->{{ arg.data }},
           dut->{{ arg.valid }}, dut->{{ arg.last }});
 {% endif -%}
 {% endfor %}  // Offer capacity before settling the DUT. Only tick() commits writes
   // accepted with that same full_n or TREADY at the rising edge.
 {% for arg in args.outputs %}
-  dut->{{ arg.ready }} = tapa_stream_can_write({{ backend.dpi_port(arg.host) }});
+  dut->{{ arg.ready }} = tapa_stream_can_write(outputs[{{ loop.index0 }}].port);
 {% endfor %}
 }
 
@@ -361,7 +374,7 @@ static void drain_output_streams() {
                 << kDrainCycleLimit << " cycles after kernel completion:";
 {% for arg in args.outputs %}
 
-      if (dut->{{ arg.valid }}) std::cerr << " " << {{ backend.dpi_port(arg.host) }};
+      if (dut->{{ arg.valid }}) std::cerr << " " << outputs[{{ loop.index0 }}].name;
 
 {% endfor %}
       std::cerr << " (host read fewer elements than the kernel wrote)"
@@ -391,7 +404,11 @@ int main(int argc, char** argv) {
 
   dut->ap_clk = 0;
   dut->ap_rst_n = 0;
-{% for arg in args.outputs %}
+{% if !buses.is_empty() || control %}  if (!tapa_dpi_init()) return EXIT_FAILURE;
+{% endif -%}
+{% for arg in args.inputs %}  stream_in_{{ arg.host.id }}.port = checked_stream(tapa_stream_bind({{ backend.dpi_port(arg.host) }}, {{ arg.width_bytes + 1 }}, 1));
+{% endfor %}{% if !args.outputs.is_empty() %}  for (auto& out : outputs) out.port = checked_stream(tapa_stream_bind(out.name, out.bytes, 0));
+{% endif %}{% for arg in args.outputs %}
   dut->{{ arg.ready }} = 0;
 {% endfor %}
 {% if hls %}

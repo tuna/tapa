@@ -1370,7 +1370,13 @@ host and kernel objects linked into the executable and relink it.
   each queue's reader and writer at launch. DPI repeats the check on
   the files it maps, since a path can change after setup.
 - `frt-dpi` exports one set of AXI, stream and control callbacks through
-  both simulator libraries. Verilator passes byte pointers. XSim passes
+  both simulator libraries. At startup each driver binds its streams by
+  logical name. DPI checks each direction and frame size against the
+  configuration and returns an index into the open streams. Transfers
+  use those indices so names cross the simulator boundary only once.
+  On failure the callback reports the problem and returns an error to
+  the driver. XSim needs its engine alive to report failure to Tcl.
+  Verilator passes byte pointers. XSim passes
   packed two-state vectors, with the least significant 32-bit word first.
   On the little-endian simulation host both place the low byte first.
   Every import of one DPI function has the same signature. The XSim
@@ -1509,11 +1515,12 @@ values to the same testbench renderer. Verilator writes `tb.cpp`.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
 The testbench escapes the DUT module name and direct HLS scalar pin
 names so SystemVerilog keywords can identify Verilog modules and ports.
-Generated state uses the kernel argument ID. Both renderers require
+Generated signal names use the kernel argument ID. Both renderers require
 strictly increasing IDs and accept gaps. For input 7, XSim holds the
 payload in `stream_in_data_7` and Verilator uses `stream_in_7`. A shared
-AXI master uses its first argument's ID. DUT pins and host queue names
-keep their package spellings.
+AXI master uses its first argument's ID. Verilator lists output stream
+bindings in argument order. DUT pins and host queue names keep their
+package spellings.
 
 The Tcl script carries the target part, DPI library and XSim options.
 It adds the RTL, headers and data to Vivado as one list in archive order.

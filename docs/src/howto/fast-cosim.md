@@ -124,7 +124,8 @@ the simulator inputs, before the application's correctness checks.
 For step 2, pass the absolute path in `TAPA_DPI_CONFIG`. You can also
 pass the JSON text directly when it fits in an environment variable.
 If you edit stream paths in `dpi_config.json`, keep each port's `dir`
-and use at most one input and one output per queue. A queue can be
+and `dpi_width_bytes`. The driver checks both before the first beat.
+Use at most one input and one output per queue. A queue can be
 created after setup. It must exist when the simulator attaches.
 The final command reopens the saved buffers and lets the application
 check the results. It needs no simulator or DPI library. A host buffer

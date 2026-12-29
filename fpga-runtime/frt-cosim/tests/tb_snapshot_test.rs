@@ -200,17 +200,20 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 #[test]
 fn xsim_hls_stream_output_is_serviced_on_posedge() {
     let tb = xsim(&hls_stream_out_spec(), 3);
+    tb.require(r#"`TAPA_COSIM_OUTPUT(1, 31, 4, "s_out")"#);
+    tb.require("stream_id_``ARG = bind_stream(PORT, N+1, 0);");
     let push = tb.require("status = tapa_stream_push(port, scratch, 1);");
-    tb.require("if (status < 0)");
-    tb.require(r#"$fatal(1, "stream '%s': dropped an accepted beat", port);"#);
+    tb.require("if (status < 0) $fatal");
     let ready = tb.require("return status != 0;");
     assert!(!tb[push..ready].contains("tapa_stream_can_write"), "{tb}");
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     block.require("stream_out_full_n_``ARG <= push(");
-    block.require("PORT, ap_rst_n && stream_out_full_n_``ARG && stream_out_write_``ARG);");
+    block.require(
+        "stream_id_``ARG, ap_rst_n && stream_out_full_n_``ARG && stream_out_write_``ARG);",
+    );
     block
         .require("scratch[BITS+7:0] = {7'b0, stream_out_eos_``ARG, BITS'(stream_out_data_``ARG)};");
-    block.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
+    block.require("`TAPA_COSIM_PUSH(1, 32)");
 }
 
 #[test]
@@ -220,7 +223,7 @@ fn queue_ids_are_distinct_from_utf8_keys_and_physical_pins() {
     spec.args[2].name = "naïve_s".into();
     spec.args[2].port = Some("s".into());
     let tb = xsim(&spec, 3);
-    tb.require("TAPA_COSIM_PULL(119, 4, string'(64'h6e61c3af76655f73))");
+    tb.require("`TAPA_COSIM_INPUT(119, 4, string'(64'h6e61c3af76655f73))");
     tb.require(".s_dout({stream_in_eos_119, stream_in_data_119[31:0]})");
     verilator(&spec).require("stream_in_119.drive<32>(dut->s_dout,");
 
@@ -256,17 +259,18 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
+    tb.require("stream_id_``ARG = bind_stream(PORT, N+1, 1);");
     tb.require("have = tapa_stream_pull(port, 1, retire, scratch);");
     let request =
         block.require("if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin");
-    let refill = block.require("pull(PORT, stream_in_have_``ARG);");
+    let refill = block.require("pull(stream_id_``ARG, stream_in_have_``ARG);");
     let valid = block.require("stream_in_have_``ARG <= have;");
     let data =
         block.require("if (have) {stream_in_eos_``ARG, stream_in_data_``ARG} <= scratch[8*N:0];");
     assert!(request < refill && refill < valid && valid < data);
     for (id, name, bytes) in [(2, "s", 4), (3, "next_s", 9)] {
-        let state = format!("`TAPA_COSIM_INPUT({id}, {})", bytes * 8 - 1);
-        let call = format!(r#"`TAPA_COSIM_PULL({id}, {bytes}, "{name}")"#);
+        let state = format!(r#"`TAPA_COSIM_INPUT({id}, {bytes}, "{name}")"#);
+        let call = format!("`TAPA_COSIM_PULL({id}, {bytes})");
         assert_eq!(tb.matches(&state).count(), 1);
         assert_eq!(block.matches(&call).count(), 1);
     }
@@ -292,7 +296,8 @@ fn verilator_hls_stream_input_refills_without_bubble() {
     tb.require("consumed = have && read;");
     require_verilator_sample(&tb, "stream_in_2.capture(dut->s_read);");
     let service = &tb[tb.require("static void service_streams()")..];
-    service.require("stream_in_2.refill(\"s\");");
+    tb.require(r#"stream_in_2.port = checked_stream(tapa_stream_bind("s", 5, 1));"#);
+    service.require("stream_in_2.refill();");
     service.require("stream_in_2.drive<32>(dut->s_dout, dut->s_empty_n);");
     assert!(!service.contains("dut->s_read"), "{tb}");
 }
@@ -426,11 +431,12 @@ fn xsim_vitis_tb_contains_control_sequence() {
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    block.require(r#"`TAPA_COSIM_PULL(1, 4, "s")"#);
+    tb.require(r#"`TAPA_COSIM_INPUT(1, 4, "s")"#);
+    block.require("`TAPA_COSIM_PULL(1, 4)");
     let valid = block.require("if (stream_in_have_``ARG || !ap_rst_n) begin");
     let take = block.require("if (stream_ready_``ARG) stream_in_have_``ARG <= 0;");
     tb.require("have = tapa_stream_pull(port, 0, retire, scratch);");
-    let get = block.require("pull(PORT, 0);");
+    let get = block.require("pull(stream_id_``ARG, 0);");
     assert!(valid < take && take < get);
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
 }
@@ -442,26 +448,27 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
     // sampled queue state: the latter duplicates held beats and drops
     // released ones whenever the queue changes fullness mid-transfer.
     tb.require("stream_out_ready_``ARG <= push(");
-    tb.require("PORT, ap_rst_n && stream_out_ready_``ARG && stream_out_valid_``ARG);");
+    tb.require("stream_id_``ARG, ap_rst_n && stream_out_ready_``ARG && stream_out_valid_``ARG);");
     tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
-    tb.require(r#"`TAPA_COSIM_PUSH(1, "s_out", 32)"#);
+    tb.require(r#"`TAPA_COSIM_OUTPUT(1, 31, 4, "s_out")"#);
+    tb.require("`TAPA_COSIM_PUSH(1, 32)");
     tb.require("if (!accepted) return tapa_stream_can_write(port);");
     let consume = tb.require("status = tapa_stream_push(port, scratch, 0);");
-    let refresh = tb.require("if (status == 0) return tapa_stream_can_write(port);");
-    assert!(consume < refresh, "{tb}");
+    tb[consume..].require("if (status == 0) return tapa_stream_can_write(port);");
 }
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     let tb = verilator(&vitis_spec());
     tb.require(
-        "uint8_t tapa_stream_pull(const char* port, uint8_t fifo, uint8_t retire, uint8_t* out);",
+        "uint8_t tapa_stream_pull(uint32_t port, uint8_t fifo, uint8_t retire, uint8_t* out);",
     );
     tb.require(
         "if (!have || consumed) have = tapa_stream_pull(port, false, consumed, frame.data());",
     );
-    tb.require("refill(port);");
-    tb.require("stream_in_1.drive(\"s\", dut->s_TDATA,");
+    tb.require("refill();");
+    tb.require(r#"stream_in_1.port = checked_stream(tapa_stream_bind("s", 5, 1));"#);
+    tb.require("stream_in_1.drive(dut->s_TDATA,");
     tb.require("dut->s_TVALID, dut->s_TLAST);");
     tb.require("consumed = have && read;");
     require_verilator_sample(&tb, "stream_in_1.capture(dut->s_TVALID && dut->s_TREADY);");
@@ -470,18 +477,17 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec());
-    tb.require(
-        "int tapa_stream_push(const char* port, const uint8_t* data, uint8_t stall_if_full);",
-    );
-    tb.require("uint8_t tapa_stream_can_write(const char* port);");
-    tb.require("dut->s_out_TREADY = tapa_stream_can_write(\"s_out\");");
+    tb.require("int tapa_stream_push(uint32_t port, const uint8_t* data, uint8_t stall_if_full);");
+    tb.require("uint8_t tapa_stream_can_write(uint32_t port);");
+    tb.require("out.port = checked_stream(tapa_stream_bind(out.name, out.bytes, 0));");
+    tb.require("dut->s_out_TREADY = tapa_stream_can_write(outputs[0].port);");
     tb.require("std::memcpy(frame.data(), &pin, Bytes);");
     tb.require("frame.back() = last;");
-    tb.require("if (tapa_stream_push(port, frame.data(), false) < 0)");
+    tb.require("checked_stream(tapa_stream_push(port, frame.data(), false));");
     let transfer = require_verilator_sample(&tb, "if (dut->s_out_TVALID && dut->s_out_TREADY) {");
     let capture = require_verilator_sample(
         &tb,
-        r#"write_stream<4>("s_out", dut->s_out_TDATA, dut->s_out_TLAST);"#,
+        "write_stream<4>(outputs[0].port, dut->s_out_TDATA, dut->s_out_TLAST);",
     );
     assert!(transfer < capture, "{tb}");
 }
@@ -493,8 +499,11 @@ fn verilator_keeps_output_streams_distinct() {
         let tb = verilator(&two_stream_out_spec(mode));
         let buffer = "std::array<uint8_t, Bytes + 1> frame{};";
         assert_eq!(tb.matches(buffer).count(), 1);
-        for name in ["s_out", "t_out"] {
-            tb.require(&format!("write_stream<4>(\"{name}\", dut->{name}_"));
+        tb.require("{ \"s_out\", 5 },\n  { \"t_out\", 5 },");
+        for (index, name) in ["s_out", "t_out"].into_iter().enumerate() {
+            tb.require(&format!(
+                "write_stream<4>(outputs[{index}].port, dut->{name}_"
+            ));
         }
     }
 }

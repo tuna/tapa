@@ -99,6 +99,9 @@ endinterface
 {% endif %}
 
 module tb_{{ spec.top_name }};
+{% if !buses.is_empty() || control %}
+import "DPI-C" function bit tapa_dpi_init();
+{% endif %}
 {% if !buses.is_empty() %}
 import "DPI-C" function void tapa_axi_bind(input string port, input int unsigned bus, input longint unsigned base);
 {% endif %}
@@ -108,9 +111,16 @@ import "DPI-C" function void tapa_axi_bind(input string port, input int unsigned
 // just the active low bytes, including its own marker byte.
 typedef bit [{{ max_frame_bits() - 1 }}:0] frame_t;
 frame_t scratch;
-import "DPI-C" function bit tapa_stream_pull(input string port, input bit fifo, input bit retire, inout frame_t frame);
-import "DPI-C" function int tapa_stream_push(input string port, input frame_t frame, input bit stall_if_full);
-import "DPI-C" function bit tapa_stream_can_write(input string port);
+import "DPI-C" function int tapa_stream_bind(input string name, input int unsigned bytes, input bit reader);
+import "DPI-C" function bit tapa_stream_pull(input int unsigned port, input bit fifo, input bit retire, inout frame_t frame);
+import "DPI-C" function int tapa_stream_push(input int unsigned port, input frame_t frame, input bit stall_if_full);
+import "DPI-C" function bit tapa_stream_can_write(input int unsigned port);
+function automatic int unsigned bind_stream(input string name, input int unsigned bytes, input bit reader);
+  int result;
+  result = tapa_stream_bind(name, bytes, reader);
+  if (result < 0) $fatal(1, "cannot bind stream '%s'", name);
+  return result;
+endfunction
 {% endif %}
 {% if control %}
 import "DPI-C" function bit tapa_ctrl_request(inout bit [95:0] request);
@@ -228,24 +238,28 @@ bit control_finished = 1'b0;
 {% let valid %}{% if hls %}write{% else %}valid{% endif %}{% endlet -%}
 {% let ready %}{% if hls %}full_n{% else %}ready{% endif %}{% endlet -%}
 {% if !args.inputs.is_empty() -%}
-`define TAPA_COSIM_INPUT(ARG, MSB) \
-  reg [MSB:0] stream_in_data_``ARG = 0; \
+`define TAPA_COSIM_INPUT(ARG, N, PORT) \
+  int unsigned stream_id_``ARG; \
+  initial stream_id_``ARG = bind_stream(PORT, N+1, 1); \
+  reg [8*N-1:0] stream_in_data_``ARG = 0; \
   reg stream_in_have_``ARG = 0; \
   wire stream_{{ take }}_``ARG; \
   reg stream_in_{{ marker }}_``ARG = 0;
 {% for arg in args.inputs -%}
-`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes * 8 - 1 }})
+`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_INPUT
 {% endif %}
 {% if !args.outputs.is_empty() -%}
-`define TAPA_COSIM_OUTPUT(ARG, MSB) \
+`define TAPA_COSIM_OUTPUT(ARG, MSB, N, PORT) \
+  int unsigned stream_id_``ARG; \
+  initial stream_id_``ARG = bind_stream(PORT, N+1, 0); \
   wire [MSB:0] stream_out_data_``ARG; \
   wire stream_out_{{ valid }}_``ARG; \
   reg stream_out_{{ ready }}_``ARG = 1'b1; \
   wire stream_out_{{ marker }}_``ARG;
 {% for arg in args.outputs -%}
-`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }})
+`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_OUTPUT
 {% endif %}
@@ -310,6 +324,8 @@ bit control_finished = 1'b0;
 );
 
 initial begin
+{% if !buses.is_empty() || control %}  if (!tapa_dpi_init()) $fatal(1, "DPI setup failed");
+{% endif -%}
 {% if !hls %}
   if ($bits(dut.s_axi_control_AWADDR) < {{ args.required_control_width }})
     $fatal(1, "register offsets require {{ args.required_control_width }} bits on s_axi_control_AWADDR");
@@ -377,20 +393,19 @@ always @(posedge ap_clk) if (ap_rst_n) begin
 {% if !args.inputs.is_empty() %}
 // One task keeps XSim from replicating the widest DPI call at every port.
 bit have;
-task automatic pull(input string port, input bit retire);
+task automatic pull(input int unsigned port, input bit retire);
   have = tapa_stream_pull(port, {% if hls %}1{% else %}0{% endif %}, retire, scratch);
 endtask
 {% endif %}
 {% if !args.outputs.is_empty() %}
-function automatic bit push(input string port, input bit accepted);
+function automatic bit push(input int unsigned port, input bit accepted);
   int status;
-  // The queue has one writer. An accepted beat must still fit.
   if (!accepted) return tapa_stream_can_write(port);
+  // XSim can evaluate a nested DPI argument twice. Commit exactly once.
   status = tapa_stream_push(port, scratch, {% if hls %}1{% else %}0{% endif %});
-  if (status < 0)
-    $fatal(1, "stream '%s': dropped an accepted beat", port);
+  if (status < 0) $fatal(1, "dropped an accepted stream beat");
 {% if !hls %}
-  // Only the host can change the queue before our next push.
+  // AXIS can observe a host pop after a push filled the queue.
   if (status == 0) return tapa_stream_can_write(port);
 {% endif %}
   return status != 0;
@@ -400,30 +415,30 @@ endfunction
 always @(posedge ap_clk) begin
 {%- if !args.inputs.is_empty() %}
   // FIFO reads refill on the same edge. AXIS refills on a later edge.
-`define TAPA_COSIM_PULL(ARG, N, PORT) \
+`define TAPA_COSIM_PULL(ARG, N) \
 {%- if hls %}
   if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin \
-    pull(PORT, stream_in_have_``ARG); \
+    pull(stream_id_``ARG, stream_in_have_``ARG); \
 {%- else %}
   if (stream_in_have_``ARG || !ap_rst_n) begin \
     if (stream_ready_``ARG) stream_in_have_``ARG <= 0; \
   end else begin \
-    pull(PORT, 0); \
+    pull(stream_id_``ARG, 0); \
 {%- endif %}
     stream_in_have_``ARG <= have; \
     if (have) {stream_in_{{ marker }}_``ARG, stream_in_data_``ARG} <= scratch[8*N:0]; \
   end
-{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
+{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_PULL
 {%- endif %}
 {%- if !args.outputs.is_empty() %}
   // The marker follows the padded host payload even for narrow HLS pins.
-`define TAPA_COSIM_PUSH(ARG, PORT, BITS) \
+`define TAPA_COSIM_PUSH(ARG, BITS) \
   scratch[BITS+7:0] = {7'b0, stream_out_{{ marker }}_``ARG, BITS'(stream_out_data_``ARG)}; \
   stream_out_{{ ready }}_``ARG <= push( \
-      PORT, ap_rst_n && stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
-{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ backend.dpi_port(arg.host) }}, {{ arg.width_bytes * 8 }})
+      stream_id_``ARG, ap_rst_n && stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
+{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
 {%- endif %}

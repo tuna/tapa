@@ -994,8 +994,10 @@ mod tests {
             let tb = backend.render(&spec, &CosimContext::default()).unwrap();
             for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
                 let binding = match backend {
-                    super::Backend::Xsim => format!(r#"TAPA_COSIM_PULL({id}, 4, "{name}")"#),
-                    super::Backend::Verilator(..) => format!(r#"stream_in_{id}.drive("{name}","#),
+                    super::Backend::Xsim => format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#),
+                    super::Backend::Verilator(..) => format!(
+                        r#"stream_in_{id}.port = checked_stream(tapa_stream_bind("{name}", 5, 1));"#
+                    ),
                 };
                 assert!(tb.contains(&binding), "{binding}");
             }

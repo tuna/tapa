@@ -5,15 +5,12 @@ pub mod stream;
 use context::DpiContext;
 use std::sync::OnceLock;
 
-static CTX: OnceLock<DpiContext> = OnceLock::new();
-
-pub fn get_or_init() -> &'static DpiContext {
+fn load() -> Option<&'static DpiContext> {
+    static CTX: OnceLock<Option<DpiContext>> = OnceLock::new();
     CTX.get_or_init(|| {
-        let ctx = DpiContext::from_env().unwrap_or_else(|e| {
-            eprintln!("frt-dpi: failed to init DpiContext: {e}");
-            #[allow(clippy::exit, reason = "fatal: no recovery path inside a DPI callback")]
-            std::process::exit(1);
-        });
+        let ctx = DpiContext::from_env()
+            .inspect_err(|e| eprintln!("frt-dpi: failed to init DpiContext: {e}"))
+            .ok()?;
         if *stream::DEBUG {
             eprintln!(
                 "frt-dpi: init with {} buffers, {} streams",
@@ -21,8 +18,13 @@ pub fn get_or_init() -> &'static DpiContext {
                 ctx.streams.len()
             );
         }
-        ctx
+        Some(ctx)
     })
+    .as_ref()
+}
+
+fn context() -> &'static DpiContext {
+    load().expect("testbench checked the DPI setup before simulation")
 }
 
 /// Decode a DPI port-name pointer; an undecodable name decodes to "".
@@ -41,14 +43,19 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
 /// Packed vectors arrive as 32-bit words, least significant first
 /// on the little-endian `XSim` host.
 pub mod exports {
-    use super::{axi, c_port_str, get_or_init, stream};
+    use super::{axi, c_port_str, context, load};
     use frt_shm::control::REQUEST_BYTES;
     use std::ffi::c_char;
 
     #[no_mangle]
+    pub extern "C" fn tapa_dpi_init() -> u8 {
+        u8::from(load().is_some())
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn tapa_axi_bind(port: *const c_char, bus: u32, base: u64) {
         // SAFETY: the testbench supplies a port name valid for this call.
-        axi::axi_bind_impl(get_or_init(), unsafe { c_port_str(port) }, bus, base);
+        axi::axi_bind_impl(context(), unsafe { c_port_str(port) }, bus, base);
     }
 
     #[no_mangle]
@@ -73,43 +80,54 @@ pub mod exports {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn tapa_stream_pull(
-        port: *const c_char,
-        fifo: u8,
-        retire: u8,
-        out: *mut u8,
-    ) -> u8 {
-        // SAFETY: the port name lives for this call.
-        let port = unsafe { c_port_str(port) };
-        // SAFETY: the testbench owns one writable frame.
-        u8::from(unsafe {
-            stream::stream_pull_impl(get_or_init(), port, fifo != 0, retire != 0, out)
-        })
+    pub unsafe extern "C" fn tapa_stream_bind(port: *const c_char, bytes: u32, input: u8) -> i32 {
+        let Some(ctx) = load() else { return -1 };
+        // SAFETY: the testbench supplies a port name valid for this call.
+        let name = unsafe { c_port_str(port) };
+        ctx.bind_stream(name, bytes, input != 0)
+            .unwrap_or_else(|e| {
+                eprintln!("frt-dpi: {e}");
+                -1
+            })
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn tapa_stream_pull(port: u32, fifo: u8, retire: u8, out: *mut u8) -> u8 {
+        // SAFETY: the testbench owns one writable frame of the bound width.
+        u8::from(unsafe { context().stream(port).pull(fifo != 0, retire != 0, out) })
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn tapa_stream_push(
-        port: *const c_char,
+        port: u32,
         data: *const u8,
         stall_if_full: u8,
     ) -> i32 {
-        // SAFETY: the port name lives for this call.
-        let port = unsafe { c_port_str(port) };
-        // SAFETY: the testbench owns one readable frame.
-        unsafe { stream::stream_push_impl(get_or_init(), port, data, stall_if_full != 0) }
+        let mut stream = context().stream(port);
+        let n = stream.dpi_width_bytes.min(stream.queue.width());
+        // SAFETY: the testbench supplies the readable prefix of a bound frame.
+        let src = unsafe { std::slice::from_raw_parts(data, n) };
+        match stream.push(src, stall_if_full != 0) {
+            Ok(ready) => i32::from(ready),
+            Err(e) => {
+                eprintln!(
+                    "frt-dpi: stream '{}': dropped an accepted beat: {e}",
+                    stream.name
+                );
+                -1
+            }
+        }
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn tapa_stream_can_write(port: *const c_char) -> u8 {
-        // SAFETY: the testbench supplies a port name valid for this call.
-        let port = unsafe { c_port_str(port) };
-        u8::from(stream::stream_can_write_impl(get_or_init(), port))
+    pub extern "C" fn tapa_stream_can_write(port: u32) -> u8 {
+        u8::from(context().stream(port).can_write())
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn tapa_ctrl_request(out: *mut [u8; REQUEST_BYTES]) -> u8 {
         let mut request = [0; REQUEST_BYTES];
-        let Some((requests, _)) = &get_or_init().control else {
+        let Some((requests, _)) = &context().control else {
             return 0;
         };
         if !requests.pop_into(&mut request) {
@@ -122,7 +140,7 @@ pub mod exports {
 
     #[no_mangle]
     pub extern "C" fn tapa_ctrl_reply(reply: u64) {
-        if let Some((_, replies)) = &get_or_init().control {
+        if let Some((_, replies)) = &context().control {
             while replies.try_push(&reply.to_le_bytes()).is_err() {
                 std::thread::yield_now();
             }
