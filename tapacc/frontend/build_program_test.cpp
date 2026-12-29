@@ -66,9 +66,9 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
     };
     EXPECT_FALSE(
         builder.Run({}, /*single=*/false, /*vendor_scan=*/false, &diags, run));
-    ASSERT_EQ(diags.errors.size(), 1u) << before << after;
-    EXPECT_NE(diags.errors.front().find(error), std::string::npos)
-        << diags.errors.front();
+    const auto& errors = diags.errors.empty() ? builder.errors() : diags.errors;
+    ASSERT_EQ(errors.size(), 1u) << before << after;
+    EXPECT_NE(errors.front().find(error), std::string::npos) << errors.front();
   };
   for (const auto* after : {"void probe();", "void probe(int n) {}"})
     check("void probe() {}", after, "task 'probe' lost its definition at ");
@@ -91,9 +91,13 @@ TEST(BuildProgram, RewriteRequiresTheIndexedDefinitionAndCalls) {
   for (const auto* indexed : {"", "tapa::task();", "tapa::task().invoke(B);"})
     check(prefix + indexed + "}", prefix + "tapa::task().invoke(A);}",
           "task 'probe' changed its invokes between compiler passes");
+  const auto invoke = prefix + "tapa::task().invoke(A);}";
+  const auto ignored = "[[tapa::target(\"ignore\")]] " + invoke;
+  check(invoke, ignored,
+        "[[tapa::target]] of 'A' changed between compiler passes");
+  check(ignored, invoke, "task annotation disappeared between compiler passes");
   // A second command still has to agree after the owner built the graph.
-  check(prefix + "tapa::task().invoke(A);}",
-        prefix + "tapa::task().invoke(B);}",
+  check(invoke, prefix + "tapa::task().invoke(B);}",
         "task 'probe' changed its invokes between compiler passes", true);
   const std::string call =
       "void Worker(int n) {} void probe() { tapa::task().invoke";

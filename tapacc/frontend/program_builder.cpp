@@ -186,15 +186,22 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
       owner.primary = &tu.Bind(pattern);
 }
 
-void ProgramBuilder::IndexAnnotations(TuIndex& tu,
-                                      const clang::FunctionDecl* func) {
-  const auto& ctx = func->getASTContext();
+void ProgramBuilder::TuIndex::CheckAnnotations(
+    const clang::FunctionDecl* func) {
   const auto record = [&](auto& table, const auto& key, const auto* attr,
                           auto value, const char* name) {
-    const auto [it, inserted] = table.try_emplace(
-        key, Annotation<decltype(value)>{
-                 value, PresumedLocString(ctx, attr->getLocation())});
-    if (!inserted && it->second.value != value) {
+    const auto it = table.find(key);
+    if (it != table.end() && it->second.value == value) {
+      it->second.replayed = !index_;
+    } else if (!index_) {
+      ErrorAt(ctx, attr->getLocation(),
+              "[[tapa::%0]] of '%1' changed between compiler passes")
+          << name << func->getQualifiedNameAsString();
+    } else if (it == table.end()) {
+      table.emplace(
+          key, Annotation<decltype(value)>{
+                   value, false, PresumedLocString(ctx, attr->getLocation())});
+    } else {
       ErrorAt(ctx, attr->getLocation(),
               "[[tapa::%0]] of '%1' differs from the one at %2; "
               "give every declaration of a task the same %0")
@@ -203,14 +210,14 @@ void ProgramBuilder::IndexAnnotations(TuIndex& tu,
   };
   for (const auto* decl : func->redecls()) {
     for (const auto* attr : decl->specific_attrs<clang::TapaTargetAttr>())
-      record(targets_, &tu.Bind(func), attr, attr->getTarget(), "target");
+      record(builder_.targets_, &Bind(func), attr, attr->getTarget(), "target");
     for (const auto* param : decl->parameters()) {
       if (!param->hasAttrs()) continue;
-      const ParameterKey port{tu.Bind(func), param->getFunctionScopeIndex()};
+      const ParameterKey port{Bind(func), param->getFunctionScopeIndex()};
       for (const auto* attr : param->specific_attrs<clang::TapaFrameAttr>())
-        record(frame_sizes_, port, attr, attr->getSize(), "frame");
+        record(builder_.frame_sizes_, port, attr, attr->getSize(), "frame");
       for (const auto* attr : param->specific_attrs<clang::TapaRingAttr>())
-        record(ring_slots_, port, attr, attr->getSlots(), "ring");
+        record(builder_.ring_slots_, port, attr, attr->getSlots(), "ring");
     }
   }
 }
@@ -236,7 +243,7 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   for (size_t i = 0; i < file_funcs.size(); ++i) {
     const auto* func = file_funcs[i];
     auto& source = Get(func).second;
-    if (index_ && !source.decl) builder_.IndexAnnotations(*this, func);
+    if (!source.decl && (index_ || source.task)) CheckAnnotations(func);
     if (!source.Bind(func)) continue;
     // A target override can re-enable a source-ignored upper. Discover
     // every callee before binding the caller, even if they share a symbol.
@@ -327,8 +334,11 @@ void ProgramBuilder::ApplyTaskAnnotations() {
       for (auto* attrs : {&frame_sizes_, &ring_slots_}) {
         const auto attr =
             attrs->find({*spec.primary, spec.ports[i].primary_index});
+        // Only the primary owns a source annotation to replay.
         if (attr != attrs->end())
-          attrs->try_emplace(ParameterKey{spec, i}, attr->second);
+          attrs->try_emplace(
+              ParameterKey{spec, i},
+              Annotation<int>{attr->second.value, true, attr->second.loc});
       }
     }
     const auto target = targets_.find(spec.Written());
@@ -959,7 +969,15 @@ std::optional<std::string> ProgramBuilder::Run(const TaskTargets& targets,
   };
   if (!parse(vendor_scan ? SourcePass::kVendorIndex : SourcePass::kIndex))
     return std::nullopt;
-  if (!single && (!MergeAndDiscover(targets) || !parse(SourcePass::kRewrite)))
+  const auto replayed = [&](const auto& entry) {
+    return entry.second.replayed ||
+           Fail(entry.second.loc +
+                ": task annotation disappeared between compiler passes");
+  };
+  if (!single && (!MergeAndDiscover(targets) || !parse(SourcePass::kRewrite) ||
+                  !llvm::all_of(targets_, replayed) ||
+                  !llvm::all_of(frame_sizes_, replayed) ||
+                  !llvm::all_of(ring_slots_, replayed)))
     return std::nullopt;
   return Emit();
 }

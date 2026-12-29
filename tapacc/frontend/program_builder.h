@@ -227,6 +227,7 @@ class ProgramBuilder {
    private:
     using Symbol = Table::value_type;
     Symbol& Get(const clang::FunctionDecl* func);
+    void CheckAnnotations(const clang::FunctionDecl* func);
     std::unique_ptr<clang::MangleContext> mangler_;
     ProgramBuilder& builder_;
     const bool index_;
@@ -235,7 +236,6 @@ class ProgramBuilder {
 
   using Callees = std::vector<std::string_view>;
   static std::string CanonicalSignature(const clang::FunctionDecl* func);
-  void IndexAnnotations(TuIndex& tu, const clang::FunctionDecl* func);
   void IndexDefinition(TuIndex& tu, const TuIndex::Binding& source);
   void BindGuards(Function& task);
   // Bind signatures only to declarations visible in this translation unit.
@@ -269,6 +269,7 @@ class ProgramBuilder {
   template <typename T>
   struct Annotation {
     T value;
+    bool replayed;
     std::string loc;
   };
   std::map<const Function*, Annotation<SynthTarget>> targets_;
