@@ -39,8 +39,42 @@
 #include "tapa/host/frt/instance.h"
 #include "tapa/host/private_util.h"
 
-namespace tapa {
+#if TAPA_ENABLE_COROUTINE
+#include <boost/coroutine2/coroutine.hpp>
+#ifdef BOOST_USE_SEGMENTED_STACKS
+#include <boost/coroutine2/segmented_stack.hpp>
+using coroutine_stack = boost::coroutines2::segmented_stack;
+#else
+#include <boost/context/fixedsize_stack.hpp>
+using coroutine_stack = boost::context::fixedsize_stack;
+#endif
 
+#ifdef BOOST_USE_SEGMENTED_STACKS
+// libgcc's split-stack runtime keeps the page size in a static that only
+// __morestack_load_mmap() fills in. It normally runs from an .init_array
+// entry that rides in with libgcc's morestack.o, but nothing guarantees the
+// linker pulls that member when no translation unit is compiled
+// -fsplit-stack (Clang cannot). Left at zero, the page-size rounding in
+// allocate_segment turns every request into mmap(length = 0), and each
+// coroutine dies with "unable to allocate additional stack space: errno 22".
+// Declared weak so a libgcc without the symbol still links.
+extern "C" void __morestack_load_mmap(void) __attribute__((weak));
+#endif
+
+using pull_type = boost::coroutines2::coroutine<void>::pull_type;
+using push_type = boost::coroutines2::coroutine<void>::push_type;
+
+// Weak definitions for asan compatibility with boost's ucontext.
+extern "C" {
+__attribute__((weak)) void __sanitizer_start_switch_fiber(void**, const void*,
+                                                          size_t) {}
+__attribute__((weak)) void __sanitizer_finish_switch_fiber(void*, const void**,
+                                                           size_t*) {}
+}
+
+#endif  // TAPA_ENABLE_COROUTINE
+
+namespace tapa {
 namespace internal {
 
 thread_local int blocked_poll_streak = 0;
@@ -81,8 +115,6 @@ void run_instance(instance& task) {
   task.body();
 }
 
-void enqueue(instance&& task);
-
 // Keep the active argument in the runtime even when its conversion runs
 // in a different shared library from its caller.
 thread_local std::pair<const invoke_slot*, int> binding;
@@ -97,19 +129,6 @@ std::string slot_path(const invoke_slot& slot, const char* function = nullptr) {
 }
 
 }  // namespace
-
-void submit(bool detach, std::function<void()> body, const invoke_slot* slot) {
-  const auto& parent = *current_instance;
-  instance self;
-  self.detached = detach || parent.detached;
-  if (slot) {
-    self.location = *slot;
-  } else if (const auto* path = std::get_if<std::string>(&parent.location)) {
-    self.location = *path;
-  }
-  self.body = std::move(body);
-  enqueue(std::move(self));
-}
 
 std::string join_path(const std::string& parent, const std::string& child) {
   return parent.empty() ? child : parent + "." + child;
@@ -132,11 +151,6 @@ invoke_slot next_invoke_slot(const char* invoker, const void* task,
   slot.index = self.invokes++;
   slot.task_index = self.task_invokes[task]++;
   return slot;
-}
-
-void reset_root_instance() {
-  root_instance.invokes = 0;
-  root_instance.task_invokes.clear();
 }
 
 binding_scope::binding_scope() : previous_(std::exchange(binding, {})) {}
@@ -568,81 +582,12 @@ kernel_run::~kernel_run() {
   frt_sync_kernel_instance = nullptr;
 }
 
-}  // namespace internal
-
-}  // namespace tapa
-
-#if TAPA_ENABLE_COROUTINE
-
-#include <boost/coroutine2/coroutine.hpp>
-#ifdef BOOST_USE_SEGMENTED_STACKS
-#include <boost/coroutine2/segmented_stack.hpp>
-using coroutine_stack = boost::coroutines2::segmented_stack;
-#else
-#include <boost/context/fixedsize_stack.hpp>
-using coroutine_stack = boost::context::fixedsize_stack;
-#endif
-
-#ifdef BOOST_USE_SEGMENTED_STACKS
-// libgcc's split-stack runtime keeps the page size in a static that only
-// __morestack_load_mmap() fills in. It normally runs from an .init_array
-// entry that rides in with libgcc's morestack.o, but nothing guarantees the
-// linker pulls that member when no translation unit is compiled
-// -fsplit-stack (Clang cannot). Left at zero, the page-size rounding in
-// allocate_segment turns every request into mmap(length = 0), and each
-// coroutine dies with "unable to allocate additional stack space: errno 22".
-// Declared weak so a libgcc without the symbol still links.
-extern "C" void __morestack_load_mmap(void) __attribute__((weak));
-#endif
-
-using pull_type = boost::coroutines2::coroutine<void>::pull_type;
-using push_type = boost::coroutines2::coroutine<void>::push_type;
-
-namespace tapa {
-
-namespace internal {
-
 namespace {
 
+#if TAPA_ENABLE_COROUTINE
 thread_local pull_type* current_handle = nullptr;
 thread_local bool debug = false;
 std::mutex debug_mtx;  // Serialize debug logging across threads.
-
-void yield_to_scheduler() {
-  if (current_handle == nullptr) {
-    reschedule_this_thread();
-  } else {
-    // Each coroutine's stack keeps its own handle and instance while
-    // this worker runs the other tasks.
-    pull_type* const handle = current_handle;
-    instance* const self = current_instance;
-    const binding_scope suspended;
-    (*handle)();
-    current_handle = handle;
-    current_instance = self;
-  }
-}
-
-}  // namespace
-
-void yield(const char* reason) {
-  if (debug) {
-    std::lock_guard l(debug_mtx);
-    LOG(INFO) << reason;
-  }
-  yield_to_scheduler();
-}
-
-void yield(const std::string& channel_name, const char* state) {
-  if (debug) {
-    std::lock_guard l(debug_mtx);
-    LOG(INFO) << "channel '" << channel_name << "' is " << state;
-  }
-  note_blocked_poll(channel_name, state);
-  yield_to_scheduler();
-}
-
-namespace {
 
 uint64_t get_time_ns() {
   timespec tp;
@@ -688,38 +633,7 @@ void complete_joined_task() {
   if (--pool->joined == 0) pool->idle.notify_one();
 }
 
-void enqueue(instance&& task) {
-  std::lock_guard lock(mtx);
-  const bool join = !task.detached;
-  pool->add_task(std::move(task));
-  // Count only after enqueueing succeeds, before a worker can complete.
-  if (join) ++pool->joined;
-}
-
-}  // namespace
-
-void schedule_cleanup(const std::function<void()>& f) {
-  pool->add_cleanup_task(f);
-}
-
-}  // namespace internal
-
-}  // namespace tapa
-
-// Weak definitions for asan compatibility with boost's ucontext.
-extern "C" {
-__attribute__((weak)) void __sanitizer_start_switch_fiber(void**, const void*,
-                                                          size_t) {}
-__attribute__((weak)) void __sanitizer_finish_switch_fiber(void*, const void**,
-                                                           size_t*) {}
-}
-
 #else  // TAPA_ENABLE_COROUTINE
-
-namespace tapa {
-namespace internal {
-
-namespace {
 
 // Owned by the top task. A static deque would destroy joinable threads
 // if the synchronous device handler exits with a simulation in flight.
@@ -736,56 +650,86 @@ thread_local uint64_t thread_invoke = 0;  // 0: not a task's thread
 
 struct invoke_ended {};
 
-void end_if_invoke_ended() {
-  if (thread_invoke != 0 &&
-      thread_invoke <= invokes_ended.load(std::memory_order_acquire) &&
-      std::uncaught_exceptions() == 0) {
-    task_cancelled = true;
-    throw invoke_ended{};
-  }
-}
+#endif  // TAPA_ENABLE_COROUTINE
 
-void enqueue(instance&& task) {
-  std::unique_lock<std::mutex> lock(internal::mtx);
+}  // namespace
+
+void submit(bool detach, std::function<void()> body, const invoke_slot* slot) {
+  const auto& parent = *current_instance;
+  instance self;
+  const bool detached = detach || parent.detached;
+  self.detached = detached;
+  if (slot) {
+    self.location = *slot;
+  } else if (const auto* path = std::get_if<std::string>(&parent.location)) {
+    self.location = *path;
+  }
+  self.body = std::move(body);
+  std::lock_guard lock(mtx);
+#if TAPA_ENABLE_COROUTINE
+  pool->add_task(std::move(self));
+  // Count only after enqueueing succeeds, before a worker can complete.
+  if (!detached) ++pool->joined;
+#else
   const uint64_t invoke = thread_invoke != 0 ? thread_invoke : invokes_begun;
-  const bool detach = task.detached;
-  auto run = [invoke, task = std::move(task)]() mutable {
+  auto run = [invoke, task = std::move(self)]() mutable {
     thread_invoke = invoke;
     try {
       run_instance(task);
     } catch (const invoke_ended&) {
     }
   };
-  if (detach) {
+  if (detached) {
     std::thread(std::move(run)).detach();
   } else {
     joined->emplace_back(std::move(run));
   }
+#endif
 }
 
-}  // namespace
-
-void yield(const char*) {
-  end_if_invoke_ended();
-  reschedule_this_thread();
-}
-
-void yield(const std::string& channel_name, const char* state) {
-  end_if_invoke_ended();
-  note_blocked_poll(channel_name, state);
+void yield(const char* reason, const std::string* channel) {
+#if TAPA_ENABLE_COROUTINE
+  if (debug) {
+    std::lock_guard lock(debug_mtx);
+    if (channel) {
+      LOG(INFO) << "channel '" << *channel << "' is " << reason;
+    } else {
+      LOG(INFO) << reason;
+    }
+  }
+#else
+  if (thread_invoke != 0 &&
+      thread_invoke <= invokes_ended.load(std::memory_order_acquire) &&
+      std::uncaught_exceptions() == 0) {
+    task_cancelled = true;
+    throw invoke_ended{};
+  }
+#endif
+  if (channel) note_blocked_poll(*channel, reason);
+#if TAPA_ENABLE_COROUTINE
+  if (current_handle) {
+    // Each coroutine's stack keeps its own handle and instance while
+    // this worker runs the other tasks.
+    pull_type* const handle = current_handle;
+    instance* const self = current_instance;
+    const binding_scope suspended;
+    (*handle)();
+    current_handle = handle;
+    current_instance = self;
+    return;
+  }
+#endif
   reschedule_this_thread();
 }
 
 // Only the coroutine scheduler has a SIGINT cleanup flow.
-void schedule_cleanup(const std::function<void()>&) {}
+void schedule_cleanup(const std::function<void()>& f) {
+#if TAPA_ENABLE_COROUTINE
+  pool->add_cleanup_task(f);
+#endif
+}
 
 }  // namespace internal
-
-}  // namespace tapa
-
-#endif  // TAPA_ENABLE_COROUTINE
-
-namespace tapa {
 
 task::task(const char* function) : function_(function) {
   if (!internal::on_host()) return;
@@ -800,7 +744,8 @@ task::task(const char* function) : function_(function) {
     ++internal::invokes_begun;
 #endif
     internal::top_task = this;
-    internal::reset_root_instance();
+    internal::root_instance.invokes = 0;
+    internal::root_instance.task_invokes.clear();
   } else {
     CHECK_NE(internal::host_scopes, 0u)
         << "cannot submit while the first host task shuts down";

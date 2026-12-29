@@ -41,9 +41,6 @@ std::string join_path(const std::string& parent, const std::string& child);
 invoke_slot next_invoke_slot(const char* invoker, const void* task,
                              const std::string& name);
 
-// The top-level task starts over: its invokes are numbered from 0 again.
-void reset_root_instance();
-
 // While an invoke binds its arguments, which invoke and parameter (null when
 // none), and the log path prefix an async_mmap built then takes:
 // `<parent path>.<invoke name, else index>.<parameter index>`.
@@ -62,15 +59,10 @@ class binding_scope {
   const std::pair<const invoke_slot*, int> previous_;
 };
 
-// Yield to the scheduler, naming what the caller is blocked on.
-//
-// The reason is formatted only when stream debugging is on, and the
-// non-coroutine build ignores it outright — but a blocked producer/consumer
-// pair yields once per element, so callers must not build a message eagerly.
-// Both overloads take pieces the caller already holds (`get_name()` returns a
-// reference) so a yield costs no allocation.
-void yield(const char* reason);
-void yield(const std::string& channel_name, const char* state);
+// Borrow the channel name across a blocked poll. A general yield has no
+// channel and does not count towards stream stall warnings. Debug logging
+// formats the reason only when requested.
+void yield(const char* reason, const std::string* channel = nullptr);
 
 // The scheduler is unwinding detached work. Destructors must not block
 // on another stream while unwinding from a yield.

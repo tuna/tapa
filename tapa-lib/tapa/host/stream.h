@@ -68,7 +68,7 @@ class type_erased_queue {
   // readiness sampled before yielding, even if the peer ran meanwhile.
   bool poll_blocked(bool reads) const {
     if (const auto* reason = blocking_reason(reads)) {
-      yield(get_name(), reason);
+      yield(reason, &get_name());
       return true;
     }
     note_poll_progress();
@@ -87,7 +87,7 @@ class type_erased_queue {
   void wait_for_space() const {
     while (const auto* reason = blocking_reason(/*reads=*/false)) {
       check_wait(/*reads=*/false);
-      yield(get_name(), reason);
+      yield(reason, &get_name());
     }
     note_poll_progress();
   }
@@ -472,7 +472,7 @@ struct stream_access {
         // The writer can publish its last element between the empty poll
         // and completion. Check the queue again after acquiring completion.
         if (src.peer_done() && src.empty()) return count;
-        yield(src.get_name(), "empty");
+        yield("empty", &src.get_name());
       }
       auto elem = src.pop();
       note_poll_progress();
