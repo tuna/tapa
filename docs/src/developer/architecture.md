@@ -748,6 +748,11 @@ specialization defines that entry directly. An implicit instantiation uses
 its wrapper so other specializations still see the original declaration.
 Kernels without an `aie_entry` call `readable_name` directly.
 
+The kernel wrapper passes one tuple of ADF ports per stream array, including
+an empty tuple for zero lanes. An `async_mmap` tuple holds the read request,
+read data, write and response ports. Unused ports are `nullptr`. The
+`write_addr` and `write_data` channels share the same ADF output.
+
 ### Preserve the logical hierarchy
 
 The original task hierarchy remains authoritative. `flow.flatten_hierarchy`

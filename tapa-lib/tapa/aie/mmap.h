@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <tuple>
 
 #include <adf.h>
 
@@ -68,31 +69,20 @@ class response_istream {
 }  // namespace aie
 }  // namespace internal
 
-namespace aie {
-
-// The ADF ports of one async_mmap, as the generated kernel wrapper passes
-// them; null for a channel the body never names.
-struct memory {
-  output_stream<int32>* read_addr;
-  input_stream<int32>* read_data;
-  output_stream<int32>* write_addr;
-  output_stream<int32>* write_data;
-  input_stream<int32>* write_resp;
-};
-
-}  // namespace aie
-
 template <typename T>
 struct async_mmap {
   using addr_t = int64_t;
   using resp_t = uint8_t;
 
-  explicit async_mmap(const aie::memory& ports)
-      : read_addr(ports.read_addr),
-        read_data(ports.read_data),
-        write_addr(ports.write_addr),
-        write_data(ports.write_data),
-        write_resp(ports.write_resp) {
+  // Each active channel has one ADF port. A missing port is null.
+  explicit async_mmap(output_stream<int32>* requests, input_stream<int32>* data,
+                      output_stream<int32>* writes,
+                      input_stream<int32>* replies)
+      : read_addr(requests),
+        read_data(data),
+        write_addr(writes),
+        write_data(writes),
+        write_resp(replies) {
     if constexpr (internal::aie::kDistinctLayouts<T>)
       read_data.memory_ = write_data.memory_ = true;
   }
@@ -109,7 +99,9 @@ namespace aie {
 template <typename T>
 struct arg<tapa::async_mmap<T>&> {
   tapa::async_mmap<T> value;
-  explicit arg(const memory& ports) : value(ports) {}
+  template <typename... Ports>
+  explicit arg(std::tuple<Ports...> ports)
+      : value(std::make_from_tuple<tapa::async_mmap<T>>(ports)) {}
   // The holder is a temporary of the invoke's full expression, so the end
   // requests go out once the task has returned.
   ~arg() {

@@ -372,7 +372,7 @@ fn kernel_wrapper<'a>(
                     Ok(())
                 };
                 if *plural {
-                    invoke.push_str("tapa::aie::pack(");
+                    invoke.push_str("std::make_tuple(");
                     for (i, &id) in streams.iter().enumerate() {
                         if i > 0 {
                             invoke.push_str(", ");
@@ -404,29 +404,19 @@ fn kernel_wrapper<'a>(
                 }
             },
             AiePortKind::Memory(memory) => {
-                // A write request and its data share one channel. Missing
-                // channels have no parameter and pass nullptr to the task.
-                let [address, data, write, response] = memory.channels();
-                let mut sep = "tapa::aie::memory{";
-                for (label, channel, count) in [
-                    ("read_addr", address, 1),
-                    ("read_data", data, 1),
-                    ("write", write, 2),
-                    ("write_resp", response, 1),
-                ] {
-                    let arg = if let Some((i, input)) = channel {
+                let mut sep = "std::make_tuple(";
+                let labels = ["read_addr", "read_data", "write", "write_resp"];
+                for (label, channel) in labels.into_iter().zip(memory.channels()) {
+                    invoke.push_str(sep);
+                    sep = ", ";
+                    invoke.push_str(if let Some((id, input)) = channel {
                         let what = format_args!("{name}.{label}");
-                        params.stream(kernel, graph, what, i, input, None)?.0
+                        params.stream(kernel, graph, what, id, input, None)?.0
                     } else {
                         "nullptr"
-                    };
-                    for _ in 0..count {
-                        invoke.push_str(sep);
-                        invoke.push_str(arg);
-                        sep = ", ";
-                    }
+                    });
                 }
-                invoke.push('}');
+                invoke.push(')');
             }
         }
     }
@@ -727,8 +717,8 @@ pub(crate) mod tests {
             files["kernels/Scale_0.cc"].contains(
                 "void tapa_aie_Scale_0(output_stream<int32>* tapa_arg0 /* mem.read_addr */, \
                  input_stream<int32>* tapa_arg1 /* mem.read_data */) {\n  \
-                 tapa::aie::invoke(Scale, tapa::aie::memory{tapa_arg0, tapa_arg1, \
-                 nullptr, nullptr, nullptr});\n}\n"
+                 tapa::aie::invoke(Scale, std::make_tuple(tapa_arg0, tapa_arg1, \
+                 nullptr, nullptr));\n}\n"
             ),
             "{}",
             files["kernels/Scale_0.cc"]
@@ -813,7 +803,7 @@ pub(crate) mod tests {
              void tapa_aie_Join_0(input_stream<int32>* tapa_arg0 /* in[0] */, \
              input_stream<int32>* tapa_arg1 /* in[1] */, \
              output_stream<int32>* tapa_arg2 /* c */, uint64 tapa_arg3 /* n */) {\n  \
-             tapa::aie::invoke(Join<2>, tapa::aie::pack(tapa_arg0, tapa_arg1), tapa_arg2, \
+             tapa::aie::invoke(Join<2>, std::make_tuple(tapa_arg0, tapa_arg1), tapa_arg2, \
              tapa_arg3, tapa::aie::bits{0x3ULL});\n}\n"
         );
         // A generated header here would shadow the user's <kernels.h>.

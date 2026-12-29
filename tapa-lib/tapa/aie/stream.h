@@ -453,14 +453,6 @@ class frame_stream<tapa::ostream<T>, N> {
 template <typename Port, int N>
 using frame_t = frame_stream<std::remove_reference_t<Port>, N>;
 
-// The channels of an `istreams`/`ostreams` port, as the generated kernel
-// wrapper passes them.
-template <typename... Ports>
-struct pack {
-  explicit pack(Ports... p) : ports(p...) {}
-  std::tuple<Ports...> ports;
-};
-
 // A compile-time scalar argument (an invoke-site constant), as its raw bits.
 struct bits {
   uint64_t value;
@@ -499,14 +491,14 @@ struct arg {
 };
 
 // A port parameter borrows its wrapper for one task call. ADF supplies
-// one stream or buffer, a pack of stream lanes, or a counted GMIO buffer.
+// one stream or buffer, a tuple of lanes, or a counted GMIO buffer.
 template <typename Port>
 struct arg<Port&> {
   Port value;
   template <typename Raw>
   explicit arg(Raw&& port) : value(static_cast<Raw&&>(port)) {}
   template <typename... Ports>
-  explicit arg(pack<Ports...> p) : value(std::make_from_tuple<Port>(p.ports)) {}
+  explicit arg(std::tuple<Ports...> p) : value(std::make_from_tuple<Port>(p)) {}
   template <typename Buffer>
   explicit arg(counted<Buffer> port) : value(port.buf, &port.frames) {}
   TAPA_AIE_INLINE Port& get() { return value; }
