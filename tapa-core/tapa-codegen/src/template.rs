@@ -1,7 +1,5 @@
 //! Checked RTL interfaces for custom tasks and local controllers.
 
-use std::collections::HashSet;
-
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::port::ArgCategory;
 use tapa_ir::{AxiChannel, Target, Task};
@@ -10,12 +8,10 @@ use tapa_protocol::{
     task_handshake, template_stream_names, AXI_ADDR_WIDTH, AXI_ID_WIDTH, HANDSHAKE_CLK,
     HANDSHAKE_RST_N, HANDSHAKE_START,
 };
-use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::MutableModule;
 use tapa_rtl::port::{Direction, Port, Width};
-use tapa_rtl::VerilogModule;
+use tapa_rtl::ParseError;
 
-use crate::error::CodegenError;
 use crate::instance_signals::CONTROLLER_HANDSHAKE;
 use crate::passes::async_mmap;
 
@@ -79,10 +75,10 @@ fn handshake_port(pin: &str) -> Port {
 }
 
 /// The local controller declares ready before idle.
-pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
+pub fn fsm_shell(name: &str) -> Result<MutableModule, ParseError> {
     let [start, done, ready, idle] = CONTROLLER_HANDSHAKE;
     let ports = [HANDSHAKE_CLK, HANDSHAKE_RST_N, start, done, ready, idle];
-    shell(name, &ports.map(handshake_port))
+    MutableModule::from_ports(name, ports.map(handshake_port).into())
 }
 
 /// Custom shells expose every formal. Check calls before expanding any arrays.
@@ -111,7 +107,7 @@ pub fn check_bindings(graph: &tapa_ir::Design) -> Result<(), tapa_ir::ParseError
 }
 
 /// The port-only Verilog module for a `target("ignore")` implementation.
-pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError> {
+pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, ParseError> {
     let mut ports: Vec<_> = task_handshake().map(handshake_port).collect();
     for task_port in tapa_ir::port::kernel_ports(&task.ports) {
         match task_port.cat {
@@ -150,31 +146,7 @@ pub fn task_shell(name: &str, task: &Task) -> Result<MutableModule, CodegenError
         }
     }
 
-    shell(name, &ports)
-}
-
-/// A generated pin must have exactly one owner and survive parsing intact.
-/// Recovery from a Verilog keyword can otherwise drop the entire interface.
-fn shell(name: &str, ports: &[Port]) -> Result<MutableModule, CodegenError> {
-    let invalid = |message| tapa_rtl::ParseError::ParseFailed {
-        module: name.to_owned(),
-        message,
-    };
-    let mut seen = HashSet::with_capacity(ports.len());
-    for pin in ports {
-        if !seen.insert(identifier(&pin.name)) {
-            return Err(invalid(format!("duplicate generated port `{}`", pin.name)).into());
-        }
-    }
-    let pins = tapa_rtl::port_declarations(ports);
-    let module = VerilogModule::parse(&format!("module {name} (\n{pins});\nendmodule"))?;
-    if module.name != name || module.ports != ports {
-        return Err(invalid(
-            "generated interface changed during parsing, check Verilog identifiers".into(),
-        )
-        .into());
-    }
-    Ok(MutableModule::from_interface(module))
+    MutableModule::from_ports(name, ports)
 }
 
 #[cfg(test)]
@@ -189,6 +161,9 @@ mod tests {
 
     #[test]
     fn generated_ports_cannot_shadow_one_another_or_disappear() {
+        for (name, scalar) in [("", "n"), ("Custom", ""), ("Custom", "\\")] {
+            assert!(task_shell(name, &task([port("scalar", scalar, "int", 32)])).is_err());
+        }
         for scalar in ["ap_start", "mem_offset", "m_axi_mem_RDATA", "input"] {
             let task = task([
                 typed_mmap_port("mem", "int*", 32),

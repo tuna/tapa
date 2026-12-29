@@ -573,6 +573,20 @@ pub fn parse_module(src: &str, selection: Selection<'_>) -> Result<VerilogModule
     Ok(parsed)
 }
 
+fn new_module(name: &str, ports: Vec<Port>, original: OriginalSource) -> VerilogModule {
+    VerilogModule {
+        name: name.into(),
+        fifos: Arc::default(),
+        leaf_ports: None,
+        parameters: Vec::new(),
+        ports,
+        signals: Vec::new(),
+        port_syntax: BTreeMap::new(),
+        signal_syntax: BTreeMap::new(),
+        original: original.into(),
+    }
+}
+
 fn extract_module(
     root: Node,
     module: Node,
@@ -588,24 +602,17 @@ fn extract_module(
         .substr_range(name)
         .filter(|_| keep_prefix)
         .map_or(0, |span| span.start);
-    let mut parsed = VerilogModule {
-        name: name.into(),
-        fifos: Arc::default(),
-        leaf_ports: None,
-        parameters: Vec::new(),
-        ports: Vec::new(),
-        signals: Vec::new(),
-        port_syntax: BTreeMap::new(),
-        signal_syntax: BTreeMap::new(),
-        original: OriginalSource {
+    let mut parsed = new_module(
+        name,
+        Vec::new(),
+        OriginalSource {
             text: source.clone(),
             alternatives: Vec::new(),
             body,
             declaration: start..tail_start,
             zero_driven: super::inspection::zero_driven(module, src),
-        }
-        .into(),
-    };
+        },
+    );
     let non_ansi = children_of(header).find(|n| n.kind() == "list_of_ports");
     // Attribute nodes precede their declarations. Carry their start across
     // comments so each declaration needs no backward scan over siblings.
@@ -662,6 +669,34 @@ fn extract_module(
 }
 
 impl VerilogModule {
+    /// Start a generated interface with uniquely named ports. Contextual
+    /// keywords and escaped identifiers require checking in their declaration.
+    pub(crate) fn generated(name: &str, ports: Vec<Port>) -> Result<Self, ParseError> {
+        let invalid = |message| parse_failure(Some(name), message);
+        let simple = |id: &str| tapa_ir::port::is_ascii_identifier(id) && !is_literal_token(id);
+        let mut seen = HashSet::with_capacity(ports.len());
+        let mut ordinary = simple(name);
+        for pin in &ports {
+            ordinary &= simple(&pin.name);
+            if !seen.insert(identifier(&pin.name)) {
+                return Err(invalid(format!("duplicate generated port `{}`", pin.name)));
+            }
+        }
+        if identifier(name).is_empty() || seen.contains("") {
+            return Err(invalid(crate::BuilderError::EmptyName.to_string()));
+        }
+        if !ordinary {
+            let pins = crate::port_declarations(&ports);
+            let parsed = Self::parse(&format!("module {name} (\n{pins});\nendmodule"))?;
+            if parsed.name != name || parsed.ports != ports {
+                return Err(invalid(
+                    "generated interface changed during parsing, check Verilog identifiers".into(),
+                ));
+            }
+        }
+        Ok(new_module(name, ports, OriginalSource::default()))
+    }
+
     fn same_ports(&self, other: &Self) -> bool {
         let left = Widths::new(&self.parameters);
         let right = Widths::new(&other.parameters);
@@ -734,6 +769,7 @@ impl VerilogModule {
     }
 
     /// Bridge external names to the existing pins in a copy of the parsed source.
+    /// A generated header has no source and returns [`ParseError::NoModuleFound`].
     /// Map each logical identifier consistently across header and body declarations.
     /// Return a fresh name for a renamed input or output and `None` to keep a pin.
     /// A separate backing declaration keeps the sign inherited from its

@@ -737,12 +737,18 @@ stay in the body with their port declarations. Declare variable inputs
 such as `input logic` in an ANSI header. Only standalone `wire` and `reg`
 declarations enter the editable signal list. A port with separate storage
 supplies its own width.
-Custom shells start from typed declarations with
-`MutableModule::from_interface`. For an upper task,
-`MutableModule::from_upper_task` also removes HLS controller artifacts
-and makes driven outputs nets. A top with AXI-Lite control rebuilds
-its internal signals. Neither path inherits wire drivers or register
-initializers from the original body.
+
+Custom RTL shells and local controllers start from typed ports with
+`MutableModule::from_ports`. Module and pin names must be nonempty.
+Each pin must have a unique Verilog identifier. The builder checks
+contextual keywords and unusual spellings in the full declaration.
+A generated shell has no original source for `with_port_aliases`.
+
+`MutableModule::from_interface` rebuilds an existing interface. For an
+upper task, `MutableModule::from_upper_task` also removes HLS controller
+artifacts and makes driven outputs nets. A top with AXI-Lite control
+rebuilds its internal signals. Neither path inherits wire drivers or
+register initializers from the original body.
 
 ### Coordinate launch and completion
 

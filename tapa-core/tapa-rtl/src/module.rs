@@ -10,10 +10,8 @@ use crate::parser;
 use crate::port::{Direction, Port};
 use crate::signal::{Signal, SignalKind};
 
-/// A parsed Verilog module interface.
-///
-/// Contains all interface elements extracted from a TAPA-generated
-/// Verilog module: ports, parameters, signals, and the raw source text.
+/// A Verilog interface with its ports, parameters and signals.
+/// Parsed modules also retain their original source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerilogModule {
     pub name: String,
@@ -38,7 +36,7 @@ pub struct VerilogModule {
 
 /// Source boundaries and driver proofs come from the original syntax tree
 /// and stay shared across clones and interface edits.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OriginalSource {
     pub(crate) text: Arc<str>,
     // Only conditional task declarations can share a selected name.
@@ -96,6 +94,7 @@ impl VerilogModule {
     }
 
     /// The original Verilog source, including later modules and trailing text.
+    /// A generated interface has no original source.
     /// Parse a new source to replace it, or use [`crate::mutation::MutableModule`]
     /// to edit the interface and body while preserving the remaining source.
     #[must_use]

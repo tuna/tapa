@@ -22,7 +22,7 @@ struct Assignment {
     rhs: Expr,
 }
 
-/// A parsed interface, editable body and generated logic.
+/// A typed interface, editable body and generated logic.
 #[derive(Clone)]
 pub struct MutableModule {
     /// Parsed declarations. Use `declarations` to check and append new ones.
@@ -206,6 +206,11 @@ fn conflict(name: &str, existing: &impl ToString, required: &impl ToString) -> B
 }
 
 impl MutableModule {
+    /// Build a fresh module from typed ports without retaining source text.
+    pub fn from_ports(name: &str, ports: Vec<Port>) -> Result<Self, crate::ParseError> {
+        VerilogModule::generated(name, ports).map(Self::from_interface)
+    }
+
     /// Create a mutable module from a parsed `VerilogModule`.
     ///
     /// Preserve leading declaration qualifiers, dimensions and initializers
@@ -907,7 +912,13 @@ wire signed [3:0] debug = sum;"#
     fn emit_folds_added_output_reg_port_declarations() {
         let module =
             VerilogModule::parse("module Generated(input \\clk[0] , input d);\nendmodule").unwrap();
+        let generated = MutableModule::from_ports(&module.name, module.ports.clone()).unwrap();
+        assert!(matches!(
+            generated.inner.with_port_aliases(|_| None),
+            Err(crate::ParseError::NoModuleFound)
+        ));
         let mut mm = MutableModule::from_parsed(module);
+        assert_eq!(generated.emit().unwrap(), mm.emit().unwrap());
         let mut pins = mm.declarations();
         pins.add_port(Port::new("child_ap_start", Direction::Output, None))
             .unwrap();
