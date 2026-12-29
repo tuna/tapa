@@ -245,11 +245,13 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             let (global_name, flat_index, next) = if let Some(leaves) = top.tasks.get_mut(child) {
                 // Only explicit names nested below the top need a scope.
                 let leaf = TaskInstance {
-                    name: if at_top {
-                        instance.name.clone()
-                    } else {
-                        instance.name.as_deref().map(|name| qualify(path, name))
-                    },
+                    name: instance.explicit_name().map(|name| {
+                        if at_top {
+                            name.to_owned()
+                        } else {
+                            qualify(path, name)
+                        }
+                    }),
                     args: scoped_args(instance, global, bindings),
                     ..*instance
                 };

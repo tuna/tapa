@@ -168,11 +168,15 @@ impl TaskInstance {
             .filter(move |&channel| joined || channel != ControlChannel::Completion)
     }
 
-    /// Return the explicit instance name, or `{definition_name}_{index}`
-    /// when the invoke was written without a name.
+    // An empty label in a saved graph means unnamed, as for invoke(f, "").
+    pub(crate) fn explicit_name(&self) -> Option<&str> {
+        self.name.as_deref().filter(|name| !name.is_empty())
+    }
+
+    /// Return the nonempty label or the default `{definition_name}_{index}`.
     #[must_use]
     pub fn canonical_name(&self, definition_name: &str, index: usize) -> Cow<'_, str> {
-        self.name.as_deref().map_or_else(
+        self.explicit_name().map_or_else(
             || Cow::Owned(format!("{definition_name}_{index}")),
             Cow::Borrowed,
         )

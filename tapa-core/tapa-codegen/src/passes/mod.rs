@@ -54,12 +54,7 @@ fn plan_children<'a>(
         children.push((call, instance.canonical_name(definition, i)));
     }
     let mut instances = HashMap::with_capacity(children.len());
-    for ((child_name, index, _), logical) in &children {
-        if logical.is_empty() {
-            return Err(CodegenError::InvalidChildInstanceNames(format!(
-                "task `{task_name}`: `{child_name}` instance {index} has an empty RTL name"
-            )));
-        }
+    for (_, logical) in &children {
         if let Some(previous) = instances.insert(rtl_identifier(logical), logical.as_ref()) {
             return Err(CodegenError::InvalidChildInstanceNames(format!(
                 "task `{task_name}`: `{previous}` and `{logical}` both produce RTL identifier `{}`",

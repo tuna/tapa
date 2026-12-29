@@ -398,18 +398,17 @@ fn an_empty_instance_name_keeps_its_own_stream_bindings() {
 }
 
 #[test]
-fn nested_empty_names_follow_the_physical_fifo_in_both_expansion_orders() {
+fn unnamed_scopes_keep_the_same_fifo_under_both_expansion_orders() {
     let mut g = vadd_graph(64);
     g.tasks.get_mut("Add").unwrap().ports[0].aie_plio = Some(32);
     let args = json!({"n": arg("n", "scalar")});
     let mid = json!({"Mid": [{"name": "", "args": args}]});
     wrap_top(&mut g, "Mid", SynthTarget::Hls, mid);
-    // A has already lifted Mid when Top expands A. Top lifts Z before
-    // expanding Mid, so its empty name still has a prefix. The two paths
-    // share every local name but reach different physical FIFOs.
+    // Mid expands before Z but after A. Both must bind their own
+    // Mid_0 in the host plan, the PL ports and the PLIO width requests.
     let parents = json!({
-        "A": [{"name": "scope", "position": 1, "args": args}],
-        "Z": [{"name": "scope", "args": args}]
+        "A": [{"position": 1, "args": args}],
+        "Z": [{"args": args}]
     });
     wrap_top(&mut g, "A", SynthTarget::Hls, parents);
     g.tasks.insert("Z".into(), g.tasks["A"].clone());
@@ -421,13 +420,14 @@ fn nested_empty_names_follow_the_physical_fifo_in_both_expansion_orders() {
     let ([z, a], []) = calls[1..].as_chunks::<5>() else {
         panic!("expected two nested vadds: {calls:?}");
     };
-    for (body, fifo) in [(z, "scope__a_q"), (a, "scope_a_q")] {
-        let [_, _, HostTask::Pl { streams: sent }, HostTask::Aie {
+    for (body, fifo) in [(z, "Z_0_Mid_0_a_q"), (a, "A_0_Mid_0_a_q")] {
+        let [_, HostTask::Inline { name, .. }, HostTask::Pl { streams: sent }, HostTask::Aie {
             streams: received, ..
         }, _] = body
         else {
             panic!("unexpected host body: {body:?}");
         };
+        assert_eq!(name, "Mid_0");
         assert_eq!(sent[0].as_deref(), Some(fifo));
         assert_eq!(received[0].as_deref(), Some(fifo));
         assert_eq!(pl.tasks["Top"].port(fifo).unwrap().aie_plio, Some(32));

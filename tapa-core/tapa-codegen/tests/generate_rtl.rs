@@ -26,10 +26,10 @@ fn child_design(calls: Value) -> tapa_ir::Design {
 
 #[test]
 fn test_generate_rtl_simple_design() {
-    let prog = child_design(json!([{"args": {}}]));
+    let prog = child_design(json!([{"args": {}}, {"name": "", "args": {}}]));
     let manifest = run_manifest(prog, &[&stub("top"), &stub("child")]);
 
-    rtl_file(&manifest, "top.v").assert_contains(&["child child_0"]);
+    rtl_file(&manifest, "top.v").assert_contains(&["child child_0", "child child_1"]);
     rtl_file(&manifest, "top_fsm.v").assert_contains(&[
         "__tapa_state",
         "__tapa_start_q",
@@ -166,18 +166,6 @@ fn child_names_that_are_verilog_tokens_keep_their_identity() {
     rtl_file(&manifest, "top.v")
         .assert_contains(&["child \\wire (", "child \\$worker ("])
         .assert_excludes(&[" $worker__"]);
-}
-
-#[test]
-fn empty_physical_child_name_is_diagnosed_before_mutation() {
-    let mut prog = child_design(json!([{"name": "", "args": {}}]));
-    prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
-    prog.validate().unwrap();
-    reject(
-        &prepare(prog, &[&stub("top"), &stub("child")]),
-        None,
-        &["task `top`", "`child` instance 0", "empty RTL name"],
-    );
 }
 
 #[test]

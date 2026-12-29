@@ -554,12 +554,11 @@ impl AiePartition {
         // Keep both spellings of the path through the last retained scope.
         // A mixed scope joins the next retained name before sanitization.
         let root = (0, IdentifierPrefix::default());
-        let path = LiftedPath::root(&graph.top);
         visit_instances(
             host_calls(&mut tasks, &graph.top, top, String::new())?,
-            (None, path, root, None),
-            |(owner, path, prefix, bindings), (name, index, call)| {
-                scope.truncate(path.end);
+            (None, 0, root, None),
+            |(owner, end, prefix, bindings), (name, index, call)| {
+                scope.truncate(*end);
                 let (start, parent) = *prefix;
                 let def = task(graph, name)?;
                 let local = || call.canonical_name(name, index);
@@ -574,7 +573,7 @@ impl AiePartition {
                         .collect();
                     let local = local();
                     let inlined = body.inlined().then_some(def);
-                    let path = path.enter(&mut scope, name, &local, inlined.is_some());
+                    append_scope(&mut scope, &local);
                     let calls = host_calls(&mut tasks, name, def, local.into_owned())?;
                     let prefix = if inlined.is_some() || memories.is_empty() {
                         *prefix
@@ -584,7 +583,7 @@ impl AiePartition {
                         let next_start = scope.len() + usize::from(!scope.is_empty());
                         (next_start, parent.append(&mut kernel, &scope[start..]))
                     };
-                    return Ok(Some((calls, (inlined, path, prefix, Some(next)))));
+                    return Ok(Some((calls, (inlined, scope.len(), prefix, Some(next)))));
                 }
 
                 // Host slots follow formal parameter order and ascending lane
@@ -1155,9 +1154,9 @@ impl AiePartition {
         let mut path = String::new();
         visit_instances(
             top.invocations(),
-            (LiftedPath::root(&graph.top), None, None),
-            |(scope, owner, bindings), (child, index, instance)| {
-                path.truncate(scope.end);
+            (0, None, None),
+            |(end, owner, bindings), (child, index, instance)| {
+                path.truncate(*end);
                 let def = task(graph, child)?;
                 let mut next = BTreeMap::new();
                 for (port, arg) in &instance.args {
@@ -1182,8 +1181,8 @@ impl AiePartition {
                     return Ok(None);
                 }
                 let name = instance.canonical_name(child, index);
-                let scope = scope.enter(&mut path, child, &name, body.inlined());
-                Ok(Some((def.invocations(), (scope, local, Some(next)))))
+                append_scope(&mut path, &name);
+                Ok(Some((def.invocations(), (path.len(), local, Some(next)))))
             },
         )?;
         for (index, (bits, _)) in requests {
@@ -1294,41 +1293,6 @@ fn host_calls<'g>(
         invokes,
     });
     Ok(calls.into_iter().flatten())
-}
-
-/// The suffix at `start..end` is being joined within `owner`. A source
-/// walk entering a body that expanded separately starts a fresh suffix,
-/// even when its full path already has a prefix.
-#[derive(Clone, Copy)]
-struct LiftedPath<'g> {
-    owner: &'g str,
-    start: usize,
-    end: usize,
-}
-
-impl<'g> LiftedPath<'g> {
-    fn root(owner: &'g str) -> Self {
-        Self {
-            owner,
-            start: 0,
-            end: 0,
-        }
-    }
-
-    fn enter(mut self, path: &mut String, child: &'g str, name: &str, inline: bool) -> Self {
-        // Joining an empty mixed name at the start of a body leaves
-        // its children unprefixed, just like scoped_name("", child).
-        if !inline || self.start != self.end || !name.is_empty() {
-            append_scope(path, name);
-        }
-        self.end = path.len();
-        // A child earlier in name order was expanded under its own root.
-        if !inline || child < self.owner {
-            self.owner = child;
-            self.start = self.end;
-        }
-        self
-    }
 }
 
 /// Only the root sees every crossing. Nested calls receive their bound

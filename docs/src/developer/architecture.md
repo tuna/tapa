@@ -441,8 +441,9 @@ follows invocation order or, in a flattened hierarchy, the original
 non-root occurrences. Scalar and address wires have distinct suffixes.
 Private names may change when an unrelated declaration changes.
 
-Physical instance names must be nonempty and match the floorplan and
-XDC. Omit a saved call's `name` for the default. RTL escapes names that
+RTL, floorplanning and XDC use the same nonempty instance name.
+A saved call with an omitted or empty `name` gets `<task>_<index>`,
+just like a C++ invoke with an empty literal. RTL escapes names that
 start with `$` or match a literal token in the SystemVerilog grammar.
 Escaping preserves identity. A conflicting fixed declaration is an error.
 
@@ -1552,10 +1553,9 @@ the full source path from these names. Each PL or AI Engine call lists
 stream arguments in declaration order, expanding each bundle in ascending
 channel order. A slot holds the PLIO name for a crossing and `null` for
 a private stream. The top resolves names against the crossing table.
-Nested tasks use their own bindings even when the instance name is empty.
-For an explicitly empty instance name in a saved graph, the position
-of a separator depends on which body expands first. The host plan and
-PLIO width checks join names in the same order as the physical projection.
+Nested tasks use their own bindings. The host plan, PLIO width checks
+and physical projection join the same instance names with underscores,
+independent of which body expands first.
 All width requests along a crossing must agree, including requests on
 inlined ports.
 Each recorded `async_mmap` has one binding at its parameter index.
