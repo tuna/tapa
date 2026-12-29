@@ -78,10 +78,6 @@ impl CosimRing {
             .collect()
     }
 
-    pub(super) fn index(&self) -> u32 {
-        self.layout.index
-    }
-
     pub(super) fn bind(&mut self, path: &str) {
         self.path = Some(path.to_owned());
     }

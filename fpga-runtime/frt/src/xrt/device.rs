@@ -7,11 +7,10 @@ use super::metadata::{
 };
 use super::pl_control::PlControl;
 use super::rings::{self, Check, XrtRing};
-use crate::device::{mmap_name, scalar_width, Device, ExecutionState, HostBuffer};
+use crate::device::{Bindings, Device, ExecutionState, HostBuffer, Port};
 use crate::error::{FrtError, Result};
-use crate::host_frames::FrameQueue;
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
-use frt_cosim::metadata::{scalar_register, ArgKind, ArgSpec};
+use frt_cosim::metadata::{scalar_register, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::env_non_empty;
 use std::collections::HashMap;
@@ -23,10 +22,9 @@ use std::time::Instant;
 
 use crate::elapsed_ns;
 
-/// A host buffer and the XRT buffer object the kernel sees. Staged
-/// bindings copy between host storage and XRT-owned memory on transfer.
-struct BufferBinding {
-    host: HostBuffer,
+/// A staged object copies between host and XRT storage on transfer.
+struct BufferObject {
+    index: u32,
     bo: Owned,
     staged: bool,
 }
@@ -48,14 +46,12 @@ struct Graph {
 const USER_PTR_ALIGNMENT: usize = 4096;
 
 pub struct XrtDevice {
-    /// Kernel arguments in ID order, excluding registers owned by the rings.
-    args: Vec<ArgSpec>,
     // Fields drop in declaration order. Close the run before its buffers,
     // then join the ring pumps before closing the kernel and device.
     graph: Option<Graph>,
     run: Owned,
     scalars: Scalars,
-    buffers: HashMap<u32, BufferBinding>,
+    bindings: Bindings<BufferObject>,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<XrtRing>,
     kernel: Arc<Kernel>,
@@ -142,30 +138,8 @@ impl XrtDevice {
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
         let ring_args = frt_cosim::metadata::ring_args(&meta.args);
-        let (kernel, run) =
-            api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
-        let mut this = Self {
-            args: Vec::new(),
-            kernel: Arc::new(kernel),
-            run,
-            graph: None,
-            scalars: Scalars::new(),
-            buffers: HashMap::new(),
-            rings: Vec::with_capacity(ring_args.len()),
-            execution_state: ExecutionState::Idle,
-            unconfirmed: false,
-        };
-        let mut user_args = meta.args.len();
-        for arg in &meta.args {
-            let Some(&registers) = ring_args.get(&arg.id) else {
-                continue;
-            };
-            user_args -= registers.len();
-            let ring = XrtRing::open(&this.kernel, &this.run, arg, registers)?;
-            this.rings.push(ring);
-        }
-        this.args = meta.args;
-        this.args.truncate(user_args);
+        let handles = api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
+        let mut this = Self::from_kernel(handles, &meta.args, &ring_args)?;
         if let Some(graph) = parse_aie_graph(bytes)? {
             let control = if meta.aie_pl_control {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)
@@ -181,12 +155,34 @@ impl XrtDevice {
         Ok(this)
     }
 
-    fn ring(&self, index: u32) -> Option<&FrameQueue> {
-        let at = self
-            .rings
-            .binary_search_by_key(&index, |ring| ring.pump.layout.index)
-            .ok()?;
-        Some(&self.rings[at].pump.frames)
+    fn from_kernel(
+        handles: (Kernel, Owned),
+        args: &[ArgSpec],
+        controls: &HashMap<u32, [&ArgSpec; 3]>,
+    ) -> Result<Self> {
+        // Drop the run before any opened ring if a later binding fails.
+        let mut rings = Vec::with_capacity(controls.len());
+        let kernel = Arc::new(handles.0);
+        let run = handles.1;
+        let end = args.len() - 3 * controls.len();
+        let bindings = Bindings::new(&args[..end], |arg, slots| {
+            let Some(&regs) = controls.get(&arg.id) else {
+                return Ok(slots.reserve_buffer());
+            };
+            let slot = Port::Ring(rings.len() as u32);
+            rings.push(XrtRing::open(&kernel, &run, arg, regs)?);
+            Ok(slot)
+        })?;
+        Ok(Self {
+            kernel,
+            run,
+            bindings,
+            rings,
+            graph: None,
+            scalars: Scalars::new(),
+            execution_state: ExecutionState::Idle,
+            unconfirmed: false,
+        })
     }
 
     /// Start the graph with the same scalar bindings the PL kernel sees.
@@ -257,7 +253,7 @@ impl XrtDevice {
     fn end_run(&mut self, elapsed: u64, completed: bool) -> Result<()> {
         if !completed && matches!(self.execution_state, ExecutionState::Running(_)) {
             self.unconfirmed = true;
-            self.schedule_readback(false);
+            self.bindings.schedule_readback(false);
         }
         self.execution_state = ExecutionState::Finished(elapsed);
         self.stop_graph(completed)
@@ -282,19 +278,14 @@ impl XrtDevice {
         Ok(true)
     }
 
-    fn schedule_readback(&mut self, pending: bool) {
-        for binding in self.buffers.values_mut() {
-            binding.host.readback = pending;
-        }
-    }
-
     fn copy_back(&self, deferred: bool) -> Result<()> {
         let api = self.kernel.api();
-        for (index, binding) in &self.buffers {
-            if deferred && !binding.host.readback {
+        for (host, binding) in self.bindings.buffers.iter().flatten() {
+            let index = binding.index;
+            if deferred && !host.readback {
                 continue;
             }
-            let Some((ptr, bytes)) = binding.host.download() else {
+            let Some((ptr, bytes)) = host.download() else {
                 continue;
             };
             // SAFETY: live buffer handle of `bytes` bytes.
@@ -422,7 +413,7 @@ fn emconfig_ready(dir: &Path, platform: &str) -> bool {
 
 impl Device for XrtDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        let width = scalar_width(&self.args, index)?;
+        let width = self.bindings.scalar_width(index)?;
         // Check the full width at launch, in argument order.
         self.scalars.insert(index, scalar_register(width, value));
         Ok(())
@@ -430,7 +421,7 @@ impl Device for XrtDevice {
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.check_reuse("change a buffer")?;
-        mmap_name(&self.args, index, |arg| self.ring(arg.id).is_some())?;
+        let (_, slot) = self.bindings.buffer(index)?;
         let (ptr, bytes) = host.raw_parts();
         let kernel = &self.kernel;
         let api = kernel.api();
@@ -455,28 +446,28 @@ impl Device for XrtDevice {
         // the argument it is bound to, and `write_to_device` runs first.
         let rc = kernel.bind_buffer(&self.run, arg, &bo);
         check(rc, format_args!("bind argument {index}"))?;
-        self.buffers
-            .insert(index, BufferBinding { host, bo, staged });
+        *slot = Some((host, BufferObject { index, bo, staged }));
         Ok(())
     }
 
     fn set_stream_arg(&mut self, index: u32, shm_path: &str) -> Result<()> {
         // The pump can be partway through draining a frame to this queue.
         self.check_reuse("change a stream binding")?;
-        let ring = self.ring(index).ok_or_else(|| {
-            FrtError::MetadataParse(format!(
+        let Some((_, Port::Ring(slot))) = self.bindings.port(index) else {
+            return Err(FrtError::MetadataParse(format!(
                 "XRT requires a top-level frame ring for stream argument {index}"
-            ))
-        })?;
-        ring.bind(shm_path);
+            )));
+        };
+        self.rings[slot as usize].pump.frames.bind(shm_path);
         Ok(())
     }
 
     fn write_to_device(&mut self) -> Result<()> {
         self.check_reuse("upload buffers")?;
         let api = self.kernel.api();
-        for (index, binding) in &self.buffers {
-            let Some((ptr, bytes)) = binding.host.upload() else {
+        for (host, binding) in self.bindings.buffers.iter().flatten() {
+            let index = binding.index;
+            let Some((ptr, bytes)) = host.upload() else {
                 continue;
             };
             if binding.staged {
@@ -495,7 +486,7 @@ impl Device for XrtDevice {
         if matches!(self.execution_state, ExecutionState::Running(_)) {
             // The host's stream tasks run alongside the kernel until it is
             // done; `finish` copies back then.
-            self.schedule_readback(true);
+            self.bindings.schedule_readback(true);
             return Ok(());
         }
         self.check_reuse("download buffers")?;
@@ -504,11 +495,11 @@ impl Device for XrtDevice {
 
     fn exec(&mut self) -> Result<()> {
         self.check_reuse("start the kernel again")?;
-        for arg in &self.args {
-            match arg.kind {
-                ArgKind::Scalar { width } => {
-                    let index = arg_index(arg.id)?;
-                    let bytes = self.scalars.entry(arg.id).or_default();
+        for &(id, port) in &self.bindings.args {
+            match port {
+                Port::Scalar(width) => {
+                    let index = arg_index(id)?;
+                    let bytes = self.scalars.entry(id).or_default();
                     let n = width.div_ceil(8);
                     if n as usize > bytes.len() {
                         return Err(FrtError::Xrt(format!(
@@ -519,20 +510,14 @@ impl Device for XrtDevice {
                     let rc = self.kernel.bind_scalar(&self.run, index, bytes);
                     check(rc, format_args!("set scalar argument {index}"))?;
                 }
-                ArgKind::Mmap { .. } => {
-                    // Already bound by `set_buffer_arg` or `set_stream_arg`;
-                    // only its presence still needs checking here.
-                    let bound = self.buffers.contains_key(&arg.id)
-                        || self.ring(arg.id).is_some_and(FrameQueue::is_bound);
-                    if !bound {
-                        return Err(FrtError::MetadataParse(format!(
-                            "missing mmap arg binding for id {}",
-                            arg.id
-                        )));
-                    }
+                Port::Stream => {}
+                Port::Buffer(slot) if self.bindings.buffers[slot as usize].is_some() => {}
+                Port::Ring(slot) if self.rings[slot as usize].pump.frames.is_bound() => {}
+                Port::Buffer(_) | Port::Ring(_) => {
+                    return Err(FrtError::MetadataParse(format!(
+                        "missing mmap arg binding for id {id}"
+                    )))
                 }
-                // Wired inside the device (an AI Engine PLIO, say).
-                ArgKind::Stream { .. } => {}
             }
         }
         // The graph runs first: it consumes the PL kernel's streams.
@@ -544,7 +529,7 @@ impl Device for XrtDevice {
             return Err(error);
         }
         // The new kernel run has no readback request of its own yet.
-        self.schedule_readback(false);
+        self.bindings.schedule_readback(false);
         self.execution_state = ExecutionState::Running(Instant::now());
         for ring in &mut self.rings {
             ring.start()?;
@@ -556,7 +541,7 @@ impl Device for XrtDevice {
         self.advance(Check::Wait)?;
         let result = self.copy_back(true);
         // A failed transfer also consumes the request for this run.
-        self.schedule_readback(false);
+        self.bindings.schedule_readback(false);
         result
     }
 
@@ -612,35 +597,26 @@ fn current_username(uid: libc::uid_t) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{emulation_mode_env_value, ArgSpec, Scalars, XrtDevice};
-    use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
+    use super::{emulation_mode_env_value, ArgSpec, XrtDevice};
+    use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::fixtures::{mmap, scalar};
     use crate::xrt::fake::{Fake, API};
     use frt_cosim::metadata::kernel_xml::XclbinTarget;
 
-    fn fake_device(fake: &'static Fake, args: Vec<ArgSpec>) -> XrtDevice {
-        let (kernel, run) = API
+    fn fake_device(fake: &'static Fake, args: &[ArgSpec]) -> XrtDevice {
+        let handles = API
             .kernel_run(&fake.device(), &[0; 16], "test", false)
             .expect("kernel");
-        XrtDevice {
-            args,
-            kernel: std::sync::Arc::new(kernel),
-            run,
-            graph: None,
-            scalars: Scalars::new(),
-            buffers: std::collections::HashMap::new(),
-            rings: Vec::new(),
-            execution_state: ExecutionState::Idle,
-            unconfirmed: false,
-        }
+        XrtDevice::from_kernel(handles, args, &frt_cosim::metadata::ring_args(args)).unwrap()
     }
 
     fn check_ring_release(failed: bool) {
         let fake = Fake::leak();
-        let mut device = fake_device(fake, vec![mmap(0, "out", 8)]);
+        let mut device = fake_device(fake, &[]);
         let ring = fake.output_ring(&API).expect("open");
         fake.set_register(ring.pump.layout.kernel_frames, 1);
         device.rings.push(ring);
+        device.bindings.args.push((0, super::Port::Ring(0)));
         // The kernel is done, but the host queue holds only half its frame.
         let queue = frt_shm::SharedMemoryQueue::create("xrt_bound", 1, 2).expect("queue");
         device
@@ -680,7 +656,7 @@ mod tests {
     fn host_cancellation_does_not_release_an_active_xrt_command() {
         let mut byte = 1;
         let fake = Fake::leak();
-        let mut device = fake_device(fake, vec![mmap(0, "a", 8)]);
+        let mut device = fake_device(fake, &[mmap(0, "a", 8)]);
         let ptr = &raw mut byte;
         // SAFETY: the byte outlives the device and is idle during transfers.
         let output =
@@ -710,7 +686,7 @@ mod tests {
     fn a_zero_length_buffer_binds_a_placeholder_no_transfer_touches() {
         let mut output = 0u8;
         let fake = Fake::leak();
-        let mut device = fake_device(fake, vec![mmap(0, "a", 32)]);
+        let mut device = fake_device(fake, &[mmap(0, "a", 32)]);
         // Invalid slots must fail before the first driver call.
         device
             .set_scalar_arg(0, &[1])
@@ -788,13 +764,13 @@ mod tests {
         let fake = Fake::leak();
         let mut sample = scalar(1, "sample", 32);
         sample.host_type = "float".into();
-        let args = vec![
+        let args = [
             sample,
             scalar(2, "signed", 12),
             scalar(3, "zero", 64),
             scalar(4, "wide", 128),
         ];
-        let mut device = fake_device(fake, args);
+        let mut device = fake_device(fake, &args);
         // Promoting a float and narrowing it again can quiet a signaling NaN.
         device
             .set_scalar_arg(1, &0x7f80_0001u32.to_le_bytes())

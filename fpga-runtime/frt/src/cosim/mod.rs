@@ -1,6 +1,4 @@
-use crate::device::{
-    argument, mmap_name, scalar_width, Device, HostBuffer, HostRing, StreamVisitor,
-};
+use crate::device::{argument, Bindings, Device, HostBuffer, HostRing, Port, StreamVisitor};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -67,7 +65,7 @@ pub struct CosimDevice {
     temporary_dirs: [Option<tempfile::TempDir>; 2],
     setup_only: bool,
     timeout_seconds: Option<u64>,
-    pending_buffers: HashMap<String, HostBuffer>,
+    bindings: Bindings<usize>,
     simulation_state: SimulationState,
     /// The top's frame arguments in device memory (see `rings`).
     rings: Vec<CosimRing>,
@@ -104,6 +102,7 @@ impl CosimDevice {
             (ctx, rings, Some(runner))
         };
         Ok(Self {
+            bindings: Self::bindings(&spec)?,
             spec,
             ctx,
             runner,
@@ -111,28 +110,43 @@ impl CosimDevice {
             temporary_dirs: [temp_tb, Some(extract_dir)],
             setup_only,
             timeout_seconds,
-            pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
             rings,
+        })
+    }
+
+    fn bindings(spec: &KernelSpec) -> Result<Bindings<usize>> {
+        // Several XML IDs may name the same physical segment, even on
+        // different buses. Protect every alias of a ring from replacement.
+        let mut names = HashMap::new();
+        for (at, &(id, _)) in spec.rings.iter().enumerate() {
+            if let Some(arg) = argument(&spec.args, id) {
+                names.insert(arg.name.as_str(), Port::Ring(at as u32));
+            }
+        }
+        Bindings::new(&spec.args, |arg, slots| {
+            Ok(*names
+                .entry(&arg.name)
+                .or_insert_with(|| slots.reserve_buffer()))
         })
     }
 
     /// A new launch supersedes any read scheduled on a finished run,
     /// including a run whose error prevented the copy at finish.
     fn record_launch(&mut self, state: SimulationState) {
-        for host in self.pending_buffers.values_mut() {
-            host.readback = false;
-        }
+        self.bindings.schedule_readback(false);
         self.simulation_state = state;
     }
 
     fn copy_back_to_host(&mut self) {
-        for (name, host) in &mut self.pending_buffers {
+        for (host, pos) in self.bindings.buffers.iter_mut().flatten() {
             if !std::mem::take(&mut host.readback) {
                 continue;
             }
             if let Some(output) = host.output() {
-                let data = self.ctx.buffers[name].segment.as_slice();
+                let data = self.ctx.buffers[&self.spec.args[*pos].name]
+                    .segment
+                    .as_slice();
                 output.write_copy_of_slice(&data[..output.len()]);
             }
         }
@@ -442,7 +456,7 @@ fn dpi_library_name(variant: &str) -> String {
 
 impl Device for CosimDevice {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        scalar_width(&self.spec.args, index)?;
+        self.bindings.scalar_width(index)?;
         self.ctx.scalars.insert(index, value.to_vec());
         Ok(())
     }
@@ -453,15 +467,8 @@ impl Device for CosimDevice {
         if self.runner.is_some() {
             self.simulation_state.ensure_idle("change a buffer")?;
         }
-        // The segment is keyed by its physical argument name. Another XML
-        // index can name that same mapping, even on a different AXI port.
-        let args = &self.spec.args;
-        let name = mmap_name(args, index, |arg| {
-            self.spec
-                .rings
-                .iter()
-                .any(|&(id, _)| argument(args, id).is_some_and(|ring| ring.name == arg.name))
-        })?;
+        let (pos, slot) = self.bindings.buffer(index)?;
+        let name = &self.spec.args[pos].name;
         if self.runner.is_some() {
             self.ctx
                 .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
@@ -476,7 +483,7 @@ impl Device for CosimDevice {
                 )));
             }
         }
-        self.pending_buffers.insert(name.to_owned(), host);
+        *slot = Some((host, pos));
         Ok(())
     }
 
@@ -515,17 +522,22 @@ impl Device for CosimDevice {
         if shm_path.is_empty() {
             return Ok(());
         }
-        if let Ok(at) = self.rings.binary_search_by_key(&index, CosimRing::index) {
-            self.rings[at].bind(shm_path);
-            return Ok(());
-        }
-        if let Some(arg) = argument(&self.spec.args, index).filter(|arg| is_stream(arg)) {
-            // Resume reopens buffers only. The recorded stream paths were
-            // checked against the kernel when the device was opened.
-            if self.runner.is_some() {
-                self.ctx.bind_stream_path(&arg.name, shm_path)?;
+        match self.bindings.port(index) {
+            Some((_, Port::Ring(slot)))
+                if self.runner.is_some() && self.spec.rings[slot as usize].0 == index =>
+            {
+                self.rings[slot as usize].bind(shm_path);
+                return Ok(());
             }
-            return Ok(());
+            Some((pos, Port::Stream)) => {
+                // Resume checked the recorded streams when opening the device.
+                if self.runner.is_some() {
+                    self.ctx
+                        .bind_stream_path(&self.spec.args[pos].name, shm_path)?;
+                }
+                return Ok(());
+            }
+            _ => {}
         }
         if self.runner.is_none() {
             return Err(FrtError::ResumeStreamBinding(format!(
@@ -546,8 +558,9 @@ impl Device for CosimDevice {
             return Ok(());
         }
         self.simulation_state.ensure_idle("upload buffers")?;
-        for (name, host) in &self.pending_buffers {
+        for (host, pos) in self.bindings.buffers.iter().flatten() {
             if let Some(data) = host.input() {
+                let name = &self.spec.args[*pos].name;
                 let buffer = self.ctx.buffers.get_mut(name).expect("bound buffer");
                 buffer.segment.as_mut_slice()[..data.len()].copy_from_slice(data);
             }
@@ -556,9 +569,7 @@ impl Device for CosimDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        for host in self.pending_buffers.values_mut() {
-            host.readback = true;
-        }
+        self.bindings.schedule_readback(true);
         if !self.simulation_state.active() {
             self.copy_back_to_host();
         }
@@ -712,6 +723,7 @@ mod tests {
     fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
         let (tb_dir, temp_tb) = make_tb_dir(None, false).expect("create temp dir");
         CosimDevice {
+            bindings: CosimDevice::bindings(&spec).expect("bindings"),
             ctx: CosimContext::new(&spec).expect("create cosim context"),
             rings: CosimRing::of(&spec).expect("ring"),
             spec,
@@ -723,7 +735,6 @@ mod tests {
             ],
             setup_only: false,
             timeout_seconds: None,
-            pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
         }
     }
@@ -1059,8 +1070,17 @@ mod tests {
     #[test]
     fn a_frame_ring_cannot_be_replaced_with_a_host_buffer() {
         let mut word = 0;
-        let mut dev = device(output_ring(), 0.01);
-        dev.spec.args.push(mmap(7, "buf0", 32));
+        let mut spec = output_ring();
+        // Give the same segment a second XML id before the appended controls.
+        for arg in &mut spec.args {
+            arg.id += 7;
+        }
+        spec.rings[0].0 = 7;
+        spec.args.insert(0, mmap(0, "buf0", 32));
+        let mut dev = device(spec, 0.01);
+        dev.set_stream_arg(0, "q")
+            .expect_err("alias is not the ring");
+        dev.set_stream_arg(7, "q").expect("ring");
         let path = dev.ctx.buffers["buf0"].segment.path().to_owned();
         for index in [0, 7] {
             // SAFETY: the word outlives the device and is idle during transfers.
@@ -1069,7 +1089,7 @@ mod tests {
                 .expect_err("ring storage belongs to the pump");
         }
         assert_eq!(dev.ctx.buffers["buf0"].segment.path(), path);
-        assert!(dev.pending_buffers.is_empty());
+        assert!(dev.bindings.buffers.is_empty());
     }
 
     #[test]
@@ -1139,7 +1159,10 @@ mod tests {
     #[test]
     fn resume_from_post_sim_defers_copyback_until_finish() {
         let (mut host_word, mut previous, mut replacement) = (10u32, 77u32, 87u32);
-        let mut dev = device(kernel(vec![buf0(), mmap(1, "other", 32)]), 0.01);
+        let mut dev = device(
+            kernel(vec![buf0(), mmap(1, "other", 32), mmap(7, "other", 32)]),
+            0.01,
+        );
         dev.runner = None;
         for name in ["buf0", "other"] {
             dev.ctx.resize_buffer(name, 4).unwrap();
@@ -1159,21 +1182,32 @@ mod tests {
         assert!(dev.is_finished().expect("resumed simulation is complete"));
         assert_eq!(host_word, 10, "polling must not copy back a scheduled read");
         assert_eq!(dev.compute_ns(), 0, "resume does not execute a simulator");
-        bind(&mut dev, 1, &raw mut replacement);
+        bind(&mut dev, 7, &raw mut replacement);
         dev.finish().expect("finish resume-from-post-sim");
         assert_eq!((host_word, previous, replacement), (42, 77, 87));
     }
 
     #[test]
-    fn read_from_device_copies_back_immediately_when_idle() {
-        let mut host_word = 10u32;
-        let mut dev = device(kernel(vec![buf0()]), 0.01);
-        // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut host_word) };
-        dev.set_buffer_arg(0, buffer).expect("set buffer");
+    fn idle_readback_copies_overlapping_outputs_in_first_argument_order() {
+        let (mut host_word, mut old) = (10u32, 23u32);
+        let mut dev = device(
+            kernel(vec![
+                mmap(2, "z", 32),
+                mmap(7, "buf0", 32),
+                mmap(17, "z", 32),
+            ]),
+            0.01,
+        );
+        // ID 17 replaces the binding for z. Its copy still precedes ID 7.
+        let out = &raw mut host_word;
+        for (id, word) in [(2, &raw mut old), (7, out), (17, out)] {
+            // SAFETY: both words remain live and idle during sequential transfers.
+            dev.set_buffer_arg(id, unsafe { word_buffer(word) })
+                .expect("bind");
+        }
         write_buf0(&mut dev, 42);
         dev.read_from_device().expect("schedule readback");
-        assert_eq!(host_word, 42);
+        assert_eq!((host_word, old), (42, 23));
         dev.finish().expect("finish idle readback");
         assert_eq!(host_word, 42);
     }
@@ -1283,6 +1317,7 @@ mod tests {
             stream32(2, "s_out", StreamDir::Out, 16),
             scalar(7, "n", 32),
         ];
+        dev.bindings = CosimDevice::bindings(&dev.spec).unwrap();
         dev.runner = None;
         dev
     }

@@ -138,34 +138,82 @@ pub fn argument(args: &[ArgSpec], index: u32) -> Option<&ArgSpec> {
     args.get(pos)
 }
 
-pub fn scalar_width(args: &[ArgSpec], index: u32) -> Result<u32> {
-    let Some(ArgKind::Scalar { width }) = argument(args, index).map(|arg| &arg.kind) else {
-        return Err(FrtError::MetadataParse(format!(
-            "the kernel metadata declares no scalar argument at index {index}"
-        )));
-    };
-    Ok(*width)
+/// A frame ring is physically memory but requires a stream binding.
+#[derive(Clone, Copy)]
+pub enum Port {
+    Scalar(u32),
+    Buffer(u32),
+    Ring(u32),
+    Stream,
 }
 
-/// A frame ring is physically an mmap, but the host binds a stream.
-/// Replacing its backing storage disconnects the pump from the kernel.
-pub fn mmap_name(
-    args: &[ArgSpec],
-    index: u32,
-    is_ring: impl FnOnce(&ArgSpec) -> bool,
-) -> Result<&str> {
-    let Some(arg) = argument(args, index).filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. }))
-    else {
-        return Err(FrtError::MetadataParse(format!(
-            "the kernel metadata declares no mmap argument at index {index}"
-        )));
-    };
-    if is_ring(arg) {
-        return Err(FrtError::MetadataParse(format!(
-            "argument {index} is a frame ring and requires a stream"
-        )));
+/// Each physical buffer has one slot in argument order. The host binding
+/// and its backend storage change together after a successful rebind.
+type BufferSlot<B> = Option<(HostBuffer, B)>;
+
+pub struct Bindings<B> {
+    pub args: Vec<(u32, Port)>,
+    pub buffers: Vec<BufferSlot<B>>,
+}
+
+impl<B> Bindings<B> {
+    pub fn new<'a>(
+        args: &'a [ArgSpec],
+        mut memory: impl FnMut(&'a ArgSpec, &mut Self) -> Result<Port>,
+    ) -> Result<Self> {
+        let mut bindings = Self {
+            args: Vec::with_capacity(args.len()),
+            buffers: Vec::new(),
+        };
+        for arg in args {
+            let port = match arg.kind {
+                ArgKind::Scalar { width } => Port::Scalar(width),
+                ArgKind::Stream { .. } => Port::Stream,
+                ArgKind::Mmap { .. } => memory(arg, &mut bindings)?,
+            };
+            bindings.args.push((arg.id, port));
+        }
+        Ok(bindings)
     }
-    Ok(&arg.name)
+
+    pub fn reserve_buffer(&mut self) -> Port {
+        // The distinct u32 IDs bound the number of slots.
+        let port = Port::Buffer(self.buffers.len() as u32);
+        self.buffers.push(None);
+        port
+    }
+
+    pub fn port(&self, index: u32) -> Option<(usize, Port)> {
+        let pos = self.args.binary_search_by_key(&index, |&(id, _)| id).ok()?;
+        Some((pos, self.args[pos].1))
+    }
+
+    pub fn scalar_width(&self, index: u32) -> Result<u32> {
+        match self.port(index) {
+            Some((_, Port::Scalar(width))) => Ok(width),
+            _ => Err(FrtError::MetadataParse(format!(
+                "the kernel metadata declares no scalar argument at index {index}"
+            ))),
+        }
+    }
+
+    pub fn buffer(&mut self, index: u32) -> Result<(usize, &mut BufferSlot<B>)> {
+        match self.port(index) {
+            Some((pos, Port::Buffer(slot))) => Ok((pos, &mut self.buffers[slot as usize])),
+            Some((_, Port::Ring(_))) => Err(FrtError::MetadataParse(format!(
+                "argument {index} is a frame ring and requires a stream"
+            ))),
+            _ => Err(FrtError::MetadataParse(format!(
+                "the kernel metadata declares no mmap argument at index {index}"
+            ))),
+        }
+    }
+
+    pub fn schedule_readback(&mut self, pending: bool) {
+        for (host, _) in self.buffers.iter_mut().flatten() {
+            host.readback = pending;
+        }
+    }
 }
 
 /// Ring metadata for a frame or count PLIO of an AI Engine top.

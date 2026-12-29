@@ -1435,6 +1435,13 @@ For nonempty host mmaps, `frt` rounds simulated storage up to 4 KiB pages
 to accommodate the last beat. Upload and readback copy only the bytes in
 the host buffer.
 
+Fast cosimulation and XRT issue host buffer transfers in increasing
+kernel argument ID order. In fast cosimulation, XML arguments with the
+same memory name share one segment at its first ID. The last successful
+binding supplies its host buffer. XRT binds each ID separately, even
+when several buffers use the same memory bank. Transfer order does
+not order accesses inside the kernel.
+
 Fast cosimulation and PL kernels on XRT reject buffer replacement and
 upload while the simulator or kernel is running. A resumed cosimulation
 needs no simulator or DPI library. It reopens the saved segments and
