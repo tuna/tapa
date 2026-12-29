@@ -11,7 +11,6 @@
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/raw_ostream.h"
@@ -230,7 +229,9 @@ std::string GenerateMover(const TaskModel& mover, bool writes,
       writes ? "tapa::internal::serve_writes" : "tapa::internal::serve_reads");
 }
 
-void Backend::RewriteDeclSignature(EditSink& edits) const {
+void Backend::RewriteSignature(EditSink& edits,
+                               clang::SourceLocation begin) const {
+  if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
   const auto* decl = task_.def;
   bool rewrote_axis_stream = false;
   const auto named = [](const std::string& name) {
@@ -272,16 +273,15 @@ void Backend::RewriteDeclSignature(EditSink& edits) const {
   // sits in: included inside one, their own `hls` namespace would nest in
   // it and no longer name the vendor's.
   if (rewrote_axis_stream) {
-    const clang::Decl* outer = decl;
+    auto outer = begin;
     for (const clang::DeclContext* dc = decl->getLexicalDeclContext();
          dc != nullptr && !dc->isTranslationUnit();
          dc = dc->getLexicalParent()) {
-      outer = llvm::cast<clang::Decl>(dc);
+      outer = llvm::cast<clang::Decl>(dc)->getBeginLoc();
     }
-    edits.InsertTextAfter(
-        edits.getSourceMgr().getExpansionLoc(outer->getBeginLoc()),
-        "#include \"ap_axi_sdata.h\"\n"
-        "#include \"hls_stream.h\"\n\n");
+    edits.InsertTextAfter(edits.getSourceMgr().getExpansionLoc(outer),
+                          "#include \"ap_axi_sdata.h\"\n"
+                          "#include \"hls_stream.h\"\n\n");
   }
   std::string counters;
   for (const auto& ring : rings_) {
@@ -292,25 +292,6 @@ void Backend::RewriteDeclSignature(EditSink& edits) const {
     edits.InsertTextBefore(decl->getFunctionTypeLoc().getRParenLoc(), counters);
   }
 }
-
-namespace {
-
-// Vitis links the kernel and all its declarations with C linkage.
-void WrapExternC(const clang::FunctionDecl* decl, EditSink& edits) {
-  edits.InsertTextAfter(decl->getBeginLoc(), "extern \"C\" {\n\n");
-  constexpr char close[] = "\n\n}  // extern \"C\"\n";
-  if (decl->isThisDeclarationADefinition()) {
-    edits.InsertTextAfterToken(decl->getEndLoc(), close);
-    return;
-  }
-  // A declaration ends before its semicolon. Do not consume the next token.
-  const auto end = clang::Lexer::findLocationAfterToken(
-      decl->getEndLoc(), clang::tok::semi, edits.getSourceMgr(),
-      edits.getLangOpts(), /*SkipTrailingWhitespaceAndNewLine=*/false);
-  edits.InsertTextBefore(end, close);
-}
-
-}  // namespace
 
 void Backend::EmitRingControls(CodeSink& sink) const {
   // The generated pragmas are ordered by name, the signature by position.
@@ -324,27 +305,6 @@ void Backend::EmitRingControls(CodeSink& sink) const {
       sink.Line(*output, " = 0;");
     }
     sink.Line("");
-  }
-}
-
-void Backend::RewriteSignature(EditSink& edits) const {
-  if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
-
-  if (task_.signature.HasPlKernelVariant()) return RewriteDeclSignature(edits);
-  // Middle/top: replace mmap parameters with 64-bit base addresses, on every
-  // declaration of the function (the forward declaration and the definition),
-  // so the emitted signatures agree. Walk backwards from the last one:
-  // adjacent declarations share line-marker anchors, so the relative edit
-  // order in a header must be independent of which declaration this TU owns.
-  for (const auto* decl : task_.def->getMostRecentDecl()->redecls()) {
-    if (decl == task_.def)
-      RewriteDeclSignature(edits);
-    else
-      Backend({task_.signature, decl, nullptr, task_.target})
-          .RewriteDeclSignature(edits);
-    if (task_.signature.host_kernel && !decl->isThisDeclarationADefinition()) {
-      WrapExternC(decl, edits);
-    }
   }
 }
 
@@ -375,7 +335,6 @@ bool Backend::RewriteTaskFunc(EditSink& edits) const {
     }
     sink.Append("}\n");
     edits.ReplaceText(body->getSourceRange(), sink.Str());
-    if (task_.signature.host_kernel) WrapExternC(func, edits);
   }
   if (task_.target == SynthTarget::HLS) RemoveInline(func, edits);
   return keep;

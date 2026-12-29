@@ -14,6 +14,8 @@
 #include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
+#include "clang/AST/Decl.h"
+#include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/StringRef.h"
 #include "nlohmann/json.hpp"
 
@@ -246,9 +248,9 @@ TEST(Rewrite, VitisStreamsUseByteAlignedPayloadForSignatureAndWrites) {
                     tapa::ostream<tapa::i<17>>& narrow) {
             out.write(CopyWord(in.read()));
           }
-          void Top(const tapa::istream<Word>& in,
-                   tapa::ostream<Word> const& out,
-                   tapa::ostream<tapa::i<17>>& narrow) {
+          [[tapa::target("hls")]] void Top(const tapa::istream<Word>& in,
+                                           tapa::ostream<Word> const& out,
+                                           tapa::ostream<tapa::i<17>>& narrow) {
             tapa::task().invoke(Copy, in, out, narrow);
           }
         )cpp"}},
@@ -1449,6 +1451,36 @@ void Top(uint64_t mem_offset);
 
 int Next();
 )tapa");
+}
+
+// Adjacent endings and starts use the same Clang insertion offset. Check
+// every emitted branch with the source and task orders in disagreement.
+TEST(Rewrite, AdjacentTaskGuardsSelectOneBody) {
+  const auto run = Analyze("adjacent",
+                           "#line 42 \"header.hpp\"\n"
+                           "void Z(){}void A(){}[[maybe_unused]] void Top();"
+                           "void Top(){tapa::task().invoke(A).invoke(Z);}"
+                           "void Top();static int Helper(){return 0;}"
+                           "static_assert(__LINE__ == 42);\n",
+                           "Top", {}, FlowTarget::kXilinxVitis);
+  ASSERT_TRUE(run.ok);
+  const std::string tasks[] = {"A", "Top", "Z"};
+  for (const auto& selected : tasks) {
+    auto unit = clang::tooling::buildASTFromCodeWithArgs(
+        run.files.at("adjacent.cpp"),
+        {"-std=c++17", "-D" + TaskGuardDefine(selected)});
+    ASSERT_TRUE(unit);
+    ASSERT_FALSE(unit->getDiagnostics().hasErrorOccurred()) << selected;
+    auto& ctx = unit->getASTContext();
+    for (const auto& name : tasks) {
+      const auto decls =
+          ctx.getTranslationUnitDecl()->lookup(&ctx.Idents.get(name));
+      ASSERT_FALSE(decls.empty()) << name;
+      EXPECT_EQ(llvm::cast<clang::FunctionDecl>(*decls.begin())->hasBody(),
+                name == selected)
+          << name << " under " << selected;
+    }
+  }
 }
 
 // Drop a consumed target before inserting the Vitis top's `extern "C"`.

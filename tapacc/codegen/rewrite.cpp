@@ -464,26 +464,51 @@ std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
   const auto end =
       edits.getSourceMgr().getExpansionLoc(func->getBody()->getBeginLoc());
   auto signature = clang::CharSourceRange::getCharRange(begin, end);
-  return edits.getRewrittenText(signature) + ";";
+  // A neighboring declaration can end exactly where this one starts.
+  // Clang includes insertions at both ends of a range.
+  const auto prefix = clang::CharSourceRange::getCharRange(begin, begin);
+  auto text = edits.getRewrittenText(signature);
+  text.erase(0, edits.getRewrittenText(prefix).size());
+  return text + ";";
 }
 
-clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
-                                   EditSink& edits) {
+clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
+                                         EditSink& edits) {
+  if (attr.isImplicit() || attr.isInherited()) return {};
+  const auto begin = attr.getRange().getBegin();
+  if (!attr.isStandardAttributeSyntax())
+    return TapaAttrName(attr).empty() ? clang::SourceLocation() : begin;
+  // Retain a standard attribute with its declaration. A pragma can give
+  // the function an attribute with no tokens in the declaration itself.
+  const auto tokens = edits.TokensAt(begin, /*expanded=*/true);
+  size_t i = tokens.IndexAt(begin);
+  if (i == tokens.size()) return {};
+  if (begin.isMacroID()) return begin;
+  // Skip paired brackets inside arguments to earlier attributes in the list.
+  unsigned depth = 0;
+  while (i > 1) {
+    const auto kind = tokens[--i].kind();
+    if (kind == clang::tok::r_square) ++depth;
+    if (kind != clang::tok::l_square) continue;
+    if (depth == 0 && tokens[i - 1].kind() == clang::tok::l_square)
+      return tokens[i - 1].location();
+    if (depth) --depth;
+  }
+  return begin;
+}
+
+clang::SourceRange DeclarationRange(const clang::FunctionDecl* func,
+                                    EditSink& edits) {
   const clang::SourceManager& sm = edits.getSourceMgr();
   clang::SourceLocation begin = func->getBeginLoc();
   auto take_earlier = [&](clang::SourceLocation candidate) {
-    if (candidate.isValid() && sm.isBeforeInTranslationUnit(candidate, begin)) {
+    if (candidate.isValid() && sm.isBeforeInTranslationUnit(candidate, begin))
       begin = candidate;
-    }
   };
-  if (const clang::FunctionTemplateDecl* tpl =
-          func->getDescribedFunctionTemplate()) {
+  if (const auto* tpl = func->getDescribedFunctionTemplate())
     take_earlier(tpl->getBeginLoc());
-  }
-  for (const clang::Attr* attr : func->attrs()) {
-    if (TapaAttrName(*attr).empty()) continue;
+  for (const auto* attr : func->attrs())
     take_earlier(AttributeListBegin(*attr, edits));
-  }
   // A macro spelling only a prefix of the definition (a specifier, an
   // attribute: `KERNEL void Leaf(...) {...}`) leaves the rest spelled in
   // the file, so the definition starts at that invocation. Only one
@@ -496,6 +521,9 @@ clang::SourceRange DefinitionRange(const clang::FunctionDecl* func,
   }
   return {begin, end};
 }
+
+constexpr char kExternOpen[] = "extern \"C\" {\n\n";
+constexpr char kExternClose[] = "\n\n}  // extern \"C\"\n";
 
 std::string GuardOpening(const std::vector<std::string>& defines,
                          bool first = true) {
@@ -530,6 +558,8 @@ void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
     EditSink sink(edits, source, attrs);
     rewrite(target, sink);
     auto text = sink.getRewrittenText(source);
+    if (task && task->signature.host_kernel && target == SynthTarget::HLS)
+      text = kExternOpen + text + kExternClose;
     if (defines.empty()) {
       fallback = std::move(text);
       continue;
@@ -574,9 +604,12 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   std::map<clang::SourceLocation, std::vector<const clang::FunctionDecl*>>
       mixed_helpers;
 
+  // Close each declaration before anything inserted at the next token,
+  // even when hardware names place adjacent functions in reverse order.
+  std::map<clang::SourceLocation, std::string> tails;
   const auto guard_task = [&](const TaskDecl& model, const auto& variants) {
     const auto& name = model.signature.name;
-    const auto definition = DefinitionRange(model.def, edits);
+    const auto definition = DeclarationRange(model.def, edits);
     // A macro may spell the body, but a macro spelling the whole definition
     // leaves no signature for the fallback stub.
     if (definition.getBegin().isMacroID()) {
@@ -600,15 +633,21 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
         sink.Describe("signature of task '" + name + "'");
       else
         CleanSignature(task.def, sink, &task);
-      backend.RewriteSignature(sink);
-      std::string stub;
+      backend.RewriteSignature(sink, definition.getBegin());
       if (single) {
-        stub = CaptureStub(task, definition.getBegin(), sink);
+        const auto stub = CaptureStub(task, definition.getBegin(), sink);
         sink.Describe("definition of task '" + name + "'");
+        auto open = GuardOpening(variants.begin()->second);
+        auto close = GuardClosing(stub);
+        // Keep C linkage on the definition and on its fallback declaration.
+        if (task.signature.host_kernel) {
+          open = kExternOpen + open;
+          close += kExternClose;
+        }
         if (!sink.CanRewrite(definition) ||
-            sink.InsertTextAfter(definition.getBegin(),
-                                 GuardOpening(variants.begin()->second)))
+            sink.InsertTextAfter(definition.getBegin(), open))
           return;
+        tails[definition.getEnd()] = std::move(close);
       }
       const bool keep = backend.RewriteTaskFunc(sink);
       // The AI Engine top already diagnosed this body before its PL shell.
@@ -616,15 +655,14 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
         return;
       if (keep) LowerSignaturePragmas(task.def, target, sink);
       LowerBody(task.def, target, sink, keep, mixed);
-      if (single)
-        sink.InsertTextAfterToken(definition.getEnd(), GuardClosing(stub));
     };
     if (single) return rewrite(model.target, edits);
     GuardVariants(edits, attrs, definition, variants, rewrite, &model);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
-  // sees several forward declarations but no definition.
+  // sees several forward declarations but no definition. Start at the
+  // last declaration so adjacent line markers stay in the same order.
   for (const auto& model : tu.ordinary) {
     const auto& name = model.signature.name;
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
@@ -635,11 +673,26 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       if (model.signature.IsAieKernel())
         RewriteFrameParameters(model, decl, edits,
                                GuardOpening({TaskGuardDefine(name)}));
+      // The PL variant of an AI Engine top keeps portable declarations.
+      else if (model.IsUpper() && model.target == SynthTarget::HLS) {
+        const auto begin = DeclarationRange(decl, edits).getBegin();
+        Backend({model.signature, decl}).RewriteSignature(edits, begin);
+        if (!model.signature.host_kernel) continue;
+        // Clang ends a forward declaration just before its semicolon.
+        const auto end = clang::Lexer::findNextToken(
+            decl->getEndLoc(), edits.getSourceMgr(), edits.getLangOpts());
+        if (!end || !end->is(clang::tok::semi)) {
+          ErrorAt(ctx, decl->getEndLoc(),
+                  "expected a spelled semicolon after the declaration of host "
+                  "kernel '%0'")
+              << name;
+          continue;
+        }
+        edits.InsertTextAfter(begin, kExternOpen);
+        tails[end->getLocation()] = kExternClose;
+      }
     }
-    if (!model.def->isThisDeclarationADefinition()) {
-      Backend(model).RewriteSignature(edits);
-      continue;
-    }
+    if (!model.def->isThisDeclarationADefinition()) continue;
     using Variant = std::pair<SynthTarget, std::vector<std::string>>;
     llvm::SmallVector<Variant, 2> variants;
     variants.push_back({model.target, {TaskGuardDefine(name)}});
@@ -672,7 +725,9 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       // wrapper is the entire shell.
       if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
-        Backend(model).RewriteSignature(edits);
+        for (const auto* decl : def->getMostRecentDecl()->redecls())
+          Backend({signature, decl, nullptr, SynthTarget::HLS})
+              .RewriteSignature(edits, decl->getBeginLoc());
       } else if (variants && defined) {
         edits.Describe("upper task '" + signature.name + "'");
       }
@@ -700,33 +755,38 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
 
   for (const auto& group : mixed_helpers) {
     const auto& funcs = group.second;
-    GuardVariants(edits, attrs, DefinitionRange(funcs.front(), edits), guards,
+    GuardVariants(edits, attrs, DeclarationRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
                     for (const auto* func : funcs)
                       RewriteHelper(func, target, sink, mixed);
                   });
   }
 
-  // Insert wrappers only after every definition guard is in place. A wrapper
-  // shares its invoker's end offset; doing this last guarantees it lands after
-  // that invoker's #endif, under the specialization's own guard alone.
+  // A wrapper shares its invoker's end. Keep it outside that guard.
   const auto emit_after = [&](const clang::FunctionDecl* after,
-                              const std::string& what, const std::string& name,
+                              const std::string& name,
                               const std::string& code) {
-    edits.Describe(what + " '" + name + "'");
-    edits.InsertTextAfterToken(
-        after->getEndLoc(),
-        "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n");
+    tails[after->getEndLoc()] +=
+        "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n";
   };
   for (const auto& model : tu.wrappers) {
-    emit_after(model.invoker, "wrapper for template task", model.signature.name,
+    emit_after(model.invoker, model.signature.name,
                Backend(model).GenerateWrapper());
   }
   for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})
       if (const auto* mover = site.formal.UsedMover(writes))
-        emit_after(site.after, "mover", mover->name,
+        emit_after(site.after, mover->name,
                    GenerateMover(*mover, writes, site));
+  for (const auto& [loc, text] : tails) {
+    if (loc.isMacroID()) {
+      edits.InsertTextAfterToken(loc, text);
+      continue;
+    }
+    const auto end = clang::Lexer::getLocForEndOfToken(
+        loc, 0, edits.getSourceMgr(), edits.getLangOpts());
+    edits.InsertTextBefore(end, text);
+  }
 }
 
 }  // namespace tapa::cc

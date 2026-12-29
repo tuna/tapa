@@ -35,13 +35,11 @@ class Backend {
   void EmitPortPreamble(unsigned index, CodeSink& out) const;
   std::string GenerateWrapper() const;
 
-  // PL shells rewrite every declaration. The PL variant of an AI Engine
-  // top changes only its definition, keeping portable declarations.
-  void RewriteSignature(EditSink& edits) const;
+  // Rewrite this declaration or definition of a PL shell.
+  void RewriteSignature(EditSink& edits, clang::SourceLocation begin) const;
   bool RewriteTaskFunc(EditSink& edits) const;
 
  private:
-  void RewriteDeclSignature(EditSink& edits) const;
   void EmitRingControls(CodeSink& out) const;
   void EmitShellPragmas(CodeSink& out) const;
   void RewriteAieTask(EditSink& edits) const;

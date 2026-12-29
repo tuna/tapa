@@ -224,6 +224,7 @@ tapacc_test(
 tapacc_test(
     name = "rewrite_test",
     external_deps = [
+        CLANG_TOOLING,
         "@nlohmann_json//:json",
         "@tapa-llvm-project//llvm:Support",
     ],

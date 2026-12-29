@@ -1183,6 +1183,11 @@ Insertions and replacements share token boundaries inside an expansion.
 Each original token can be replaced once, and the expansion retains its
 `_Pragma` operators.
 
+At a shared token boundary, a task's closing guard and generated wrappers
+precede the next declaration, including its leading attributes. A Vitis
+or SLASH PL top gives its definition and fallback declaration the same
+C linkage. Vendor stream headers stay outside that linkage block.
+
 Generated `#line` directives preserve user locations and identify
 inserted lines with a `tapa:` prefix.
 

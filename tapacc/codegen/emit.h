@@ -68,11 +68,6 @@ void RemoveEmptyParameter(const clang::FunctionDecl* decl, unsigned index,
 // from this declaration's spelling (call for every redeclaration).
 void RemoveInline(const clang::FunctionDecl* func, EditSink& edits);
 
-// The opening brackets of a standard attribute written in a file.
-// Clang can anchor an attribute at its name or its namespace.
-clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
-                                         EditSink& edits);
-
 // Remove consumed entries together so adjacent attributes own a separator
 // only once. Preserve other entries in the same list.
 void RemoveLoweredAttrs(EditSink& edits,
