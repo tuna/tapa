@@ -205,12 +205,17 @@ fn open_cosim_verilator_zip_mmap_stream_roundtrip() {
 
 #[cfg(target_os = "linux")]
 fn run_xsim_manual_roundtrip(monitor: &str) {
-    use frt_cosim::metadata::load_spec;
+    use frt_cosim::metadata::{load_spec, ArgKind};
 
     if !ensure_verilator() {
         return;
     }
-    let (spec, _extracted) = load_spec(&make_manual_zip()).expect("load manual kernel");
+    let (mut spec, _extracted) = load_spec(&make_manual_zip()).expect("load manual kernel");
+    // Exercise a non-power-of-two host payload and ignore its padding.
+    let ArgKind::Stream { width, .. } = &mut spec.args[2].kind else {
+        panic!("expected the 7-bit input");
+    };
+    *width = 24;
     let mut ctx = CosimContext::new(&spec).expect("create cosim context");
     ctx.resize_buffer("a", 4)
         .expect("resize mmap")
@@ -223,7 +228,7 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
     }
     ctx.streams[&spec.args[2].name]
         .queue
-        .try_push(&[0, 1])
+        .try_push(&[0, 0xf3, 0xaa, 1])
         .expect("push 7-bit EoT");
 
     run_xsim_testbench(&spec, &ctx, monitor).expect("Xsim mmap/stream roundtrip");

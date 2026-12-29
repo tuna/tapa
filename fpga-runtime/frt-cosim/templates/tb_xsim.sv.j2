@@ -406,6 +406,13 @@ class {{ frame }} #(int N);
     payload_t data;
   } slot_t;
 
+  // Keep both byte loops unconditional. Verilator 5.026 otherwise emits
+  // instance bounds temporaries in these static methods.
+  static function automatic payload_t unpack(input frame_t frame);
+    for (int i = 0; i < N; ++i)
+      unpack[i*8 +: 8] = frame[i];
+  endfunction
+
   static function automatic slot_t pull(
       input string port, input slot_t held, input bit ready,
       {% if !hls %}input bit reset_n, {% endif %}inout frame_t frame);
@@ -422,8 +429,7 @@ class {{ frame }} #(int N);
 {% endif %}
     if (held.have) begin
       held.last = frame[N][0];
-      for (int i = 0; i < N; ++i)
-        held.data[i*8 +: 8] = frame[i];
+      held.data = unpack(frame);
     end
     return held;
   endfunction
