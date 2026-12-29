@@ -1456,13 +1456,15 @@ int Next();
 // Adjacent endings and starts use the same Clang insertion offset. Check
 // every emitted branch with the source and task orders in disagreement.
 TEST(Rewrite, AdjacentTaskGuardsSelectOneBody) {
-  const auto run = Analyze("adjacent",
-                           "#line 42 \"header.hpp\"\n"
-                           "void Z(){}void A(){}[[maybe_unused]] void Top();"
-                           "void Top(){tapa::task().invoke(A).invoke(Z);}"
-                           "void Top();static int Helper(){return 0;}"
-                           "static_assert(__LINE__ == 42);\n",
-                           "Top", {}, FlowTarget::kXilinxVitis);
+  const auto run =
+      Analyze("adjacent",
+              "#define TARGET tapa::target(\"hls\")\n"
+              "#line 42 \"header.hpp\"\n"
+              "void Z(){}void A(){}[[maybe_unused]] void Top();"
+              "[[TARGET]]void Top(){tapa::task().invoke(A).invoke(Z);}"
+              "void Top();static int Helper(){return 0;}"
+              "static_assert(__LINE__ == 42);\n",
+              "Top", {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
   const std::string tasks[] = {"A", "Top", "Z"};
   for (const auto& selected : tasks) {

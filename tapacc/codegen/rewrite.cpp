@@ -472,43 +472,28 @@ std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
   return text + ";";
 }
 
-clang::SourceLocation AttributeListBegin(const clang::Attr& attr,
-                                         EditSink& edits) {
-  if (attr.isImplicit() || attr.isInherited()) return {};
-  const auto begin = attr.getRange().getBegin();
-  if (!attr.isStandardAttributeSyntax())
-    return TapaAttrName(attr).empty() ? clang::SourceLocation() : begin;
-  // Retain a standard attribute with its declaration. A pragma can give
-  // the function an attribute with no tokens in the declaration itself.
-  const auto tokens = edits.TokensAt(begin, /*expanded=*/true);
-  size_t i = tokens.IndexAt(begin);
-  if (i == tokens.size()) return {};
-  if (begin.isMacroID()) return begin;
-  // Skip paired brackets inside arguments to earlier attributes in the list.
-  unsigned depth = 0;
-  while (i > 1) {
-    const auto kind = tokens[--i].kind();
-    if (kind == clang::tok::r_square) ++depth;
-    if (kind != clang::tok::l_square) continue;
-    if (depth == 0 && tokens[i - 1].kind() == clang::tok::l_square)
-      return tokens[i - 1].location();
-    if (depth) --depth;
-  }
-  return begin;
-}
-
 clang::SourceRange DeclarationRange(const clang::FunctionDecl* func,
                                     EditSink& edits) {
-  const clang::SourceManager& sm = edits.getSourceMgr();
-  clang::SourceLocation begin = func->getBeginLoc();
-  auto take_earlier = [&](clang::SourceLocation candidate) {
-    if (candidate.isValid() && sm.isBeforeInTranslationUnit(candidate, begin))
-      begin = candidate;
-  };
-  if (const auto* tpl = func->getDescribedFunctionTemplate())
-    take_earlier(tpl->getBeginLoc());
-  for (const auto* attr : func->attrs())
-    take_earlier(AttributeListBegin(*attr, edits));
+  const auto& sm = edits.getSourceMgr();
+  const auto* tpl = func->getDescribedFunctionTemplate();
+  auto begin = tpl ? tpl->getBeginLoc() : func->getBeginLoc();
+  // Clang can omit leading attribute lists from the declaration range.
+  // Walk their expanded tokens, including unknown vendor attributes,
+  // empty lists and paired brackets inside arguments.
+  const auto tokens = edits.TokensAt(begin, /*expanded=*/true);
+  size_t i = tokens.IndexAt(begin);
+  while (i < tokens.size() && i >= 2 &&
+         tokens[i - 1].kind() == clang::tok::r_square &&
+         tokens[i - 2].kind() == clang::tok::r_square) {
+    unsigned depth = 0;
+    do {
+      const auto kind = tokens[--i].kind();
+      if (kind == clang::tok::r_square) ++depth;
+      if (kind == clang::tok::l_square) --depth;
+    } while (depth && i);
+    if (depth) break;
+    begin = tokens[i].location();
+  }
   // A macro spelling only a prefix of the definition (a specifier, an
   // attribute: `KERNEL void Leaf(...) {...}`) leaves the rest spelled in
   // the file, so the definition starts at that invocation. Only one
