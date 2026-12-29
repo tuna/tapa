@@ -2808,6 +2808,8 @@ pub struct tapa_ir::port::HlsFifo
 pub tapa_ir::port::HlsFifo::peek: alloc::string::String
 pub tapa_ir::port::HlsFifo::primary: alloc::string::String
 pub tapa_ir::port::HlsFifo::writes: bool
+impl tapa_ir::port::HlsFifo
+pub fn tapa_ir::port::HlsFifo::pin_group(&self, bool) -> core::option::Option<&str>
 impl core::clone::Clone for tapa_ir::port::HlsFifo
 pub fn tapa_ir::port::HlsFifo::clone(&self) -> tapa_ir::port::HlsFifo
 impl core::cmp::Eq for tapa_ir::port::HlsFifo

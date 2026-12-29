@@ -183,7 +183,7 @@ impl<'src> Dut<'src> {
                 if names.writes != writes {
                     return None;
                 }
-                return group(if peek { &names.peek } else { &names.primary });
+                return group(names.pin_group(peek)?);
             }
             if !peek {
                 let base = arg.port.as_deref().unwrap_or(&arg.name);

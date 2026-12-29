@@ -642,9 +642,27 @@ fn primary_streams_keep_their_pins_before_peeks() {
     let other = stream_input("q_peek", 32);
     let top = module_src("top", &[&q, &other]);
     let render = |child: &str| prepare(hls(tasks.clone()), &[&top, child]);
-    let state = render(&module_src("reader", &[&q, &other]));
+    let mut state = render(&module_src("reader", &[&q, &other]));
     rtl_file(&generate_manifest(&state), "top.v")
         .assert_contains(&[".q_peek_dout(q_peek_dout)", ".q_peek_read(q_peek_read)"]);
+
+    // Reporting one group twice must retain the top pin and connect the
+    // child's matching primary exactly once, even without a FIFO entry.
+    state.design.tasks.get_mut("top").unwrap().fifos.clear();
+    for name in ["top", "reader"] {
+        let module = std::sync::Arc::make_mut(state.module_map.get_mut(name).unwrap());
+        std::sync::Arc::make_mut(&mut module.fifos).insert(
+            "q".into(),
+            tapa_ir::port::HlsFifo {
+                primary: "q_s".into(),
+                peek: "q_s".into(),
+                writes: false,
+            },
+        );
+    }
+    rtl_file(&generate_manifest(&state), "top.v")
+        .assert_contains(&["input wire [32:0] q_s_dout", ".q_s_dout(q_s_dout)"]);
+
     let state = render(&module_src(
         "reader",
         &[

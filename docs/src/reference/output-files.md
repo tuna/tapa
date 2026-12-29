@@ -132,6 +132,8 @@ it alongside `TOP.v` for cosimulation. Packages without this file
 use the port declarations and the conventional HLS names. In either
 case, each primary FIFO needs its data pin and both handshake pins.
 An optional input peek uses only its data and availability pins.
+If an input lists the same group for data and peek, the simulator
+connects those pins once.
 
 To replace a task's RTL, pass the original replacement file to
 [`tapa pack --custom-rtl`](cli.md#tapa-pack). Keep the generated archive intact.

@@ -600,7 +600,7 @@ impl<'a> HlsPins<'a> {
         for (name, (bus, offset)) in memories {
             pins.memories.insert(name, (bus, Some(offset)));
         }
-        pins.reported_fifos = reported.map(|(name, _, peek)| (name, peek)).collect();
+        pins.reported_fifos = Self::reported_roles(reported);
         pins
     }
 
@@ -612,11 +612,23 @@ impl<'a> HlsPins<'a> {
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
         reported: impl Iterator<Item = (String, PortDir, bool)>,
     ) -> Self {
-        let reserved: HashMap<_, _> = reported.map(|(name, _, peek)| (name, peek)).collect();
+        let reserved = Self::reported_roles(reported);
         let available = ports.filter(|(pin, _)| !reserved.contains_key(*pin));
         let mut pins = Self::with_memories(parameters, available, fifo_order);
         pins.reported_fifos = reserved;
         pins
+    }
+
+    fn reported_roles(
+        reported: impl Iterator<Item = (String, PortDir, bool)>,
+    ) -> HashMap<String, bool> {
+        // Removing optional peek pins must never remove a primary pin,
+        // regardless of the order of the reported groups.
+        let mut reserved = HashMap::new();
+        for (name, _, peek) in reported {
+            *reserved.entry(name).or_insert(true) &= peek;
+        }
+        reserved
     }
 
     /// Whether an explicitly bound FIFO pin is an input peek.

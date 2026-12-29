@@ -16,6 +16,19 @@ pub struct HlsFifo {
     pub writes: bool,
 }
 
+impl HlsFifo {
+    /// A repeated input group supplies the primary pins once. An output's
+    /// extra input has no suffix, so the same stem still names a distinct pin.
+    #[must_use]
+    pub fn pin_group(&self, peek: bool) -> Option<&str> {
+        if peek {
+            (self.writes || self.peek != self.primary).then_some(self.peek.as_str())
+        } else {
+            Some(&self.primary)
+        }
+    }
+}
+
 /// Per-lane bindings supplied by synthesis. Keys are source names inside
 /// the compiler and kernel argument names at the simulation boundary.
 pub type HlsFifos = std::collections::BTreeMap<String, HlsFifo>;

@@ -508,6 +508,22 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
             }
         }
     }
+
+    // A shared primary and peek need just one set of drivers.
+    std::fs::write(
+        rtl.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION),
+        r#"{"q_s":{"primary":"f","peek":"f","writes":false}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &rtl,
+        "module vadd(input [32:0] f_dout, input f_empty_n, output f_read); endmodule",
+    )
+    .unwrap();
+    for render in [verilator::render_tb, xsim::render_tb] {
+        let tb = render(&spec, &CosimContext::default()).unwrap();
+        assert!(tb.contains("f_dout"));
+    }
 }
 
 #[test]

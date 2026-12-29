@@ -226,8 +226,7 @@ impl<'a> ModulePorts<'a> {
         }
 
         if let Some(names) = self.module.fifos.get(name) {
-            let base = if peek { &names.peek } else { &names.primary };
-            return self.pin(&[base.as_str(), suffix].concat());
+            return self.pin(&[names.pin_group(peek)?, suffix].concat());
         }
         let candidate = |base: &str, peek| self.pin(&self.pins.fifo_candidate(base, suffix, peek)?);
         self.singleton(name)
