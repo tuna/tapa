@@ -131,13 +131,9 @@ fn verilator_hls_tb_snapshot() {
 fn verilator_models_device_memory_as_a_flat_array_per_port() {
     let tb = verilator(&hls_spec());
 
-    // One region per port: the host's segment for it, mapped in.
-    tb.require("static MemRegion mem_0(0x0000000010000000ULL);");
-    tb.require("mem_0.attach(\"a\");");
+    tb.require(r#"tapa_axi_bind("a", 0, 0x0000000010000000ULL);"#);
     // A hash map over the address space costs ~43 bytes of node per modeled
     // byte: a 16 MiB buffer took 738 MB of resident memory, versus 34 MB here.
-    // (The header, not the word -- the region's comment names the type it
-    // replaced.)
     assert!(!tb.contains("#include <unordered_map>"), "{tb}");
 }
 
@@ -149,7 +145,7 @@ fn verilator_hls_escapes_banked_mmap_names() {
     require_verilator_sample(&tb, "service_all_axi([](auto& bus) { bus.capture(); });");
     tb.require("dut->m_axi_chan_0_ARREADY");
     // Attaching the port's segment still uses the original name
-    tb.require("mem_0.attach(\"chan[0]\")");
+    tb.require(r#"tapa_axi_bind("chan[0]", 0,"#);
 }
 
 #[test]
@@ -157,7 +153,7 @@ fn xsim_hls_tb_snapshot() {
     let spec = hls_spec();
     let tb = xsim(&spec, 3);
     tb.require("module tb_vadd");
-    tb.require("tapa_axi_beat(memory, size, base, addr, bytes, N, data, strobes, wr)");
+    tb.require("tapa_axi_beat(bus, addr, bytes, N, data, strobes, wr)");
     tb.require("transfer(bus, name, rd.addr, rd.bytes, 0)");
     tb.require("transfer(bus, name, wr.addr, wr.bytes, 1)");
     tb.require("repeat (2) @(posedge ap_clk);");
@@ -388,14 +384,11 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     assert_eq!(sv.matches("`TAPA_COSIM_PINS(m_axi_gmem, 0)").count(), 1);
     sv.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR,");
     assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
-    cpp.require("static MemRegion mem_0(0x0000000000002000ULL);");
-    cpp.require("static MemRegion mem_1(0x0000000000001000ULL);");
-    cpp.require("static MemRegion* const regions[] = { &mem_1, &mem_0 };");
-    cpp.require(r#"bind_axi<4>("a", regions,"#);
-    cpp.require("std::upper_bound(regions + 1, regions + region_count, addr,");
-    let higher = sv.require("if (addr >= base) return \"a\";");
-    assert!(sv.require("base = 64'h0000000000002000;") < higher);
-    assert!(higher < sv.require("return \"result\";"));
+    cpp.require(r#"bind_axi<4>("a", 0,"#);
+    let lower = cpp.require(r#"tapa_axi_bind("result", 0, 0x0000000000001000ULL);"#);
+    assert!(lower < cpp.require(r#"tapa_axi_bind("a", 0, 0x0000000000002000ULL);"#));
+    let lower = sv.require(r#"tapa_axi_bind("result", 0, 64'h0000000000001000);"#);
+    assert!(lower < sv.require(r#"tapa_axi_bind("a", 0, 64'h0000000000002000);"#));
     sv.require("ctrl_write(8'h10, 32'h00002000)");
     sv.require("ctrl_write(8'h1c, 32'h00001000)");
 

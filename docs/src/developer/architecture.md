@@ -1710,13 +1710,14 @@ can carry a 16-byte mapping at `0xff0`. One more byte would wrap to zero.
 The simulators check resolved declarations and leave symbolic address
 widths to elaboration.
 
-Both backends select the greatest base at or below the beat address,
-falling back to the first buffer below its base. They clip the beat to
-that segment's mapped size. Bytes outside the segment read as zero
-and ignore writes. Verilator checks at compile time that the data and
-strobe pins have enough storage for the bus and searches a sorted table.
-XSim tests bases in descending order. Both drivers pass the selected
-mapping to the same DPI routine. A write touches only the mapped bytes
+At startup both testbenches register each master's buffers in ascending
+base order. The DPI library resolves each host name once. On the first
+beat it freezes these tables for the rest of the simulation. For each
+beat it selects the greatest base at or below the address, falling back
+to the first buffer below its base. It clips the beat to that segment's
+mapped size. Bytes outside the segment read as zero and ignore writes.
+Verilator checks at compile time that the data and strobe pins have
+enough storage for the bus. A write touches only the mapped bytes
 enabled by `WSTRB`, preserving host updates to other lanes. The host and
 device still need to synchronize access to the same bytes.
 Both generators use the same M-AXI pin catalog and crossbar queue limit

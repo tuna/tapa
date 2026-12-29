@@ -144,7 +144,7 @@ mod tests {
         ] {
             assert!(tb.contains(&format!("dut->{pin}")), "missing {pin}");
         }
-        assert!(tb.contains(r#"mem_0.attach("chan[0]")"#));
+        assert!(tb.contains(r#"tapa_axi_bind("chan[0]", 0,"#));
     }
 
     #[test]

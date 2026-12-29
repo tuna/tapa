@@ -195,7 +195,7 @@ fn hls_memory_signals_follow_the_top_task_level() {
         let tb = verilator::render_tb(&spec, &ctx).unwrap();
         assert_eq!(tb.matches(&format!("TAPA_COSIM_PINS({bus})")).count(), 1);
         assert!(tb.contains(&format!("dut->{address} = 0x0000000000001234ULL;")));
-        assert!(tb.contains(r#"mem_2.attach("MEM")"#));
+        assert!(tb.contains(r#"tapa_axi_bind("MEM", 0, 0x0000000000001234ULL)"#));
     }
 }
 

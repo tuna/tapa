@@ -61,9 +61,9 @@ macro_rules! dpi_export {
         flag: $flag:ty as $flag_of:expr;
         ret: $ret:ty as $ret_of:expr;
     ) => {
-        // The caller has selected the segment with tapa_axi_memory.
+        // The caller supplies the physical master selected at setup.
         #[no_mangle]
-        pub unsafe extern "C" fn tapa_axi_beat(memory: *mut u8, len: u64, base: u64,
+        pub unsafe extern "C" fn tapa_axi_beat(bus: u32,
             addr: u64, bytes: u32, width: u32, data: $mut_arr, mask: $const_arr, write: $flag) -> $ret {
             let width = width as usize;
             let data = ($mut_ptr)(data);
@@ -75,14 +75,13 @@ macro_rules! dpi_export {
                 unsafe { std::slice::from_raw_parts(mask, width.div_ceil(8)) }
             });
             // SAFETY: the mapping stays live throughout this simulation.
-            ($ret_of)(unsafe { $crate::axi::transfer((base, memory, len), addr, bytes, payload, strobes) })
+            ($ret_of)(unsafe { $crate::axi::transfer($crate::axi::regions(bus), addr, bytes, payload, strobes) })
         }
 
         $crate::dpi_export! {
             @exports
-            // SAFETY: the DPI caller supplies a writable u64 for the segment size.
-            tapa_axi_memory[port](size: *mut u64 as |ptr: *mut u64| unsafe { &mut *ptr })
-                -> *mut u8 as ::core::convert::identity => { $crate::axi::axi_memory_impl };
+            tapa_axi_bind[port](bus: u32, base: u64)
+                => { $crate::axi::axi_bind_impl };
             tapa_stream_pull[port](fifo: $flag as $flag_of, retire: $flag as $flag_of, out: $mut_arr as $mut_ptr)
                 -> $ret as $ret_of => unsafe { $crate::stream::stream_pull_impl };
             tapa_stream_push[port](data: $const_arr as $const_ptr, stall_if_full: $flag as $flag_of)

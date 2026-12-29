@@ -1,25 +1,39 @@
+use std::sync::{LazyLock, Mutex};
+
 use crate::context::DpiContext;
 
-/// The memory of the mmap argument `port`, mapped from the host's segment,
-/// and its size in `size`; null when there is none.
-pub fn axi_memory_impl(ctx: &DpiContext, port: &str, size: &mut u64) -> *mut u8 {
-    let Some(buffer) = ctx.buffers.get(port) else {
-        *size = 0;
-        return std::ptr::null_mut();
-    };
-    *size = buffer.segment.byte_len() as u64;
-    buffer.segment.shared_ptr()
+type Region<'a> = (u64, Option<&'a frt_shm::MmapSegment>);
+type Buses = Vec<Vec<Region<'static>>>;
+
+// Both testbenches register every master in order before the first beat.
+// The simulator and its DPI context live for the duration of the process.
+static SETUP: Mutex<Option<Buses>> = Mutex::new(Some(Vec::new()));
+
+pub fn axi_bind_impl(ctx: &'static DpiContext, port: &str, bus: u32, base: u64) {
+    let mut setup = SETUP.lock().unwrap();
+    let buses = setup.as_mut().expect("AXI registration after first beat");
+    if bus as usize == buses.len() {
+        buses.push(Vec::new());
+    }
+    buses[bus as usize].push((base, ctx.buffers.get(port).map(|buffer| &buffer.segment)));
+}
+
+#[inline]
+pub fn regions(bus: u32) -> &'static [Region<'static>] {
+    static BUSES: LazyLock<Buses> = LazyLock::new(|| SETUP.lock().unwrap().take().unwrap());
+    &BUSES[bus as usize]
 }
 
 /// Transfer one AXI beat. A missing strobe vector means a read. Reject a
 /// transfer crossing the bus even when the selected segment ends earlier.
 ///
 /// # Safety
-/// Provide the base, pointer and length of a live mapping disjoint from
-/// the simulator buffers. Synchronize access to the mapped bytes this beat
-/// reads or writes. A write requires one packed strobe bit per data lane.
+/// Synchronize access to the mapped bytes this beat reads or writes and
+/// keep the simulator buffers disjoint from the mappings. A write requires
+/// one packed strobe bit per data lane.
+#[inline]
 pub unsafe fn transfer(
-    (base, memory, len): (u64, *mut u8, u64),
+    regions: &[Region<'_>],
     addr: u64,
     bytes: u32,
     data: &mut [u8],
@@ -36,7 +50,14 @@ pub unsafe fn transfer(
         data.fill(0);
     }
 
+    // The greatest base at or below the address wins. Below all bases,
+    // clip against the first mapping instead.
+    let upper = regions.partition_point(|&(base, _)| base <= addr);
+    let Some(&(base, Some(memory))) = regions.get(upper.saturating_sub(1)) else {
+        return true;
+    };
     // Clip before adding offsets so even the last bus word is representable.
+    let len = memory.byte_len() as u64;
     let start = addr.max(base);
     let skip = start - addr;
     let offset = start - base;
@@ -44,7 +65,7 @@ pub unsafe fn transfer(
         return true;
     }
     let count = (bytes - skip).min(len - offset) as usize;
-    let mapped = memory.wrapping_add(offset as usize);
+    let mapped = memory.shared_ptr().wrapping_add(offset as usize);
     let first = (lane + skip) as usize;
     let payload = &mut data[first..first + count];
     if let Some(mask) = strobes {
@@ -66,7 +87,6 @@ pub unsafe fn transfer(
 mod tests {
     use super::*;
     use frt_shm::MmapSegment;
-    use std::collections::HashMap;
 
     #[test]
     fn masked_partial_write_preserves_host_updates_to_disabled_lanes() {
@@ -74,64 +94,51 @@ mod tests {
         // transfer reaches those bytes on lanes 6..11 of a 16-byte bus.
         let mut host = MmapSegment::create("axi_lanes", 5).unwrap();
         host.as_mut_slice().copy_from_slice(b"abcde");
-        let buffer = frt_shm::config::BufferEntry {
-            base_addr: 0x106,
-            segment: MmapSegment::open(host.path().to_str().unwrap()).unwrap(),
-        };
-        let ctx = DpiContext {
-            buffers: HashMap::from([("port".to_owned(), buffer)]),
-            streams: HashMap::new(),
-            control: None,
-        };
-        let mut size = 0;
-        let memory = axi_memory_impl(&ctx, "port", &mut size);
-        assert!(!memory.is_null());
-        assert_eq!(size, 5);
-        let region = (ctx.buffers["port"].base_addr, memory, size);
+        let mapping = MmapSegment::open(host.path().to_str().unwrap()).unwrap();
+        let regions = &[(0x106, Some(&mapping))];
         let mut bus = [0xff; 16];
         // SAFETY: the mapping stays live and the host is idle during each transfer.
-        assert!(unsafe { transfer(region, 0x104, 8, &mut bus, None) });
+        assert!(unsafe { transfer(regions, 0x104, 8, &mut bus, None) });
         assert_eq!(&bus, b"\0\0\0\0\0\0abcde\0\0\0\0\0");
         host.as_mut_slice()[1] = b'y';
         host.as_mut_slice()[3] = b'z';
         bus[6..11].make_ascii_uppercase();
         // SAFETY: the mask enables lanes 6, 8 and 10 on the same live mapping.
-        assert!(unsafe { transfer(region, 0x104, 8, &mut bus, Some(&[0x40, 0x05])) });
+        assert!(unsafe { transfer(regions, 0x104, 8, &mut bus, Some(&[0x40, 0x05])) });
         assert_eq!(host.as_slice(), b"AyCzE");
     }
 
     #[test]
     fn crossing_the_bus_preserves_both_buffers() {
-        let mut mapped = *b"host";
-        let region = (u64::MAX - 3, mapped.as_mut_ptr(), 4);
+        let mut mapped = MmapSegment::create("full_beat", 4).unwrap();
+        mapped.as_mut_slice().copy_from_slice(b"host");
+        let regions = &[(u64::MAX - 3, Some(&mapped))];
         let mut data = *b"test";
         for mask in [None, Some(&[0x0f][..])] {
             // SAFETY: the test owns the mapping and all four data lanes.
-            assert!(!unsafe { transfer(region, u64::MAX, 2, &mut data, mask) });
+            assert!(!unsafe { transfer(regions, u64::MAX, 2, &mut data, mask) });
             assert_eq!(&data, b"test");
-            assert_eq!(&mapped, b"host");
+            assert_eq!(mapped.as_slice(), b"host");
         }
         // SAFETY: a full beat can end at the maximum address.
-        assert!(unsafe { transfer(region, u64::MAX - 3, 4, &mut data, None) });
+        assert!(unsafe { transfer(regions, u64::MAX - 3, 4, &mut data, None) });
         assert_eq!(&data, b"host");
     }
 
     #[test]
-    fn missing_port_is_an_empty_mapping() {
-        let ctx = DpiContext {
-            buffers: HashMap::new(),
-            streams: HashMap::new(),
-            control: None,
-        };
-        let mut size = u64::MAX;
-        let memory = axi_memory_impl(&ctx, "missing", &mut size);
-        assert!(memory.is_null());
-        assert_eq!(size, 0);
+    fn a_missing_region_does_not_alias_its_neighbors() {
+        let mut low = MmapSegment::create("low", 4).unwrap();
+        let mut high = MmapSegment::create("high", 4).unwrap();
+        low.as_mut_slice().copy_from_slice(b"left");
+        high.as_mut_slice().copy_from_slice(b"top!");
+        let regions = &[(0, Some(&low)), (4, None), (8, Some(&high))];
         let mut data = [0xff; 4];
-        for mask in [Some(&[0x0f][..]), None] {
-            // SAFETY: the empty mapping contributes no bytes to either transfer.
-            assert!(unsafe { transfer((0, memory, size), 0, 4, &mut data, mask) });
+        // SAFETY: this test owns both mappings and the mask covers every lane.
+        assert!(unsafe { transfer(regions, 4, 4, &mut data, Some(&[0x0f])) });
+        for (addr, expected) in [(4, &[0; 4]), (8, b"top!"), (0, b"left")] {
+            // SAFETY: the host is idle throughout the read.
+            assert!(unsafe { transfer(regions, addr, 4, &mut data, None) });
+            assert_eq!(&data, expected);
         }
-        assert_eq!(data, [0; 4]);
     }
 }
