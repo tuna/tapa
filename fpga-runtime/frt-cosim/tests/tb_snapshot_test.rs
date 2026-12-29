@@ -117,7 +117,7 @@ impl TestbenchText for str {
 fn verilator_hls_tb_snapshot() {
     let tb = verilator(&hls_spec());
     tb.require("service_all_axi");
-    tb.require("tapa_stream_try_read");
+    tb.require("tapa_stream_pull");
     tb.require("tapa_stream_push");
     tb.require("tapa_stream_can_write");
     tb.require("dut->BUS##_ARADDR");
@@ -234,7 +234,9 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     // A temporary for s used to alias the held valid bit of next_s.
     assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    tb.require("held.have = tapa_stream_istream_step(port, held.have && ready, frame);");
+    let held = tb.require("if (held.have && !ready) return held;");
+    let refill = tb.require("held.have = tapa_stream_pull(port, 1, held.have, frame);");
+    assert!(held < refill);
     let slot = "{ stream_in_have_``ARG, stream_in_eos_``ARG, stream_in_data_``ARG }";
     block.require("next_slot = tb_vadd_frame#(N)::pull(");
     block.require(&format!("PORT, {slot},"));
@@ -262,7 +264,9 @@ fn require_verilator_sample(tb: &str, marker: &str) -> usize {
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
     let tb = verilator(&hls_spec());
-    tb.require("have = tapa_stream_istream_step(port, consumed, frame.data());");
+    tb.require(
+        "if (!have || consumed) have = tapa_stream_pull(port, true, consumed, frame.data());",
+    );
     tb.require("consumed = have && read;");
     require_verilator_sample(&tb, "stream_in_s.capture(dut->s_read);");
     let service = &tb[tb.require("static void service_streams()")..];
@@ -396,10 +400,9 @@ fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     block.require(r#"`TAPA_COSIM_PULL(s, 4, "s")"#);
     let valid = tb.require("if (held.have || !reset_n) begin");
     let take = tb.require("if (ready) held.have = 0;");
-    let get = tb.require("held.have = tapa_stream_try_read(port, frame);");
+    let get = tb.require("held.have = tapa_stream_pull(port, 0, 0, frame);");
     assert!(valid < take && take < get);
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
-    assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
 
 #[test]
@@ -421,13 +424,15 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     let tb = verilator(&vitis_spec());
-    tb.require("bool tapa_stream_try_read(const char* port, uint8_t* out);");
-    tb.require("if (!have) have = tapa_stream_try_read(port, frame.data());");
+    tb.require("bool tapa_stream_pull(const char* port, bool fifo, bool retire, uint8_t* out);");
+    tb.require(
+        "if (!have || consumed) have = tapa_stream_pull(port, false, consumed, frame.data());",
+    );
+    tb.require("refill(port);");
     tb.require("stream_in_s.drive(\"s\", dut->s_TDATA,");
     tb.require("dut->s_TVALID, dut->s_TLAST);");
-    tb.require("if (accepted) have = false;");
+    tb.require("consumed = have && read;");
     require_verilator_sample(&tb, "stream_in_s.capture(dut->s_TVALID && dut->s_TREADY);");
-    assert!(!tb.contains("= tapa_stream_istream_step("), "{tb}");
 }
 
 #[test]

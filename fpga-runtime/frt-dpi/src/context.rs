@@ -15,7 +15,6 @@ pub struct DpiStreamInner {
     pub bytes: Vec<u8>,
     /// Next payload byte on a PLIO, including one-beat elements.
     pub plio_offset: Option<usize>,
-    pub last_istream_valid: bool,
 }
 
 pub struct DpiContext {
@@ -94,7 +93,6 @@ impl DpiContext {
                         bytes: vec![0; q.width()],
                         plio_offset: entry.plio.then_some(0),
                         queue: q,
-                        last_istream_valid: false,
                     }),
                     dpi_width_bytes: entry.dpi_width_bytes,
                 },

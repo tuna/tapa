@@ -121,8 +121,7 @@ endinterface
 
 module tb_{{ spec.top_name }};
 
-import "DPI-C" function bit tapa_stream_istream_step(input string port, input bit consume, output byte unsigned out[]);
-import "DPI-C" function bit tapa_stream_try_read(input string port, output byte unsigned out[]);
+import "DPI-C" function bit tapa_stream_pull(input string port, input bit fifo, input bit retire, output byte unsigned out[]);
 import "DPI-C" function int tapa_stream_push(input string port, input byte unsigned data[], input bit stall_if_full);
 import "DPI-C" function bit tapa_stream_can_write(input string port);
 {% if control %}
@@ -418,14 +417,15 @@ class {{ frame }} #(int N);
       {% if !hls %}input bit reset_n, {% endif %}inout frame_t frame);
 {% if hls %}
     // A FIFO can consume and refill on the same edge.
-    held.have = tapa_stream_istream_step(port, held.have && ready, frame);
+    if (held.have && !ready) return held;
+    held.have = tapa_stream_pull(port, 1, held.have, frame);
 {% else %}
     // AXIS consumes the held word before requesting another on a later edge.
     if (held.have || !reset_n) begin
       if (ready) held.have = 0;
       return held;
     end
-    held.have = tapa_stream_try_read(port, frame);
+    held.have = tapa_stream_pull(port, 0, 0, frame);
 {% endif %}
     if (held.have) begin
       held.last = frame[N][0];

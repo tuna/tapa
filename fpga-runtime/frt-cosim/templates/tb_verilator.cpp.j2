@@ -11,8 +11,7 @@
 #include <deque>
 
 extern "C" {
-bool tapa_stream_istream_step(const char* port, bool consume, uint8_t* out);
-bool tapa_stream_try_read(const char* port, uint8_t* out);
+bool tapa_stream_pull(const char* port, bool fifo, bool retire, uint8_t* out);
 int tapa_stream_push(const char* port, const uint8_t* data, bool stall_if_full);
 bool tapa_stream_can_write(const char* port);
 uint8_t* tapa_axi_memory(const char* port, uint64_t* size);
@@ -192,17 +191,16 @@ template <size_t Bytes>
 struct StreamInput {
   std::array<uint8_t, Bytes + 1> frame{};
   bool have = false;
-{% if hls %}  bool consumed = false;
+  bool consumed = false;
 
-  // Sample before the edge. The DUT may request its next read after
-  // the edge, before it has consumed that payload.
+  // Sample before the edge. The DUT can change its request on the edge.
   void capture(bool read) { consumed = have && read; }
 
   void refill(const char* port) {
-    have = tapa_stream_istream_step(port, consumed, frame.data());
+    if (!have || consumed) have = tapa_stream_pull(port, {{ hls }}, consumed, frame.data());
   }
 
-  // Both the read and peek pins present the same payload and EoT.
+{% if hls %}  // Both the read and peek pins present the same payload and EoT.
   template <size_t Bits, typename Pin, typename Valid>
   void drive(Pin& pin, Valid& valid) const {
     valid = have;
@@ -214,14 +212,10 @@ struct StreamInput {
     data[byte] = (frame[byte] & ((1u << shift) - 1)) | ((frame.back() & 1u) << shift);
   }
 {% else %}
-  void capture(bool accepted) {
-    if (accepted) have = false;
-  }
-
   template <typename Pin, typename Valid, typename Last>
   void drive(const char* port, Pin& pin, Valid& valid, Last& last) {
     static_assert(sizeof(Pin) >= Bytes, "AXIS input pin too small for stream frame");
-    if (!have) have = tapa_stream_try_read(port, frame.data());
+    refill(port);
     valid = have;
     last = have ? frame.back() : 0;
     if (have) std::memcpy(&pin, frame.data(), Bytes);

@@ -140,42 +140,35 @@ fn lock_stream<'c>(
     Some((stream.inner.lock().ok()?, stream.dpi_width_bytes))
 }
 
+/// Refill the simulator's input slot. A FIFO peeks until the driver
+/// reports an accepted read. AXIS transfers ownership to the slot.
+///
 /// # Safety
 /// For the call, `out` must point to an exclusive writable buffer of
 /// `dpi_width_bytes` bytes, separate from the stream's storage.
-pub unsafe fn stream_try_read_impl(ctx: &DpiContext, port: &str, out: *mut u8) -> bool {
-    lock_stream(ctx, port, "stream_try_read").is_some_and(|(mut s, width)| {
-        // SAFETY: the caller supplies one writable DPI beat.
-        if !unsafe { s.read_to_dpi(port, out, width, true) } {
-            return false;
-        }
-        READ_OK.fetch_add(1, Ordering::Relaxed);
-        if stream_debug_enabled() {
-            eprintln!(
-                "frt-dpi: stream_try_read '{port}': got {} bytes",
-                s.queue.width()
-            );
-        }
-        true
-    })
-}
-
-/// # Safety
-/// The output must satisfy [`stream_try_read_impl`] even when `consume` is false.
-pub unsafe fn stream_istream_step_impl(
+pub unsafe fn stream_pull_impl(
     ctx: &DpiContext,
     port: &str,
-    consume: bool,
+    fifo: bool,
+    retire: bool,
     out: *mut u8,
 ) -> bool {
-    lock_stream(ctx, port, "stream_istream_step").is_some_and(|(mut s, width)| {
-        // Retire the previous front before sampling the next one on this edge.
-        if s.last_istream_valid && consume && s.queue.read_prefix(&mut [], true).is_some() {
+    lock_stream(ctx, port, "stream_pull").is_some_and(|(mut s, width)| {
+        if fifo && retire && s.queue.read_prefix(&mut [], true).is_some() {
             READ_OK.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: the caller supplies one writable DPI beat.
-        s.last_istream_valid = unsafe { s.read_to_dpi(port, out, width, false) };
-        s.last_istream_valid
+        let have = unsafe { s.read_to_dpi(port, out, width, !fifo) };
+        if have && !fifo {
+            READ_OK.fetch_add(1, Ordering::Relaxed);
+            if stream_debug_enabled() {
+                eprintln!(
+                    "frt-dpi: stream_pull '{port}': got {} bytes",
+                    s.queue.width()
+                );
+            }
+        }
+        have
     })
 }
 
@@ -278,16 +271,14 @@ mod tests {
             self.push(data, false) >= 0
         }
 
-        fn read(&self, out: &mut [u8]) -> bool {
+        fn pull(&self, fifo: bool, retire: bool, out: &mut [u8]) -> bool {
             assert!(out.len() >= self.width());
             // SAFETY: the slice supplies one writable beat.
-            unsafe { stream_try_read_impl(&self.ctx, self.port, out.as_mut_ptr()) }
+            unsafe { stream_pull_impl(&self.ctx, self.port, fifo, retire, out.as_mut_ptr()) }
         }
 
-        fn read_step(&self, consume: bool, out: &mut [u8]) -> bool {
-            assert!(out.len() >= self.width());
-            // SAFETY: the slice supplies one writable beat.
-            unsafe { stream_istream_step_impl(&self.ctx, self.port, consume, out.as_mut_ptr()) }
+        fn read(&self, out: &mut [u8]) -> bool {
+            self.pull(false, false, out)
         }
     }
 
@@ -378,8 +369,8 @@ mod tests {
     }
 
     #[test]
-    fn istream_step_holds_front_until_consumed_and_refills_same_cycle() {
-        let port = "stream_istream_step_holds_front";
+    fn fifo_peek_preserves_the_front_until_the_driver_retires_it() {
+        let port = "fifo_front";
         for width in [5, 8] {
             let stream = Stream::new(port, 4, width, 5, false);
             let first = [1, 0, 0, 0, 0];
@@ -388,19 +379,19 @@ mod tests {
             assert!(stream.write(&second));
 
             let mut out = [0u8; 5];
-            assert!(stream.read_step(false, &mut out));
+            assert!(stream.pull(true, false, &mut out));
             assert_eq!(out, first);
 
             out.fill(0);
-            assert!(stream.read_step(false, &mut out));
+            assert!(stream.pull(true, false, &mut out));
             assert_eq!(out, first);
 
             out.fill(0);
-            assert!(stream.read_step(true, &mut out));
+            assert!(stream.pull(true, true, &mut out));
             assert_eq!(out, second);
 
             out.fill(0);
-            assert!(!stream.read_step(true, &mut out));
+            assert!(!stream.pull(true, true, &mut out));
         }
     }
 

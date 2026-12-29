@@ -1187,9 +1187,11 @@ host and kernel objects linked into the executable and relink it.
   their array and boolean conversions for those signatures. Rust callers of
   the raw transfer handlers must use `unsafe`. Keep the simulator buffer
   live and separate from mapped storage for the call, provide the required
-  readable or writable byte count, and synchronize access. An HLS FIFO
-  first retires the previously accepted token, then peeks the next token
-  on the same edge. Ordinary reads copy the visible prefix directly to
+  readable or writable byte count, and synchronize access. The testbench
+  holds a peeked HLS FIFO token until the DUT accepts it. On that edge
+  the driver retires the token and peeks the next one in one DPI call.
+  AXIS transfers the token into the slot on refill.
+  Ordinary reads copy the visible prefix directly to
   the simulator. Only PLIO transfers and padded writes need token scratch.
 - `frt` selects fast cosim (`.xo`/`.zip`), XRT (`.xclbin`), VRT (`.vbin`),
   or AI Engine simulation (a `tapa compile --aie-sim` package) from the

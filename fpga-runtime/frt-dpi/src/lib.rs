@@ -83,14 +83,12 @@ macro_rules! dpi_export {
             // SAFETY: the DPI caller supplies a writable u64 for the segment size.
             tapa_axi_memory[port](size: *mut u64 as |ptr: *mut u64| unsafe { &mut *ptr })
                 -> *mut u8 as ::core::convert::identity => { $crate::axi::axi_memory_impl };
-            tapa_stream_try_read[port](out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => unsafe { $crate::stream::stream_try_read_impl };
+            tapa_stream_pull[port](fifo: $flag as $flag_of, retire: $flag as $flag_of, out: $mut_arr as $mut_ptr)
+                -> $ret as $ret_of => unsafe { $crate::stream::stream_pull_impl };
             tapa_stream_push[port](data: $const_arr as $const_ptr, stall_if_full: $flag as $flag_of)
                 -> i32 as ::core::convert::identity => unsafe { $crate::stream::stream_push_impl };
             tapa_stream_can_write[port]()
                 -> $ret as $ret_of => { $crate::stream::stream_can_write_impl };
-            tapa_stream_istream_step[port](consume: $flag as $flag_of, out: $mut_arr as $mut_ptr)
-                -> $ret as $ret_of => unsafe { $crate::stream::stream_istream_step_impl };
             tapa_ctrl_request(out: $mut_arr as $mut_ptr)
                 -> $ret as $ret_of => unsafe { $crate::ctrl::ctrl_request_impl };
             tapa_ctrl_reply(data: $const_arr as $const_ptr)
