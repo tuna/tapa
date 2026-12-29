@@ -89,18 +89,7 @@ fn plan_children<'a>(
     assign_wires(&mut wires, interfaces, task, source, &instances)?;
     // A placed top already has distinct physical keys from flattening.
     // Moving a named instance here would invalidate supplied constraints.
-    if let Some(plan) = &wires.floorplan {
-        for (&fifo, route) in &plan.streams {
-            let depth = wires
-                .bindings
-                .get(fifo)
-                .and_then(FifoBindings::stream_depth)
-                .ok_or_else(|| {
-                    invalid_floorplan(format!("stream route names unknown internal FIFO `{fifo}`"))
-                })?;
-            handshake_level(route, depth)?;
-        }
-    } else {
+    if wires.floorplan.is_none() {
         for (_, name) in task.fifo_conflicts() {
             if let Some(bundle) = wires.streams.get_mut(name) {
                 bundle.rename_storage = true;

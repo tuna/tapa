@@ -602,9 +602,28 @@ mod tests {
             );
             assert!(matches!(pack(&[]), CliError::Floorplan(message)
                 if message.contains("reader") && message.contains("ReadData")));
-            // Read data now travels in the right direction but its Body is off the path.
-            let route = &mut state.floorplan.as_mut().unwrap().routes[0];
+            // Once the path fits, the unbound endpoint is itself an error.
+            let plan = state.floorplan.as_mut().unwrap();
+            let route = &mut plan.routes[0];
             route.route.reverse();
+            let bus = route.channel.clone();
+            for channel in [
+                bus.clone(),
+                RoutedChannel::Stream {
+                    fifo: "s_in".into(),
+                },
+                RoutedChannel::Control {
+                    instance: "reader".into(),
+                    channel: tapa_ir::ControlChannel::Launch,
+                },
+            ] {
+                plan.routes[0].channel = channel;
+                assert!(matches!(check_routes(&state.graph, Some(plan)),
+                    Err(CliError::Floorplan(message)) if message.contains("unknown")));
+            }
+            let route = &mut plan.routes[0];
+            route.channel = bus;
+            // A Body on the wrong slot is invalid independently of the endpoint.
             route.reg_regions.push((1, 1));
             work_io::store(work, &state).unwrap();
             assert!(matches!(pack(&[]), CliError::Floorplan(message)

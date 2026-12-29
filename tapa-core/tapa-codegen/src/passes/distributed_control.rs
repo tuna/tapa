@@ -100,17 +100,11 @@ impl<'a> DistributedControlPlan<'a> {
         })?;
 
         let mut plan = Self::from_topology(interfaces, wires)?;
-        // The routed top already checked each child's required channels.
-        for (&instance, paths) in &floorplan.controls {
-            let child = plan.children.get_mut(instance).ok_or_else(|| {
-                invalid_floorplan(format!(
-                    "control route names unknown child instance `{instance}`"
-                ))
-            })?;
-            child.routes = paths;
-        }
-        for &instance in plan.children.keys() {
+        for (&instance, child) in &mut plan.children {
             validate_child_placement(floorplan, instance)?;
+            if let Some(paths) = floorplan.controls.get(instance) {
+                child.routes = paths;
+            }
         }
         plan.flush_cycles = floorplan.flush_cycles;
         Ok(Some(plan))

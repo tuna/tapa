@@ -899,49 +899,14 @@ impl FloorplanResult {
         };
         for route in &self.routes {
             let latency = route.checked_latency()?;
-            match &route.channel {
-                RoutedChannel::Control { instance, channel } => {
-                    let paths = checked
-                        .controls
-                        .entry(instance.as_str())
-                        .or_insert([None; ControlChannel::ALL.len()]);
-                    if paths[*channel as usize].replace(route).is_some() {
-                        return Err(format!(
-                            "child `{instance}` has more than one {channel:?} route"
-                        ));
-                    }
-                    continue;
-                }
-                RoutedChannel::Stream { fifo } => {
-                    if let Some(stream) = top
-                        .and_then(|t| t.fifos.get(fifo))
-                        .filter(|f| f.depth.is_some())
-                    {
-                        let [mut src, mut dst] = endpoints(stream);
-                        route.check_ends([("producer", &mut src), ("consumer", &mut dst)])?;
-                    }
-                    if checked.streams.insert(fifo.as_str(), route).is_some() {
-                        return Err(format!("stream `{fifo}` has more than one route"));
-                    }
-                }
-                RoutedChannel::Axi {
-                    endpoint,
-                    bank,
-                    channel,
-                } => {
-                    let (expected, paths) =
-                        checked.buses.entry(endpoint).or_insert((*bank, [None; 5]));
-                    if paths[*channel as usize].replace(route).is_some() {
-                        return Err(format!("{endpoint} has more than one {channel:?} route"));
-                    }
-                    if expected != bank {
-                        return Err(format!(
-                            "{endpoint} routes channels to both {expected} and {bank}"
-                        ));
-                    }
-                }
+            if let (Some(task), RoutedChannel::Stream { fifo }) = (top, &route.channel) {
+                let Some(stream) = task.fifos.get(fifo).filter(|f| f.depth.is_some()) else {
+                    return Err(format!("stream route names unknown internal FIFO `{fifo}`"));
+                };
+                let [mut src, mut dst] = endpoints(stream);
+                route.check_ends([("producer", &mut src), ("consumer", &mut dst)])?;
             }
-            checked.flush_cycles = checked.flush_cycles.max(latency);
+            checked.insert(route, latency)?;
         }
         // A FIFO can stay local anywhere its known endpoint rectangles overlap.
         for (name, fifo) in top.into_iter().flat_map(|t| &t.fifos) {
@@ -955,6 +920,26 @@ impl FloorplanResult {
         }
         checked.resolve_banks()?;
         let root = checked.resolve_controls(global.copied(), origins)?;
+        if top.is_some() {
+            for &instance in checked.controls.keys() {
+                if !placements.contains_key(instance) {
+                    return Err(format!(
+                        "control route names unknown child instance `{instance}`"
+                    ));
+                }
+            }
+            for &endpoint in checked.buses.keys() {
+                let arg = match placements.get(endpoint.instance.as_str()) {
+                    Some(Some((_, call))) => call.args.get(&endpoint.port),
+                    Some(None) => continue,
+                    None => None,
+                };
+                let memory = arg.filter(|arg| arg.cat.is_mmap_like());
+                if memory.and_then(crate::Arg::name) != Some(&endpoint.top_port) {
+                    return Err(format!("AXI route names unknown {endpoint}"));
+                }
+            }
+        }
         if root.is_some() || !checked.controls.is_empty() {
             for (instance, placement) in placements {
                 if let Some((child, call)) = placement {
@@ -966,7 +951,43 @@ impl FloorplanResult {
     }
 }
 
-impl RoutedFloorplan<'_> {
+impl<'a> RoutedFloorplan<'a> {
+    fn insert(&mut self, route: &'a PipelineRoute, latency: u32) -> Result<(), String> {
+        match &route.channel {
+            RoutedChannel::Control { instance, channel } => {
+                let paths = self.controls.entry(instance.as_str()).or_default();
+                if paths[*channel as usize].replace(route).is_some() {
+                    return Err(format!(
+                        "child `{instance}` has more than one {channel:?} route"
+                    ));
+                }
+                return Ok(());
+            }
+            RoutedChannel::Stream { fifo } => {
+                if self.streams.insert(fifo.as_str(), route).is_some() {
+                    return Err(format!("stream `{fifo}` has more than one route"));
+                }
+            }
+            RoutedChannel::Axi {
+                endpoint,
+                bank,
+                channel,
+            } => {
+                let (expected, paths) = self.buses.entry(endpoint).or_insert((*bank, [None; 5]));
+                if paths[*channel as usize].replace(route).is_some() {
+                    return Err(format!("{endpoint} has more than one {channel:?} route"));
+                }
+                if expected != bank {
+                    return Err(format!(
+                        "{endpoint} routes channels to both {expected} and {bank}"
+                    ));
+                }
+            }
+        }
+        self.flush_cycles = self.flush_cycles.max(latency);
+        Ok(())
+    }
+
     fn check_child(
         &self,
         instance: &str,

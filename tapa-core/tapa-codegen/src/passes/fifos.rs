@@ -234,10 +234,11 @@ pub(super) fn instantiate_fifos<'a>(
             // The original element pins have been replaced by the view.
             continue;
         }
-        let level = aliases
-            .floorplan
-            .as_ref()
-            .and_then(|plan| plan.streams.get(name)?.body_level());
+        let route = aliases.floorplan.as_ref().and_then(|p| p.streams.get(name));
+        let level = route
+            .zip(fifo.stream_depth())
+            .map(|(route, depth)| super::handshake_level(route, depth))
+            .transpose()?;
         let ring = fifo.port.filter(|p| aliases.top && p.ring.is_some());
         let frame = frame_channel(modules, name, fifo)?;
         let storage = if let Some(channel) = &frame {

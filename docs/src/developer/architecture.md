@@ -872,8 +872,13 @@ register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion
 latency and the longest stream or AXI latency.
 
-The flattened PL top identifies both stream endpoints and each child's
-join policy. A child placed apart from the global controller needs Launch
+When the flattened PL top is available, a stream route must name an
+internal FIFO. A control route names a child invocation. A direct AXI
+route must identify that child's memory argument and the top port bound
+to it. These checks apply even without placement information. Without a
+graph, a plan can establish only path and placement constraints.
+
+A child placed apart from the global controller needs Launch
 and Reset routes. A joined child also needs a Completion route back to its
 owner. A detached child never sends completion. Detaching an enclosing
 scope leaves the child's own policy intact.
