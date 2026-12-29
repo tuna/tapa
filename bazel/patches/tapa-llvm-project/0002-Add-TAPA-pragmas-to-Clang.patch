@@ -1,8 +1,19 @@
 diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
-index 2c62f46d4..1104ec1eb 100644
+index 2c62f46d4..fd0b4b930 100644
 --- a/clang/include/clang/Basic/Attr.td
 +++ b/clang/include/clang/Basic/Attr.td
-@@ -5503,3 +5503,86 @@ def Personality : InheritableAttr {
+@@ -598,7 +598,9 @@ def SubjectMatcherForRecord : AttrSubjectMatcherRule<"record", [Record,
+ def SubjectMatcherForEnum : AttrSubjectMatcherRule<"enum", [Enum]>;
+ def SubjectMatcherForEnumConstant : AttrSubjectMatcherRule<"enum_constant",
+                                                            [EnumConstant]>;
+-def SubjectMatcherForVar : AttrSubjectMatcherRule<"variable", [Var], [
++// TAPA also lowers directives on static local variables.
++def TapaLocal : SubsetSubject<Var, [{S->isLocalVarDecl()}], "local variables">;
++def SubjectMatcherForVar : AttrSubjectMatcherRule<"variable", [Var, TapaLocal], [
+   AttrSubjectMatcherSubRule<"is_thread_local", [TLSVar]>,
+   AttrSubjectMatcherSubRule<"is_global", [GlobalVar]>,
+   AttrSubjectMatcherSubRule<"is_local", [LocalVar]>,
+@@ -5503,3 +5505,97 @@ def Personality : InheritableAttr {
    let Subjects = SubjectList<[Function]>;
    let Documentation = [PersonalityDocs];
  }
@@ -20,40 +31,51 @@ index 2c62f46d4..1104ec1eb 100644
 +  }
 +}
 +
++defvar TapaLoops = [ForStmt, CXXForRangeStmt, WhileStmt, DoStmt];
++
 +// An empty style uses the vendor default. "stp" stalls, "flp" is flushable
 +// and "frp" is free-running. The latter two replace enable_flush.
++let PragmaAttributeSupport = 0,
++    Subjects = SubjectList<!listconcat([Function], TapaLoops), ErrorDiag,
++                           "functions and loops"> in
 +defm TapaPipeline : TapaAttr<"pipeline",
 +    [IntArgument<"II", 1>, StringArgument<"Style", 1>]>;
 +
++let Subjects = SubjectList<TapaLoops, ErrorDiag, "loops"> in
 +defm TapaUnroll : TapaAttr<"unroll", [IntArgument<"Factor", 1>]>;
 +
 +// `tapa analyze --target TASK:TARGET` selects HLS in the design's flow,
 +// a custom-RTL template or the AI Engine.
++let PragmaAttributeSupport = 0, Subjects = SubjectList<[Function], ErrorDiag> in
 +defm TapaTarget : TapaAttr<"target",
 +    [EnumArgument<"Target", "TargetType", /*is_string=*/true,
 +                  ["hls", "ignore", "aie"], ["HLS", "Ignore", "Aie"]>]>;
 +
-+defm TapaTripcount : TapaAttr<"tripcount",
-+    [IntArgument<"Min">, IntArgument<"Max">]>;
++let PragmaAttributeSupport = 0,
++    Subjects = SubjectList<[Stmt, TapaLocal], ErrorDiag,
++                           "statements and local variables"> in {
++  defm TapaTripcount : TapaAttr<"tripcount",
++      [IntArgument<"Min">, IntArgument<"Max">]>;
 +
-+// Enable = 0 (or `false`) lowers to `loop_flatten off`. Absent or nonzero
-+// keeps automatic flattening on.
-+defm TapaFlatten : TapaAttr<"flatten", [IntArgument<"Enable", 1>]>;
++  // Enable = 0 (or `false`) lowers to `loop_flatten off`. Absent or nonzero
++  // keeps automatic flattening on.
++  defm TapaFlatten : TapaAttr<"flatten", [IntArgument<"Enable", 1>]>;
 +
-+defm TapaLatency : TapaAttr<"latency",
-+    [IntArgument<"Min">, IntArgument<"Max">]>;
++  defm TapaLatency : TapaAttr<"latency",
++      [IntArgument<"Min">, IntArgument<"Max">]>;
 +
-+// Use vendor argument order and check the enum spellings at parse time.
-+// An Expr lets Distance take a string for macro passthrough or an
-+// unquoted integer constant expression.
-+defm TapaDependence : TapaAttr<"dependence",
-+    [StringArgument<"Variable">, StringArgument<"ClassName", 1>,
-+     StringArgument<"Type", 1>, StringArgument<"Direction", 1>,
-+     IntArgument<"Dependent", 1>, ExprArgument<"Distance", 1>]>;
++  // Use vendor argument order and check the enum spellings at parse time.
++  // An Expr lets Distance take a string for macro passthrough or an
++  // unquoted integer constant expression.
++  defm TapaDependence : TapaAttr<"dependence",
++      [StringArgument<"Variable">, StringArgument<"ClassName", 1>,
++       StringArgument<"Type", 1>, StringArgument<"Direction", 1>,
++       IntArgument<"Dependent", 1>, ExprArgument<"Distance", 1>]>;
 +
-+defm TapaBalance : TapaAttr<"balance">;
++  defm TapaBalance : TapaAttr<"balance">;
++}
 +
-+let Subjects = SubjectList<[Var, ParmVar]> in {
++let Subjects = SubjectList<[TapaLocal, ParmVar], ErrorDiag> in {
 +  defm TapaPartition : TapaAttr<"partition",
 +      [EnumArgument<"Type", "PartType", /*is_string=*/false,
 +                    ["cyclic", "block", "complete"],
@@ -79,7 +101,7 @@ index 2c62f46d4..1104ec1eb 100644
 +       StringArgument<"Orient", 1>]>;
 +}
 +
-+let Subjects = SubjectList<[ParmVar]> in {
++let Subjects = SubjectList<[ParmVar], ErrorDiag> in {
 +  // Sema parses the integers and tapacc checks the annotated parameters.
 +  // A frame channel holds at least one complete frame of Size elements.
 +  defm TapaFrame : TapaAttr<"frame", [IntArgument<"Size">]>;
@@ -134,7 +156,7 @@ index 6a25a799a..cb74a9be5 100644
        continue; // regular attr merging will take care of validating this.
      }
 diff --git a/clang/lib/Sema/SemaDeclAttr.cpp b/clang/lib/Sema/SemaDeclAttr.cpp
-index 1b272b541..8d12854c4 100644
+index 1b272b541..b6aaec496 100644
 --- a/clang/lib/Sema/SemaDeclAttr.cpp
 +++ b/clang/lib/Sema/SemaDeclAttr.cpp
 @@ -165,6 +165,119 @@ bool Sema::checkStringLiteralArgumentAttr(const ParsedAttr &AL, unsigned ArgNum,
@@ -199,7 +221,7 @@ index 1b272b541..8d12854c4 100644
 +    StringRef str;
 +    if (!S.checkStringLiteralArgumentAttr(AL, 0, str, &type_loc)) return;
 +    if (!TapaPartitionAttr::ConvertStrToPartType(str, type)) {
-+      S.Diag(type_loc, diag::warn_attribute_type_not_supported) << AL << str;
++      reportUnsupportedTapaValue(S, AL, type_loc, str);
 +      return;
 +    }
 +  }
@@ -257,23 +279,14 @@ index 1b272b541..8d12854c4 100644
  /// Check if the passed-in expression is of type int or bool.
  static bool isIntOrBool(Expr *Exp) {
    QualType QT = Exp->getType();
-@@ -8502,6 +8615,52 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
+@@ -8502,6 +8615,43 @@ ProcessDeclAttribute(Sema &S, Scope *scope, Decl *D, const ParsedAttr &AL,
            << AL << AL.isRegularKeywordAttribute() << D->getLocation();
      handleSimpleAttribute<PointerFieldProtectionAttr>(S, D, AL);
      break;
 +
 +  // TAPA attributes.
 +  case ParsedAttr::AT_TapaUnroll:
-+    S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+        << AL << "unsupported unroll target";
-+    break;
 +  case ParsedAttr::AT_TapaPipeline:
-+    if (!isa<FunctionDecl>(D)) {
-+      S.Diag(D->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+          << AL << "unsupported pipeline target";
-+      break;
-+    }
-+    [[fallthrough]];
 +  case ParsedAttr::AT_TapaTripcount:
 +  case ParsedAttr::AT_TapaLatency:
 +  case ParsedAttr::AT_TapaDependence:
@@ -310,7 +323,7 @@ index 1b272b541..8d12854c4 100644
    }
  }
  
-@@ -8712,6 +8871,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
+@@ -8712,6 +8862,15 @@ void Sema::checkUnusedDeclAttributes(Declarator &D) {
  }
  
  void Sema::DiagnoseUnknownAttribute(const ParsedAttr &AL) {
@@ -327,7 +340,7 @@ index 1b272b541..8d12854c4 100644
    StringRef ScopeName = AL.getNormalizedScopeName();
    std::optional<StringRef> CorrectedScopeName =
 diff --git a/clang/lib/Sema/SemaStmtAttr.cpp b/clang/lib/Sema/SemaStmtAttr.cpp
-index 3e9dc9c5e..5d35f6926 100644
+index 3e9dc9c5e..ef5c18e6a 100644
 --- a/clang/lib/Sema/SemaStmtAttr.cpp
 +++ b/clang/lib/Sema/SemaStmtAttr.cpp
 @@ -202,6 +202,8 @@ static Attr *handleLoopHintAttr(Sema &S, Stmt *St, const ParsedAttr &A,
@@ -339,21 +352,12 @@ index 3e9dc9c5e..5d35f6926 100644
  namespace {
  class CallExprFinder : public ConstEvaluatedExprVisitor<CallExprFinder> {
    bool FoundAsmStmt = false;
-@@ -756,6 +758,23 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
+@@ -756,6 +758,14 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
      return S.CreateAnnotationAttr(A);
    case ParsedAttr::AT_Atomic:
      return handleAtomicAttr(S, St, A, Range);
 +  case ParsedAttr::AT_TapaPipeline:
-+  case ParsedAttr::AT_TapaUnroll: {
-+    Attr *Loop = parseTapaRegionAttr(S, A);
-+    if (!Loop || isa<DoStmt, ForStmt, CXXForRangeStmt, WhileStmt>(St))
-+      return Loop;
-+    S.Diag(St->getBeginLoc(), diag::warn_attribute_type_not_supported)
-+        << A << (A.getKind() == ParsedAttr::AT_TapaPipeline
-+                     ? "unsupported pipeline target"
-+                     : "unsupported unroll target");
-+    return nullptr;
-+  }
++  case ParsedAttr::AT_TapaUnroll:
 +  case ParsedAttr::AT_TapaTripcount:
 +  case ParsedAttr::AT_TapaLatency:
 +  case ParsedAttr::AT_TapaDependence:
@@ -365,10 +369,10 @@ index 3e9dc9c5e..5d35f6926 100644
                              ParsedAttrInfo::NotHandled) {
 diff --git a/clang/lib/Sema/TapaAttrs.h b/clang/lib/Sema/TapaAttrs.h
 new file mode 100644
-index 000000000..6653df282
+index 000000000..27a1e60d9
 --- /dev/null
 +++ b/clang/lib/Sema/TapaAttrs.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,121 @@
 +// Shared argument parsing for the TAPA attribute handlers, used from both
 +// SemaDeclAttr.cpp and SemaStmtAttr.cpp.
 +
@@ -379,6 +383,13 @@ index 000000000..6653df282
 +#include "llvm/ADT/STLExtras.h"
 +
 +namespace clang {
++
++inline void reportUnsupportedTapaValue(Sema &S, const ParsedAttr &A,
++                                       SourceLocation Loc, StringRef Word) {
++  S.Diag(Loc, S.getDiagnostics().getCustomDiagID(
++                  DiagnosticsEngine::Error, "%0 attribute does not accept '%1'"))
++      << A << Word;
++}
 +
 +// Optional vendor keywords accept an empty string to skip a position.
 +inline bool parseTapaKeyword(Sema &S, const ParsedAttr &A, unsigned Index,
@@ -391,7 +402,7 @@ index 000000000..6653df282
 +    return false;
 +  if (Word.empty() || llvm::is_contained(Allowed, Word))
 +    return true;
-+  S.Diag(Loc, diag::warn_attribute_type_not_supported) << A << Word;
++  reportUnsupportedTapaValue(S, A, Loc, Word);
 +  return false;
 +}
 +

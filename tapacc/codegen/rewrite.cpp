@@ -32,11 +32,6 @@ namespace tapa::cc {
 
 namespace {
 
-bool IsTapaDeclAttr(const clang::Attr* attr) {
-  return !TapaAttrName(*attr).empty() &&
-         !llvm::isa<clang::TapaPipelineAttr, clang::TapaTargetAttr>(attr);
-}
-
 void AttributeError(const clang::Attr& attr, EditSink& edits,
                     llvm::StringRef problem) {
   ErrorAt(edits.getASTContext(), attr.getRange().getBegin(), "[[tapa::%0]] %1")
@@ -69,7 +64,7 @@ void CleanSignature(const clang::FunctionDecl* func, EditSink& edits,
     }
     has_previous = true;
     for (const auto* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr)) lowered.push_back(attr->getRange());
+      if (!TapaAttrName(*attr).empty()) lowered.push_back(attr->getRange());
     }
   }
   RemoveLoweredAttrs(edits, std::move(lowered));
@@ -88,7 +83,7 @@ void LowerSignaturePragmas(const clang::FunctionDecl* func, SynthTarget target,
   if (!params_first) pipeline();
   for (const auto* param : func->parameters()) {
     for (const auto* attr : param->attrs()) {
-      if (IsTapaDeclAttr(attr))
+      if (!TapaAttrName(*attr).empty())
         LowerVarAttr(target, *attr, *param, *body, edits);
     }
   }
@@ -125,7 +120,7 @@ void LowerStmtAttrs(const clang::Stmt* stmt, const clang::Stmt* parent,
       const auto* var = llvm::dyn_cast<clang::VarDecl>(decl);
       if (!var) continue;
       for (const auto* attr : var->attrs())
-        if (IsTapaDeclAttr(attr) && lower(*attr, problem))
+        if (!TapaAttrName(*attr).empty() && lower(*attr, problem))
           LowerVarAttr(target, *attr, *var, *decls, edits);
     }
   } else {
@@ -370,13 +365,12 @@ std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
 void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
                                        clang::ASTContext& ctx) {
   const auto& code = tree_writer_.Rendered(file);
-  // Clang can drop an attribute on an unsupported subject. The vendor
-  // would then silently ignore a directive the user expects to take effect.
-  // The target attribute is consumed by discovery and has no pragma form.
+  // A valid subject can still have no lowering site. For example, the
+  // parameter of a function type has no function body for its pragma.
   VisitAttributeLists(code, ctx, [&](unsigned, unsigned, const auto& entries) {
     for (const auto& entry : entries) {
       const llvm::StringRef name = entry.name;
-      if (name.empty() || name == "target") continue;
+      if (name.empty()) continue;
       if (!reported_leaks_.insert((file + ":" + name).str()).second) continue;
       const unsigned line =
           llvm::StringRef(code).take_front(entry.scope).count('\n') + 1;

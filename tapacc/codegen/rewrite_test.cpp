@@ -466,7 +466,7 @@ constexpr char kAttrs[] = R"cpp(
     float buf[64];
     [[maybe_unused, tapa::partition("cyclic", 32)]] float a[32];
     [[tapa::partition("complete", -1, 0)]] float stencil[3][3];  // dim 0 = all
-    [[tapa::storage("RAM_2P", "URAM")]] float local_c[128];
+    [[tapa::storage("RAM_2P", "URAM")]] static float local_c[128];
     [[tapa::aggregate]] float tmpv[4];
     [[tapa::bind_op("add", "dsp")]] float acc = 0;
     [[tapa::array_map("local_A", 128, "horizontal")]] float local_A_ping[64];
@@ -638,10 +638,11 @@ TEST(Rewrite, WidePragmaStringsAreDiagnosed) {
   }
 }
 
-TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
+TEST(Rewrite, InvalidPartitionArgumentsAreDiagnosed) {
   const auto reject = [](const std::string& args, const char* diagnostic) {
-    const std::string code =
-        "void Top() { [[tapa::partition(" + args + ")]] int values[16]; }";
+    const std::string code = "#define PART [[tapa::partition(" + args +
+                             ")]]\n"
+                             "void Top() { PART int values[16]; }";
     const auto run = Analyze("partition", code);
     EXPECT_FALSE(run.ok) << args;
     ASSERT_FALSE(run.diags.empty()) << args;
@@ -649,6 +650,7 @@ TEST(Rewrite, InvalidPartitionFactorsAreDiagnosed) {
   };
   constexpr char kRange[] =
       "requires integer constant between -1 and 2147483647";
+  reject(R"("bogus")", "does not accept 'bogus'");
   reject(R"("cyclic", -7)", kRange);
   reject(R"("cyclic", static_cast<__int128>(1) << 100)", kRange);
   // Only -1 skips the factor. Zero selects all dimensions in the next slot.
@@ -679,8 +681,8 @@ TEST(Rewrite, PipelineOnDeclarationIsRejected) {
 
   for (const std::string attr :
        {"[[ta\\\npa::pipeline]]", "__attribute__((__tapa_pipeline__))"}) {
-    const auto invalid =
-        Analyze("unsupported", "void Top(){" + attr + " int x;}");
+    const auto invalid = Analyze(
+        "unsupported", "#define BAD " + attr + "\nvoid Top(){ BAD int x; }");
     EXPECT_FALSE(invalid.ok) << attr;
     EXPECT_THAT(invalid.diags, ::testing::Contains(HasSubstr("pipeline")));
   }
@@ -1099,35 +1101,17 @@ void Top(tapa::mmap<int> m, tapa::ostream<int>& out) {
   EXPECT_EQ(code.find("Load<0>(m", wrapper), std::string::npos) << code;
 }
 
-// An attribute Clang itself drops: [[tapa::partition]] applies to variables,
-// so on a function it never reaches the AST -- and no removal pass can see
-// what is not there. Its text stays in the mirror the tree writer renders,
-// and the vendor, for which an unknown attribute is not an error, ignores a
-// directive the user wrote. The emitted tree is checked for exactly this.
-constexpr char kLeakedAttr[] = R"cpp(
-  [[tapa::partition("complete")]] void Helper(float a[4]) {
-    a[0] = 1;
-  }
-  void LeakTask(tapa::mmap<const float> mem, tapa::ostream<float>& out,
-                unsigned long long n) {
-    float buf[4];
-    Helper(buf);
-    for (unsigned long long i = 0; i < n; ++i) out.write(mem[i]);
-  }
-  void LeakTop(tapa::mmap<const float> mem, tapa::ostream<float>& out,
-               unsigned long long n) {
-    tapa::task().invoke(LeakTask, mem, out, n);
-  }
-)cpp";
-
-// Run twice in one process: each run reports its own leaks, so the second
-// must not be silenced by what the first already reported.
+// A macro leaves no literal attribute in the mirror. Clang must diagnose
+// an invalid subject before dropping the annotation.
 TEST(Rewrite, AttrThatCannotLowerIsAnError) {
-  for (int pass = 0; pass < 2; ++pass) {
-    const TreePipelineRun run = Analyze("leak", kLeakedAttr, "LeakTop");
-    EXPECT_FALSE(run.ok) << "pass " << pass;
-    ASSERT_EQ(run.diags.size(), 1u) << "pass " << pass;
-    EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
+  for (const auto* code : {
+           R"(#define BAD [[tapa::partition("complete")]]
+              BAD void Top() {})",
+           R"(#define BAD [[tapa::tripcount(1,4)]]
+              void Top(BAD int n) {})"}) {
+    const auto run = Analyze("subject", code);
+    EXPECT_FALSE(run.ok);
+    EXPECT_THAT(run.diags, ::testing::Contains(HasSubstr("only applies to")));
   }
 }
 
@@ -1143,6 +1127,8 @@ TEST(Rewrite, AttrWhitespaceAndListsDoNotHideALeak) {
   };
   const std::vector<Case> cases = {
       {"spaced", "[ [ tapa :: partition(\"complete\") ] ]", 1},
+      {"splice", "[[ta\\\npa::partition(\"complete\")]]", 1},
+      {"gnu", "__attribute__((__tapa_partition__(\"complete\")))", 1},
       {"multiline", R"tapa([
   [
     tapa
@@ -1155,23 +1141,15 @@ TEST(Rewrite, AttrWhitespaceAndListsDoNotHideALeak) {
   tapa :: partition("complete")]])tapa",
        2},
       {"shared", R"tapa([[using
-  tapa /* shared */ : pipeline, partition("complete")]])tapa",
+  tapa /* shared */ : partition("complete")]])tapa",
        2},
   };
   unsigned source_prefix_lines = 0;
   for (const Case& test : cases) {
-    std::string code = test.attr;
-    code += R"tapa( void Helper(float a[4]) { a[0] = 1; }
-      void Leaf(tapa::istream<int>& in) {
-        float buf[4];
-        Helper(buf);
-        in.read();
-      }
-      void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
-    )tapa";
-    const std::string filename = std::string(test.name) + ".cpp";
-    const TreePipelineRun run =
-        test_support::RunTreePipeline({{"/proj/src/" + filename, code}});
+    // A function type has no body to hold a parameter pragma. Reuse the
+    // file name so a report in one run cannot silence subsequent runs.
+    const auto run = Analyze("leak", std::string("using Callback = void(") +
+                                         test.attr + " float*); void Top() {}");
     EXPECT_FALSE(run.ok) << test.name;
     ASSERT_EQ(run.diags.size(), 1u) << test.name << ": " << run.json;
     EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"))
@@ -1205,16 +1183,16 @@ TEST(Rewrite, TapaNameInsideAnotherAttrArgumentIsNotALeak) {
 // A C++14 digit separator is no character literal: blanking from it to
 // the next quote used to hide a leaked attribute in between.
 TEST(Rewrite, DigitSeparatorsDoNotHideALeak) {
-  const TreePipelineRun run = Analyze("separator", R"tapa(
-                                        constexpr int kLow = 1'000;
-                                        [[tapa::partition("complete")]] void Leaf(tapa::istream<int>& in) { in.read(); }
-                                        constexpr int kHigh = 2'000;
-                                        constexpr char kQuote = u8'q';
-                                        void Top(tapa::istream<int>& in) { tapa::task().invoke(Leaf, in); }
-                                      )tapa");
+  const auto run = Analyze("separator", R"tapa(
+    constexpr int kLow = 1'000;
+    [[tapa::target("ignore")]] void Leaf() = delete;
+    constexpr int kHigh = 2'000;
+    constexpr char kQuote = u8'q';
+    void Top() {}
+  )tapa");
   EXPECT_FALSE(run.ok);
   ASSERT_EQ(run.diags.size(), 1u) << run.json;
-  EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::partition]]"));
+  EXPECT_THAT(run.diags.front(), HasSubstr("[[tapa::target]]"));
 }
 
 // `[[tapa::target]]` takes the values `--target TASK:TARGET` does; `hls` builds
@@ -1473,10 +1451,7 @@ int Next();
 )tapa");
 }
 
-// `[[tapa::target]]` picks the backend, which discovery has already acted
-// on, so the mirror drops its text like any consumed attribute, and it is
-// never reported as a leak. Left in place it would precede the
-// `extern "C"` a Vitis top's definition gains, which does not parse.
+// Drop a consumed target before inserting the Vitis top's `extern "C"`.
 constexpr char kTargetAttr[] = R"tapa(
   static void Fill(float x, tapa::ostream<float>& out) {
     [[tapa::pipeline]] for (int i = 0; i < 2; ++i)

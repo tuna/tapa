@@ -1101,8 +1101,9 @@ body to pipeline. To restrict `tripcount`, `flatten`,
 `latency`, `dependence` or `balance` to a region, apply it to a bare
 block or a braced `if` without an `else`.
 
-An attribute on an unsupported subject is an error. In skipped code,
-tapacc removes TAPA attributes with a remark, including GNU spellings
+An attribute on an unsupported subject is an error, including when a macro
+supplies the attribute. In skipped code, tapacc removes TAPA attributes
+with a remark, including GNU spellings
 such as `__attribute__((tapa_pipeline(2)))`. Other attributes in the
 same list stay in place. Removed attributes have no effect even if the
 vendor later enables that code. The preprocessor does not expand macros in
@@ -1120,8 +1121,10 @@ skipped code.
 
 #### Variables and parameters
 
-Each variable in a declaration with multiple declarators gets its own
-pragma.
+Apply variable directives to parameters or local variables, including
+static locals. Each variable in a declaration with multiple declarators
+gets its own pragma. Region directives can precede a local declaration
+but cannot apply to a parameter.
 
 | Attribute | Lowers to | Description |
 |-----------|-----------|-------------|
