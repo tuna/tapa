@@ -150,7 +150,7 @@ fn utilization_targets(rtl: TopologyWithRtl) -> (Design, Vec<String>) {
     let modules = emitted
         .tasks
         .get(&emitted.top)
-        .map(|task| task.tasks.keys().cloned().collect())
+        .map(|task| task.call_groups().map(|(name, _)| name.clone()).collect())
         .unwrap_or_default();
     (rtl.design, modules)
 }
@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn utilization_measures_direct_children_of_the_emitted_top() {
         let mut rtl = TopologyWithRtl::from(design([
-            ("Top", timed_task("Top", 3330, &[("VecAdd", 1)])),
+            ("Top", timed_task("Top", 3330, &[("VecAdd", 1), ("Add", 0)])),
             ("VecAdd", timed_task("VecAdd", 3330, &[("Add", 2)])),
             ("Add", task("Add")),
         ]));

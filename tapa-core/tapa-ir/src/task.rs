@@ -173,8 +173,9 @@ impl Task {
         }
     }
 
-    /// Nonempty invocation lists in definition order.
-    pub(crate) fn call_groups(&self) -> impl Iterator<Item = (&String, &Vec<TaskInstance>)> {
+    /// Nonempty invocation lists in definition order. A zero-argument
+    /// call is an invocation, while an empty list has no hardware instance.
+    pub fn call_groups(&self) -> impl Iterator<Item = (&String, &Vec<TaskInstance>)> {
         self.tasks.iter().filter(|(_, calls)| !calls.is_empty())
     }
 

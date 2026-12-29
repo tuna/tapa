@@ -187,7 +187,7 @@ fn task_report<'a>(
         });
     let mut critical_path = BTreeMap::new();
     let mut breakdown = BTreeMap::new();
-    for (name, calls) in task.tasks.iter().filter(|(_, calls)| !calls.is_empty()) {
+    for (name, calls) in task.call_groups() {
         // Externally provided children contribute no report.
         let Some(child) = children.get(name.as_str()) else {
             continue;

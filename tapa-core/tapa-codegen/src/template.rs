@@ -88,7 +88,7 @@ pub fn fsm_shell(name: &str) -> Result<MutableModule, CodegenError> {
 /// Custom shells expose every formal. Check calls before expanding any arrays.
 pub fn check_bindings(graph: &tapa_ir::Design) -> Result<(), tapa_ir::ParseError> {
     for (owner, task) in &graph.tasks {
-        for (child, calls) in &task.tasks {
+        for (child, calls) in task.call_groups() {
             let Some(shell) = graph
                 .tasks
                 .get(child)

@@ -105,7 +105,7 @@ impl FloorGraphBuilder<'_> {
     /// Invocations of the same definition occupy one contiguous range.
     /// Terminal and controller vertices follow this task prefix.
     fn add_task_vertices(&mut self) -> Result<(), GraphError> {
-        for (definition, calls) in self.top.tasks.iter().filter(|(_, calls)| !calls.is_empty()) {
+        for (definition, calls) in self.top.call_groups() {
             let task = self
                 .flat
                 .tasks

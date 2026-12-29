@@ -1486,13 +1486,13 @@ fn reject_plan(
 fn test_generate_rtl_rejects_malformed_control_without_mutation() {
     // Empty original uppers have no planned control vertex. An original
     // invocation of an empty upper still owns a scope, even with no leaves.
-    for has_scope in [false, true] {
+    for (groups, has_scope) in [
+        (json!({}), false),
+        (json!({"empty": []}), false),
+        (json!({"empty": [{"args": {}}]}), true),
+    ] {
         let source = hls([
-            task("top", "upper", |top| {
-                if has_scope {
-                    top["tasks"] = json!({"empty": [{"args": {}}]});
-                }
-            }),
+            task("top", "upper", |top| top["tasks"] = groups),
             plain("empty", "upper"),
         ]);
         let state = flattened(prepare(source, &[&module_src("top", &[HANDSHAKE])]));

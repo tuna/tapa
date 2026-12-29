@@ -82,7 +82,7 @@ impl FloorGraph {
         let control = control.filter(|_| {
             flat.tasks
                 .get(&flat.top)
-                .is_some_and(|top| !top.tasks.is_empty())
+                .is_some_and(|top| top.call_groups().next().is_some())
         });
         super::build_with_scopes(
             flat,

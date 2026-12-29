@@ -64,7 +64,7 @@ impl<D: Borrow<Design>> TopologyWithRtl<D> {
     #[must_use]
     pub fn supports_distributed_control(&self) -> bool {
         self.top_interface()
-            .is_some_and(|(task, _)| !task.tasks.is_empty())
+            .is_some_and(|(task, _)| task.call_groups().next().is_some())
     }
 
     /// Whether the generated top will instantiate the AXI-Lite control block.
