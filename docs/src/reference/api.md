@@ -158,6 +158,11 @@ stream lanes, memory views and `tapa::seq` values once in argument
 order. The device and software tasks use the same selection. Keep the
 storage backing each memory argument alive until the work completes.
 
+An override selects a child's executable when its parent runs in
+software. While TAPA records an enclosing hybrid package, the package's
+plan already assigns each child to a fabric. Those calls keep their
+place in the plan and start no extra executable.
+
 ```cpp
 class executable {
  public:

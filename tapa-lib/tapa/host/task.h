@@ -524,7 +524,9 @@ struct invoker {
 template <typename Func, typename... Args>
 inline task& task::invoke(Func&& func, executable::parameter exe,
                           Args&&... args) {
-  if (exe.path_.empty()) {
+  // While recording, the enclosing package assigns this child to its
+  // fabric. Starting a second device here would also skip its plan entry.
+  if (exe.path_.empty() || internal::current_recording()) {
     return invoke(std::forward<Func>(func), std::forward<Args>(args)...);
   }
 

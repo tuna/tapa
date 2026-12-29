@@ -144,7 +144,8 @@ TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
     const auto top = [&](mmap<int> mem, int i, int j) {
       EXPECT_EQ(i, 0);
       EXPECT_EQ(j, 1);
-      task().invoke([&] { ++ran; }).invoke(pl, mem);
+      // The enclosing package already assigns the AI Engine task.
+      task().invoke([&] { ++ran; }, executable("unused")).invoke(pl, mem);
     };
     const auto body = [&] { top(memory, 0, 1); };
     EXPECT_DEATH(
