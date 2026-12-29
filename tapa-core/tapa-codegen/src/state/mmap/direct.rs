@@ -109,10 +109,7 @@ impl crate::state::Interfaces<'_> {
         };
 
         let width = |channel: AxiChannel| {
-            if bridge
-                .as_ref()
-                .is_some_and(|b| !b.enabled.contains(channel))
-            {
+            if bridge.as_ref().is_some_and(|b| !b.enabled(channel)) {
                 return Ok(0);
             }
             crate::m_axi::channel_info(channel)

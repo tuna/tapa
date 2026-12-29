@@ -4,7 +4,7 @@
 //! (`mem_read_addr_s_din`, `mem_read_data_s_dout`, etc.).  Parent tasks
 //! connect those channels to the shared AXI fabric through `async_mmap`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use tapa_ir::port::sanitize_array_name;
 use tapa_ir::ArgCategory;
@@ -119,23 +119,6 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         }
     }
     members
-}
-
-/// AXI directions that survive synthesis in one FIFO-style async mmap leaf.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct EnabledAxiDirections {
-    pub read: bool,
-    pub write: bool,
-}
-
-impl EnabledAxiDirections {
-    pub(crate) fn contains(self, channel: AxiChannel) -> bool {
-        if READ.contains(&channel) {
-            self.read
-        } else {
-            self.write
-        }
-    }
 }
 
 // The ring and AXI passes already supply a physical wire prefix.
@@ -267,15 +250,25 @@ pub(super) fn connect_child(
 
 /// Present FIFO pins and enabled AXI halves are separate facts. HLS can
 /// retain the pins for a disabled half with all its activity tied low.
+#[derive(Default)]
 pub struct Bridge {
-    /// Actual FIFO widths on the child side, in protocol order.
-    channels: BTreeMap<AxiChannel, u32>,
-    pub(crate) enabled: EnabledAxiDirections,
+    // The five protocol channels have contiguous discriminants.
+    widths: [Option<u32>; READ.len() + WRITE.len()],
+    read: bool,
+    write: bool,
     data_width: u32,
     request_width: u32,
 }
 
 impl Bridge {
+    pub(crate) fn enabled(&self, channel: AxiChannel) -> bool {
+        if READ.contains(&channel) {
+            self.read
+        } else {
+            self.write
+        }
+    }
+
     pub(crate) fn from_fifo(
         module: &ModulePorts<'_>,
         port: &str,
@@ -294,7 +287,7 @@ impl Bridge {
             group.present.then_some((channel, group.idle != Some(true)))
         });
         let bridge = Self::new(data_width, AXI_ADDR_WIDTH, channels, width);
-        (!bridge.channels.is_empty()).then_some(bridge)
+        bridge.widths.iter().any(Option::is_some).then_some(bridge)
     }
 
     pub(super) fn ring(read: bool, data_width: u32, request_width: u32) -> Self {
@@ -315,8 +308,11 @@ impl Bridge {
         let read = measured(ReadAddress);
         let write = measured(WriteAddress);
         let request_width = read.max(write).unwrap_or(default_request_width);
-        let mut enabled = EnabledAxiDirections::default();
-        let mut channels = BTreeMap::new();
+        let mut bridge = Self {
+            data_width,
+            request_width,
+            ..Self::default()
+        };
         for (channel, active) in present {
             let payload = payload_width(channel, data_width, request_width);
             let width = match channel {
@@ -327,19 +323,14 @@ impl Bridge {
                     .expect("validated data FIFO width"),
                 ReadData | WriteResponse => payload,
             };
-            channels.insert(channel, width);
+            bridge.widths[channel as usize] = Some(width);
             if READ.contains(&channel) {
-                enabled.read |= active;
+                bridge.read |= active;
             } else {
-                enabled.write |= active;
+                bridge.write |= active;
             }
         }
-        Self {
-            channels,
-            enabled,
-            data_width,
-            request_width,
-        }
+        bridge
     }
 
     /// Pin directions are relative to the user. Tie off the user's
@@ -359,7 +350,7 @@ impl Bridge {
     }
 
     fn connection(&self, base: &str, channel: AxiChannel, pin: StreamPort, input: PortDir) -> Expr {
-        let Some(&width) = self.channels.get(&channel) else {
+        let Some(width) = self.widths[channel as usize] else {
             let request = self.request_width.max(AXI_ADDR_WIDTH);
             let payload = payload_width(channel, self.data_width, request);
             return super::fifos::idle_stream_pin(pin, input, payload);
@@ -380,13 +371,15 @@ impl Bridge {
     }
 
     fn signals<'a>(&'a self, base: &'a str) -> impl Iterator<Item = (String, u32)> + 'a {
-        self.channels.iter().flat_map(move |(&channel, &width)| {
-            super::fifos::stream_wires(
-                signal_name(base, channel, ""),
-                width,
-                stream_ports(channel.flows_to_memory()),
-            )
-        })
+        fifo_channels()
+            .filter_map(|channel| self.widths[channel as usize].map(|width| (channel, width)))
+            .flat_map(move |(channel, width)| {
+                super::fifos::stream_wires(
+                    signal_name(base, channel, ""),
+                    width,
+                    stream_ports(channel.flows_to_memory()),
+                )
+            })
     }
 
     /// A child supplies the active wire prefix, ID width and instance name. Idle
@@ -420,8 +413,8 @@ impl Bridge {
             ParamArg::int("MaxWaitTime", 3u32),
             ParamArg::int("BurstLenWidth", 8u32),
             ParamArg::int("MaxBurstLen", max_burst_len),
-            ParamArg::int("EnableReadChannel", self.enabled.read),
-            ParamArg::int("EnableWriteChannel", self.enabled.write),
+            ParamArg::int("EnableReadChannel", self.read),
+            ParamArg::int("EnableWriteChannel", self.write),
         ];
         if request_width > AXI_ADDR_WIDTH {
             params.push(ParamArg::int("ReqLenWidth", request_width - AXI_ADDR_WIDTH));
@@ -434,7 +427,7 @@ impl Bridge {
 
         // The bridge's AXI side lists writes first.
         for channel in WRITE.into_iter().chain(READ) {
-            let channel_prefix = if self.enabled.contains(channel) {
+            let channel_prefix = if self.enabled(channel) {
                 active
             } else {
                 direct
@@ -469,6 +462,7 @@ impl Bridge {
 mod tests {
     use super::*;
     use crate::rtl_fixture::{empty_module, parse_module, RtlAssertions};
+    use std::collections::BTreeMap;
 
     #[track_caller]
     fn bridge(source: &str) -> Option<Bridge> {
@@ -490,7 +484,7 @@ mod tests {
              ); endmodule",
         )
         .unwrap();
-        assert!(bridge.channels.into_keys().eq(fifo_channels()));
+        assert!(bridge.widths.iter().all(Option::is_some));
     }
 
     #[test]
@@ -517,13 +511,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            bridge.enabled,
-            EnabledAxiDirections {
-                read: true,
-                write: false,
-            }
-        );
+        assert!(bridge.read && !bridge.write);
     }
 
     #[test]
@@ -542,7 +530,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(bridge.enabled.read);
+        assert!(bridge.read);
     }
 
     #[test]
@@ -575,12 +563,9 @@ mod tests {
                  output wire mem_write_addr_s_write\n\
                  );\n{body}\nassign mem_write_addr_s_write = 1'b0;\nendmodule"
             );
-            assert_eq!(
-                bridge(&source).unwrap().enabled,
-                EnabledAxiDirections {
-                    read: true,
-                    write: false,
-                },
+            let bridge = bridge(&source).unwrap();
+            assert!(
+                bridge.read && !bridge.write,
                 "only unconditional ties can disable a direction:\n{source}"
             );
         }
@@ -651,7 +636,7 @@ mod tests {
             for data in &ports[..2] {
                 assert_eq!(data.connection.to_string(), "{32'b0, chan_read_data__dout}");
             }
-            assert!(bridge.enabled.read);
+            assert!(bridge.read);
             module.ports.reverse();
         }
     }
@@ -719,10 +704,12 @@ mod tests {
 
     #[test]
     fn add_bridge_signals_creates_wires() {
-        let mut bridge = Bridge::ring(true, 64, AXI_ADDR_WIDTH);
-        bridge
-            .channels
-            .extend(Bridge::ring(false, 64, AXI_ADDR_WIDTH).channels);
+        let bridge = Bridge::new(
+            64,
+            AXI_ADDR_WIDTH,
+            fifo_channels().map(|c| (c, true)),
+            |_| None,
+        );
         let emitted = instantiate(&bridge, "m_axi_chan");
         emitted.assert_contains(&["chan_read_addr__din", "chan_read_data__dout"]);
         assert!(
