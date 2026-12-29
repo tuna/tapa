@@ -7,9 +7,24 @@ use crate::{context::CosimContext, error::Result, metadata::KernelSpec};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
+use tempfile::TempDir;
 
-/// The simulator process and any private inputs it still reads.
-pub struct Simulation(pub Child, pub Option<tempfile::TempDir>);
+/// Keep the simulator and its private inputs together until it exits.
+pub struct Simulation {
+    pub child: Child,
+    pub files: TempDir,
+}
+
+impl Simulation {
+    pub fn spawn(mut cmd: Command, ctx: &CosimContext, files: TempDir) -> Result<Self> {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        // Vendor settings can contain a previous run's DPI configuration.
+        let path = ctx.write_dpi_config(files.path())?;
+        let child = cmd.env(frt_shm::env::TAPA_DPI_CONFIG, path).spawn()?;
+        Ok(Self { child, files })
+    }
+}
 
 pub trait SimRunner {
     /// Write a simulation environment without launching the simulator.
@@ -19,18 +34,8 @@ pub trait SimRunner {
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation>;
 }
 
-pub fn configure_sim_command(cmd: &mut Command) {
-    #[cfg(unix)]
-    cmd.process_group(0);
-}
-
-// Apply the per-run mapping after the vendor environment, which can
-// contain a previous run's DPI configuration.
-fn simulator(program: &Path, dir: &Path, ctx: &CosimContext) -> Command {
+fn simulator(program: &Path, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
-    cmd.current_dir(dir)
-        .envs(environ::xilinx_environ())
-        .env(frt_shm::env::TAPA_DPI_CONFIG, ctx.dpi_config_json());
-    configure_sim_command(&mut cmd);
+    cmd.current_dir(dir).envs(environ::xilinx_environ());
     cmd
 }

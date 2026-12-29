@@ -107,7 +107,7 @@ cosim="$PWD/cosim_work"
     1000
 
 # Step 2: inspect the files if needed, then run xsim yourself.
-TAPA_DPI_CONFIG="$(cat "$cosim/dpi_config.json")" \
+TAPA_DPI_CONFIG="$cosim/dpi_config.json" \
   HOME="$cosim/run" \
   vivado -mode batch -source "$cosim/run_cosim.tcl"
 
@@ -121,6 +121,8 @@ TAPA_DPI_CONFIG="$(cat "$cosim/dpi_config.json")" \
 For step 1, setting `FRT_COSIM_SETUP_ONLY=1` on the host command has the
 same effect as `-cosim_setup_only`. The host exits as soon as it writes
 the simulator inputs, before the application's correctness checks.
+For step 2, pass the absolute path in `TAPA_DPI_CONFIG`. You can also
+pass the JSON text directly when it fits in an environment variable.
 If you edit stream paths in `dpi_config.json`, keep each port's `dir`
 and use at most one input and one output per queue. A queue can be
 created after setup. It must exist when the simulator attaches.

@@ -1,6 +1,8 @@
 use frt_shm::config::{BufferEntry, DpiConfig, StreamRoles};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub struct DpiStream {
@@ -26,6 +28,8 @@ pub enum DpiError {
          simulation runner, which sets it"
     )]
     EnvMissing,
+    #[error("cannot read TAPA_DPI_CONFIG file `{0}`: {1}")]
+    ConfigRead(PathBuf, #[source] std::io::Error),
     #[error("TAPA_DPI_CONFIG parse error: {0}")]
     ParseError(#[from] serde_json::Error),
     #[error("cannot open the shared-memory segment: {0}")]
@@ -38,14 +42,21 @@ pub enum DpiError {
     },
 }
 
-fn parse_config(raw: Option<&str>) -> Result<DpiConfig, DpiError> {
+fn parse_config(raw: Option<&OsStr>) -> Result<DpiConfig, DpiError> {
     let raw = raw.ok_or(DpiError::EnvMissing)?;
-    Ok(serde_json::from_str(raw)?)
+    // A JSON object cannot start with an absolute path separator.
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        let bytes = std::fs::read(path).map_err(|e| DpiError::ConfigRead(path.into(), e))?;
+        return Ok(serde_json::from_slice(&bytes)?);
+    }
+    let json = raw.to_str().ok_or(DpiError::EnvMissing)?;
+    Ok(serde_json::from_str(json)?)
 }
 
 impl DpiContext {
     pub fn from_env() -> Result<Self, DpiError> {
-        let raw = std::env::var(frt_shm::env::TAPA_DPI_CONFIG).ok();
+        let raw = std::env::var_os(frt_shm::env::TAPA_DPI_CONFIG);
         Self::from_config(parse_config(raw.as_deref())?)
     }
 
@@ -140,7 +151,7 @@ mod tests {
     fn decode_runner_config() {
         assert!(matches!(parse_config(None), Err(DpiError::EnvMissing)));
         assert!(matches!(
-            parse_config(Some("not-json")),
+            parse_config(Some(OsStr::new("not-json"))),
             Err(DpiError::ParseError(_))
         ));
         let json = r#"{
@@ -149,7 +160,7 @@ mod tests {
             "s": { "dir": "in", "path": "/tmp/stream_s", "dpi_width_bytes": 5 }
           }
         }"#;
-        let cfg = parse_config(Some(json)).expect("json");
+        let cfg = parse_config(Some(OsStr::new(json))).expect("json");
         assert_eq!(cfg.buffers["a"].segment, "/tmp/buf_a");
         assert_eq!(cfg.buffers["a"].base_addr, 0x1000_0000);
         assert_eq!(cfg.streams["s"].path, "/tmp/stream_s");

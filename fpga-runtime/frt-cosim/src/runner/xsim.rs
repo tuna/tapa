@@ -39,12 +39,11 @@ impl SimRunner for XsimRunner {
         let home = tb_dir.join("run");
         std::fs::create_dir_all(&home)?;
         let vivado_bin = which("vivado").map_err(|_e| CosimError::ToolNotFound("vivado".into()))?;
-        let child = simulator(&vivado_bin, tb_dir, ctx)
-            .args(["-mode", mode, "-source", "run_cosim.tcl"])
+        let mut cmd = simulator(&vivado_bin, tb_dir);
+        cmd.args(["-mode", mode, "-source", "run_cosim.tcl"])
             .env("HOME", &home)
-            .env("TMPDIR", home)
-            .spawn()?;
-        Ok(Simulation(child, None))
+            .env("TMPDIR", home);
+        Simulation::spawn(cmd, ctx, tempfile::tempdir_in(tb_dir)?)
     }
 }
 

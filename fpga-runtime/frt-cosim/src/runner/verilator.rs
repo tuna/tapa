@@ -228,10 +228,7 @@ impl SimRunner for VerilatorRunner {
         // HLS loads a ROM's contents with `$readmemh("./<rom>.dat")`, relative
         // to the simulation's working directory; xsim's project copies the
         // `.dat` files, here they stay beside the RTL they belong to.
-        Ok(Simulation(
-            simulator(&top, work, ctx).spawn()?,
-            Some(staging),
-        ))
+        Simulation::spawn(simulator(&top, work), ctx, staging)
     }
 }
 

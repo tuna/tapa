@@ -474,10 +474,10 @@ fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<()
         .expect("stale executable")
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
         .expect("future timestamp");
-    let frt_cosim::runner::Simulation(child, _files) = runner
+    let simulation = runner
         .spawn(spec, ctx, dir.path())
         .expect("start Verilator");
-    let status = finish_testbench(child, ctx, Some(10)).status;
+    let status = finish_testbench(simulation.child, ctx, Some(10)).status;
     if status.success() {
         Ok(())
     } else {

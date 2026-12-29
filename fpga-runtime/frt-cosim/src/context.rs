@@ -5,6 +5,7 @@ use frt_shm::config::{BufferEntry, DpiConfig, StreamEntry, StreamRoles};
 use frt_shm::{MmapSegment, SharedMemoryQueue};
 use serde::Deserialize as _;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 /// The host replaces this minimal mapping when it binds the buffer.
 const PLACEHOLDER_BUFFER_BYTES: usize = 1;
@@ -228,6 +229,13 @@ impl CosimContext {
         }
         path.clone_into(&mut stream.path);
         Ok(())
+    }
+
+    /// Setup and automatic runs publish the same DPI configuration.
+    pub fn write_dpi_config(&self, dir: &Path) -> std::io::Result<PathBuf> {
+        let path = std::path::absolute(dir)?.join("dpi_config.json");
+        std::fs::write(&path, self.dpi_config_json())?;
+        Ok(path)
     }
 
     pub fn dpi_config_json(&self) -> String {

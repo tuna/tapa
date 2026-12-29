@@ -1354,8 +1354,11 @@ host and kernel objects linked into the executable and relink it.
   metadata, generates testbenches, and launches XSim or Verilator.
   `CosimContext` keeps each segment with its bus address and each
   default queue with its active stream binding. The ordered maps write
-  the DPI configuration directly. Binding a host queue changes the path
-  sent to the simulator and leaves the default queue alive. Each stream
+  the DPI configuration directly. Each automatic run keeps a private
+  `dpi_config.json` until the simulator exits and passes its absolute
+  path in `TAPA_DPI_CONFIG`. Setup writes the same format in the work
+  directory for manual runs and resume. Binding a host queue changes
+  the path sent to the simulator and keeps the default queue alive. Each stream
   records its kernel direction as `dir` (`in` or `out`). The host checks
   each queue's reader and writer at launch. DPI repeats the check on
   the files it maps, since a path can change after setup.

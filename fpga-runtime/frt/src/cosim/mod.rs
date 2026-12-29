@@ -8,7 +8,6 @@ use frt_cosim::runner::xsim::XsimRunner;
 use frt_cosim::runner::{SimRunner, Simulation};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 use crate::env_bool;
@@ -19,8 +18,7 @@ mod rings;
 use rings::{CosimRing, RunningRing};
 
 struct RunningSimulation {
-    child: Child,
-    _files: Option<tempfile::TempDir>,
+    simulation: Simulation,
     started_at: Instant,
     /// This run's testbench was told to end the simulation.
     finish_sent: bool,
@@ -166,13 +164,13 @@ impl CosimDevice {
         };
         let error = loop {
             if let Some(error) = run.rings.iter_mut().find_map(RunningRing::failure) {
-                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
+                crate::terminate_simulator(&mut run.simulation.child, libc::SIGINT)?;
                 break Some(error);
             }
             let status = if wait && self.timeout_seconds.is_none() && run.rings.is_empty() {
-                Some(run.child.wait()?)
+                Some(run.simulation.child.wait()?)
             } else {
-                run.child.try_wait()?
+                run.simulation.child.try_wait()?
             };
             if let Some(status) = status {
                 break (!status.success()).then_some(FrtError::SimFailed(status));
@@ -181,7 +179,7 @@ impl CosimDevice {
                 .timeout_seconds
                 .filter(|s| run.started_at.elapsed() >= Duration::from_secs(*s))
             {
-                crate::terminate_simulator(&mut run.child, libc::SIGINT)?;
+                crate::terminate_simulator(&mut run.simulation.child, libc::SIGINT)?;
                 break Some(FrtError::CosimTimeout { timeout_secs });
             }
             run.end_ring_run(&self.ctx);
@@ -580,8 +578,7 @@ impl Device for CosimDevice {
         self.ctx.prepare_buffers(&self.spec)?;
         if self.setup_only {
             runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
-            let config_path = self.tb_dir.join("dpi_config.json");
-            std::fs::write(&config_path, self.ctx.dpi_config_json())?;
+            self.ctx.write_dpi_config(&self.tb_dir)?;
             self.record_launch(SimulationState::SetupOnly);
             return Ok(());
         }
@@ -593,12 +590,11 @@ impl Device for CosimDevice {
         if let Some(control) = &self.ctx.control {
             control.reopen();
         }
-        let Simulation(child, files) = runner.spawn(&self.spec, &self.ctx, &self.tb_dir)?;
+        let simulation = runner.spawn(&self.spec, &self.ctx, &self.tb_dir)?;
         let started_at = Instant::now();
         let started = rings.iter_mut().try_for_each(RunningRing::start);
         self.record_launch(SimulationState::Running(RunningSimulation {
-            child,
-            _files: files,
+            simulation,
             started_at,
             finish_sent: false,
             rings,
@@ -628,7 +624,7 @@ impl Device for CosimDevice {
     fn kill(&mut self) -> Result<()> {
         match &mut self.simulation_state {
             SimulationState::Running(run) => {
-                let result = crate::terminate_simulator(&mut run.child, libc::SIGINT);
+                let result = crate::terminate_simulator(&mut run.simulation.child, libc::SIGINT);
                 self.complete_simulation(None);
                 result?;
             }
@@ -696,13 +692,12 @@ mod tests {
         fn spawn(
             &self,
             _spec: &KernelSpec,
-            _ctx: &CosimContext,
-            _dir: &Path,
+            ctx: &CosimContext,
+            dir: &Path,
         ) -> frt_cosim::error::Result<Simulation> {
             let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", &format!("sleep {}", self.sleep_seconds)]);
-            frt_cosim::runner::configure_sim_command(&mut cmd);
-            Ok(Simulation(cmd.spawn()?, None))
+            Simulation::spawn(cmd, ctx, tempfile::tempdir_in(dir)?)
         }
     }
 
@@ -806,7 +801,7 @@ mod tests {
                 "-c",
                 "trap '' INT; printf r; sleep 1; printf w; exec sleep 15",
             ])
-            .process_group(run.child.id() as i32)
+            .process_group(run.simulation.child.id() as i32)
             .stdout(Stdio::piped())
             .spawn()
             .expect("start simulator worker");
@@ -882,7 +877,7 @@ mod tests {
         let SimulationState::Running(run) = &dev.simulation_state else {
             panic!("missing simulation");
         };
-        let pid = run.child.id() as libc::pid_t;
+        let pid = run.simulation.child.id() as libc::pid_t;
         drop(dev);
         // SAFETY: query a specific child, with no status output.
         let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
@@ -900,17 +895,23 @@ mod tests {
     #[test]
     fn kill_removes_the_runs_files_but_keeps_its_buffers_readable() {
         let mut host_word = 10u32;
+        // This config exceeds the Linux limit for one environment variable.
+        let name = "s".repeat(131_072);
         let mut dev = device(
-            kernel(vec![buf0(), stream32(1, "s", StreamDir::In, 2)]),
+            kernel(vec![buf0(), stream32(1, &name, StreamDir::In, 2)]),
             5.0,
         );
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
         dev.exec().expect("spawn simulation");
+        let SimulationState::Running(run) = &dev.simulation_state else {
+            panic!("missing simulation");
+        };
         let files = [
+            run.simulation.files.path().join("dpi_config.json"),
             dev.ctx.buffers["buf0"].segment.path().to_owned(),
-            dev.ctx.streams["s"].queue.path().to_owned(),
+            dev.ctx.streams[&name].queue.path().to_owned(),
         ];
         let dirs = dev
             .temporary_dirs
