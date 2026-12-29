@@ -386,9 +386,20 @@ impl MutableModule {
 
         let _ = writeln!(out, "endmodule //{}", self.inner.name);
 
-        // Later modules and trailing text pass through untouched; only the
-        // boundary before this suffix is normalized by the terminator above.
-        out.push_str(&self.inner.source()[self.inner.original.declaration.end..]);
+        // Upper tasks replace each equivalent conditional declaration.
+        // Keep its enclosing directives and unrelated modules intact.
+        let raw = &self.inner.original;
+        let mut tail = raw.declaration.end;
+        if !self.preserve_syntax {
+            let rendered = raw.declaration.start..out.len();
+            for alt in &raw.alternatives {
+                let declaration = &alt.original.declaration;
+                out.push_str(&self.inner.source()[tail..declaration.start]);
+                out.extend_from_within(rendered.clone());
+                tail = declaration.end;
+            }
+        }
+        out.push_str(&self.inner.source()[tail..]);
         Ok(out)
     }
 
@@ -828,6 +839,27 @@ wire signed [3:0] debug = sum;"#
         for decl in ["wire own;", "reg local_r;", "wire gen_w;"] {
             assert_eq!(emitted.matches(decl).count(), 1, "{decl}:\n{emitted}");
         }
+    }
+
+    #[test]
+    fn conditional_tasks_share_an_interface_across_upper_and_alias_edits() {
+        let src =
+            "`ifdef FIRST\nmodule Top(input [7:0] i,output [7:0] o); assign o = 0; endmodule\n\
+            `else\nmodule \\Top (i,o); input [3+4:0] i; output [7:0] o; assign o = ~i; endmodule\n\
+            `endif\n";
+        let top = VerilogModule::parse_task(src, "Top").unwrap();
+        assert!(!top.unconditionally_zero_driven_names().contains("o"));
+        let mut upper = MutableModule::from_upper_task(&top, false);
+        upper.declarations().drive("o", Expr::ident("i"));
+        let rtl = upper.emit().unwrap();
+        assert_eq!(rtl.matches("assign o = i;").count(), 2, "{rtl}");
+        let rtl = top
+            .with_port_aliases(|name| (name == "i").then(|| "external".into()))
+            .unwrap();
+        assert_eq!(rtl.matches("assign i = external;").count(), 2, "{rtl}");
+        assert!(rtl.contains("assign o = ~i;"), "{rtl}");
+        VerilogModule::parse_task(&src.replace("3+4", "8"), "Top")
+            .expect_err("different port widths");
     }
 
     #[test]

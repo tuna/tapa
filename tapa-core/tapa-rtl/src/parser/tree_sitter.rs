@@ -14,7 +14,7 @@ use crate::emit::ident;
 use crate::error::ParseError;
 use crate::module::{identifier, OriginalSource, SignalSyntax};
 use crate::param::Parameter;
-use crate::port::{Direction, Port, Width};
+use crate::port::{Direction, Port, Width, Widths};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
@@ -505,6 +505,8 @@ pub fn parse_module(src: &str, selection: Selection<'_>) -> Result<VerilogModule
         guarded |= node.kind() == "conditional_compilation_directive";
     }
 
+    let source: Arc<str> = src.into();
+    let src = source.as_ref();
     // Even a broken header may leave a module name for diagnostics.
     let module_name = |node| identifiers(module_header(node).unwrap_or(node), src).next();
     let selected = match selection {
@@ -514,35 +516,61 @@ pub fn parse_module(src: &str, selection: Selection<'_>) -> Result<VerilogModule
         }
     };
     let module = selected.unwrap_or(first);
-    let header = module_header(module);
-    let name = module_name(module);
     if let Some(message) = interface_issue(root, src) {
-        return Err(parse_failure(name, message));
+        return Err(parse_failure(module_name(module), message));
     }
-    let (Some(header), Some(name)) = (header, name) else {
-        return Err(parse_failure(name, BAD_HEADER));
+    let read = |module, keep| {
+        let name = module_name(module);
+        let (Some(header), Some(name)) = (module_header(module), name) else {
+            return Err(parse_failure(name, BAD_HEADER));
+        };
+        if let Selection::Task(expected) = selection {
+            if identifier(name) != expected {
+                return Err(parse_failure(Some(name), format!("expected `{expected}`")));
+            }
+            if children_of(header)
+                .take_while(|node| text_of(*node, src) != name)
+                .any(|node| node.is_error())
+            {
+                return Err(parse_failure(
+                    Some(name),
+                    "expected a literal task module name",
+                ));
+            }
+        }
+        extract_module(root, module, header, name, &source, keep)
     };
-
-    if let Selection::Task(expected) = selection {
-        if selected.is_none() {
-            return Err(parse_failure(Some(name), format!("expected `{expected}`")));
-        }
-        if children_of(header)
-            .take_while(|node| text_of(*node, src) != name)
-            .any(|node| node.is_error())
-        {
-            return Err(parse_failure(
-                Some(name),
-                "expected a literal task module name",
-            ));
-        }
-    }
-
-    // Preserve surrounding declarations. A standalone task receives
-    // the same fresh header as a plain interface parse.
     let keep_prefix = selected.is_some()
         && (module != first || guarded || matches!(selection, Selection::Prefer(_)));
-    extract_module(root, module, header, name, src, keep_prefix)
+    let mut parsed = read(module, keep_prefix)?;
+    if let Selection::Task(top) = selection {
+        let mut previous = module.end_byte();
+        let mut guards =
+            children_of(root).filter(|n| n.kind() == "conditional_compilation_directive");
+        for next in modules.filter(|&node| module_name(node).map(identifier) == Some(top)) {
+            if !keep_prefix
+                || !guards.any(|n| n.start_byte() >= previous && n.end_byte() <= next.start_byte())
+            {
+                return Err(parse_failure(
+                    Some(top),
+                    "duplicate task module declaration",
+                ));
+            }
+            let variant = read(next, true)?;
+            if !parsed.same_ports(&variant) {
+                return Err(parse_failure(
+                    Some(top),
+                    "conflicting conditional task interfaces",
+                ));
+            }
+            let raw = Arc::get_mut(&mut parsed.original).expect("freshly parsed module");
+            raw.zero_driven
+                .retain(|pin| variant.original.zero_driven.contains(pin));
+            raw.alternatives.push(variant);
+            previous = next.end_byte();
+        }
+    }
+    Ok(parsed)
 }
 
 fn extract_module(
@@ -550,9 +578,10 @@ fn extract_module(
     module: Node,
     header: Node,
     name: &str,
-    src: &str,
+    source: &Arc<str>,
     keep_prefix: bool,
 ) -> Result<VerilogModule, ParseError> {
+    let src = source.as_ref();
     let (body, tail_start) = super::inspection::source_ranges(root, module, header, src)
         .ok_or_else(|| parse_failure(Some(name), "invalid module body boundaries"))?;
     let start = src
@@ -569,7 +598,8 @@ fn extract_module(
         port_syntax: BTreeMap::new(),
         signal_syntax: BTreeMap::new(),
         original: OriginalSource {
-            text: src.into(),
+            text: source.clone(),
+            alternatives: Vec::new(),
             body,
             declaration: start..tail_start,
             zero_driven: super::inspection::zero_driven(module, src),
@@ -632,6 +662,19 @@ fn extract_module(
 }
 
 impl VerilogModule {
+    fn same_ports(&self, other: &Self) -> bool {
+        let left = Widths::new(&self.parameters);
+        let right = Widths::new(&other.parameters);
+        let same_params = self.parameters == other.parameters;
+        self.ports.len() == other.ports.len()
+            && self.ports.iter().zip(&other.ports).all(|(a, b)| {
+                identifier(&a.name) == identifier(&b.name)
+                    && a.direction == b.direction
+                    && ((same_params && a.width == b.width)
+                        || left.bits(a).zip(right.bits(b)).is_some_and(|(x, y)| x == y))
+            })
+    }
+
     fn signed_port(&self, id: &str) -> bool {
         self.port_syntax.get(id).is_some_and(|ty| {
             ty.kind.is_none() && self.source()[ty.prefix.clone()].starts_with("signed")
@@ -704,19 +747,33 @@ impl VerilogModule {
     ) -> Result<String, ParseError> {
         let src = self.source();
         let tree = parse_tree(src)?;
-        let selected = modules(tree.root_node())
-            .find(|m| m.byte_range().contains(&self.original.body.end))
-            .ok_or(ParseError::NoModuleFound)?;
+        let mut out = String::with_capacity(src.len());
+        let mut end = 0;
+        let mut nodes = modules(tree.root_node());
+        for module in self.variants() {
+            let selected = nodes
+                .find(|m| m.byte_range().contains(&module.original.body.end))
+                .ok_or(ParseError::NoModuleFound)?;
+            module.write_port_aliases(selected, &alias, |span, value| {
+                out.push_str(&src[end..span.start]);
+                let _ = write!(out, "{value}");
+                end = span.end;
+            })?;
+        }
+        out.push_str(&src[end..]);
+        Ok(out)
+    }
+
+    fn write_port_aliases(
+        &self,
+        selected: Node,
+        alias: &impl Fn(&str) -> Option<String>,
+        mut replace: impl FnMut(Range<usize>, &dyn Display),
+    ) -> Result<(), ParseError> {
+        let src = self.source();
         let existing = self.port_storage(true);
         let mut renamed_signed = HashSet::new();
-        let mut out = String::with_capacity(src.len());
         let mut assigns = String::new();
-        let mut end = 0;
-        let mut replace = |span: Range<usize>, value: &dyn Display| {
-            out.push_str(&src[end..span.start]);
-            let _ = write!(out, "{value}");
-            end = span.end;
-        };
         for (parent, item) in declarations(selected) {
             let ansi = match item.kind() {
                 "list_of_ports" => {
@@ -801,7 +858,6 @@ impl VerilogModule {
             let at = self.original.body.end;
             replace(at..at, &format_args!("\n{assigns}"));
         }
-        out.push_str(&src[end..]);
-        Ok(out)
+        Ok(())
     }
 }

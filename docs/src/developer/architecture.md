@@ -146,6 +146,9 @@ Synthesis owns its design in `TopologyWithRtl`. Its `attach_module` method
 uses the Verilog identifier as the task name, including when escaped.
 Synthesis and XML projection use `VerilogModule::parse_task` to require
 the named declaration in a file that can also contain helper modules.
+Conditional alternatives must agree on port order, names, directions
+and widths. Upper replacement emits the generated task in each branch.
+Packaging adds master aliases in every branch and preserves its logic.
 `parse_top` prefers a named module and falls back to the first one for
 advisory checks on custom files.
 

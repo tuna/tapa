@@ -42,7 +42,9 @@ pub struct VerilogModule {
 /// and stay shared across clones and interface edits.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OriginalSource {
-    pub(crate) text: Box<str>,
+    pub(crate) text: Arc<str>,
+    // Only conditional task declarations can share a selected name.
+    pub(crate) alternatives: Vec<VerilogModule>,
     pub(crate) body: Range<usize>,
     // Replace this span on emission, retaining helpers on either side.
     pub(crate) declaration: Range<usize>,
@@ -88,8 +90,9 @@ impl VerilogModule {
     }
 
     /// Require the named task module in an HLS or packaging input.
-    /// Preserve surrounding helpers and guards. Code generation emits a
-    /// fresh header for an unguarded task starting the file.
+    /// Preserve helpers and guards. Conditional declarations must agree
+    /// on the ordered interface. Upper-task replacement and port aliases
+    /// apply to each branch. A body-preserving edit selects the first.
     pub fn parse_task(source: &str, name: &str) -> Result<Self, ParseError> {
         parser::parse_module(source, parser::Selection::Task(name))
     }
@@ -133,15 +136,21 @@ impl VerilogModule {
         &self.original.zero_driven
     }
 
+    pub(crate) fn variants(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.original.alternatives)
+    }
+
     /// Names occupied by ports, parameters and signals, without Verilog
-    /// escape markers. A port and its storage may share the same name.
+    /// escape markers. Include all conditional task declarations.
     pub fn declared_names(&self) -> impl Iterator<Item = &str> {
-        self.ports
-            .iter()
-            .map(|p| p.name.as_str())
-            .chain(self.parameters.iter().map(|p| p.name.as_str()))
-            .chain(self.signals.iter().map(|s| s.name.as_str()))
-            .map(identifier)
+        self.variants().flat_map(|m| {
+            m.ports
+                .iter()
+                .map(|p| p.name.as_str())
+                .chain(m.parameters.iter().map(|p| p.name.as_str()))
+                .chain(m.signals.iter().map(|s| s.name.as_str()))
+                .map(identifier)
+        })
     }
 
     /// A scalar can have the slave's usual AWVALID spelling. When
