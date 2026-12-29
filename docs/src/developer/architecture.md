@@ -489,12 +489,11 @@ fail before simulation, including claims in a synthesis report. A peek
 needs data and `empty_n`, and the simulator ignores its read strobe.
 In native HLS, the primary for `q[0]` prefers the bare indexed stem `q_0`.
 A separate stream named `q_0` uses `q_0_s`, in either declaration order.
-A one-channel array uses the unindexed group when present. External
-streams can use a complete physical group directly. When HLS supplies
-`in_dout`, `in_s_empty_n` and `in_s_read`, the compiler connects all three
-through private wires at the top. A nested task forwards each pin by its
-actual name. A scalar called `in_read` stays independent at either level,
-whatever its width.
+A one-channel array uses the unindexed group when present. An upper task
+binds each native FIFO pin by its actual name, even at the top. For
+example, HLS can supply `in_dout`, `in_s_empty_n` and `in_s_read`.
+A scalar called `in_read` stays independent at either level, whatever its
+width.
 
 When a module header is present, each primary FIFO connection must have
 a matching pin in the expected direction. The HLS report takes precedence.
@@ -503,8 +502,9 @@ infixes. A bare primary such as `q_peek` belongs to its own stream when
 needed there. No instance can connect the same named pin twice.
 The writer sets the word width of an internal FIFO. All resolved data
 and peek pins must match the width of the connecting wire. Status and
-transfer pins each carry one bit. For a forwarded stream, the first
-resolved data pin supplies the width.
+transfer pins each carry one bit. A forwarded native stream with a FIFO
+record must match its declared payload width plus the end-of-transmission
+bit. Without a FIFO record, the first resolved data pin supplies the width.
 
 An upper Vitis shell passes each AXIS lane as a separate byte-aligned
 stream. For example, `q[0]` binds to `q_0` even when it is the only lane.

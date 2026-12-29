@@ -585,7 +585,7 @@ fn an_hls_frame_port_keeps_its_write_enable_off_a_scalar() {
             ".o_buf_we0(__tapa_q0_w_buf_we0)",
             ") out_fifo (",
             ".w_buf_we0(__tapa_q0_w_buf_we0)",
-            "assign out_s_write = __tapa_q0_write;",
+            "assign out_s_write = (__tapa_q0_empty_n && out_s_full_n);",
         ])
         .assert_excludes(&[".w_buf_we0(out_w_buf_we0)"]);
 }
@@ -676,19 +676,14 @@ fn mixed_hls_stream_pins_cannot_short_a_scalar_to_the_read_strobe() {
         let graph = hls([top, relay, leaf("reader", ports)]);
         let sources = ["top", "relay", "reader"].map(|name| module_src(name, &[HANDSHAKE, &pins]));
         let files = run_manifest(graph, &sources.each_ref().map(String::as_str));
-        // The relay forwards the actual strobe. A wider scalar can own its bare spelling.
-        rtl_file(&files, "relay.v").assert_contains(&[
-            ".in_s_read(in_s_read)",
-            &format!(".__tapa_i0_{scalar}_arg_in({scalar})"),
-        ]);
-        rtl_file(&files, "top.v").assert_contains(&[
-            "wire [32:0] __tapa_q0_dout;",
-            &format!("assign __tapa_q0_dout = {data};"),
-            &format!(".{data}(__tapa_q0_dout)"),
-            ".in_s_read(__tapa_q0_read)",
-            "assign in_s_read = __tapa_q0_read;",
-            &format!(".__tapa_i0_{scalar}_arg_in({scalar})"),
-        ]);
+        for file in ["relay.v", "top.v"] {
+            rtl_file(&files, file).assert_contains(&[
+                &format!(".{data}({data})"),
+                ".in_s_empty_n(in_s_empty_n)",
+                ".in_s_read(in_s_read)",
+                &format!(".__tapa_i0_{scalar}_arg_in({scalar})"),
+            ]);
+        }
     }
 }
 
@@ -740,10 +735,8 @@ fn primary_streams_keep_their_pins_before_peeks() {
         ],
     ));
     let rtl = generate_manifest(&state);
-    rtl_file(&rtl, "top.v").assert_contains(&[
-        ".q_peek_s_dout(q_peek_dout)",
-        ".q_peek_dout(__tapa_q0_dout)",
-    ]);
+    rtl_file(&rtl, "top.v")
+        .assert_contains(&[".q_peek_s_dout(q_peek_dout)", ".q_peek_dout(q_s_dout)"]);
     // The optional peek carries the same payload and EoT bit as q.
     let short = module_src(
         "reader",
@@ -860,7 +853,7 @@ fn external_streams_need_distinct_physical_outputs() {
                 ".lane_buf_we0(__tapa_q0_w_buf_we0)",
                 ".literal_buf_we0(__tapa_q1_w_buf_we0)",
                 "assign q_s_din = __tapa_q0_dout;",
-                "assign q_0_s_din = __tapa_q1_din;",
+                "assign q_0_s_din = __tapa_q1_dout;",
             ]);
 
             let mut plan = empty_floorplan("u280", (2, 3));
@@ -878,11 +871,7 @@ fn external_streams_need_distinct_physical_outputs() {
                 plan.regions.insert("q_0".into(), tapa_ir::Coor::slot(1, 0));
             });
         } else {
-            rtl.assert_contains(&[
-                ".lane_s_din(q_s_din)",
-                ".literal_s_din(__tapa_q0_din)",
-                "assign q_0_s_din = __tapa_q0_din;",
-            ]);
+            rtl.assert_contains(&[".lane_s_din(q_s_din)", ".literal_s_din(q_0_s_din)"]);
         }
     }
 }
@@ -1256,8 +1245,7 @@ fn frame_channel_resolves_the_producer_address_parameter() {
         .assert_contains(&[
             ") fifo_0_send (",
             ".if_read(__tapa_q0_send_read)",
-            ".drain_read(__tapa_q1_read)",
-            "assign fifo_0_send_s_read = __tapa_q1_read;",
+            ".drain_read(fifo_0_send_s_read)",
         ])
         .assert_excludes(&[".drain_read(__tapa_q0_send_read)"]);
 }
@@ -2779,10 +2767,7 @@ fn reader_manifest(
 /// distinct data, handshake and peek groups at both levels.
 #[test]
 fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
-    for (count, array, peek, single) in [
-        (1, "q_s", "q_peek", "__tapa_q0"),
-        (2, "q_0", "q_peek_0", "q_0_s"),
-    ] {
+    for (count, array, peek) in [(1, "q_s", "q_peek"), (2, "q_0", "q_peek_0")] {
         let ports = vec![
             port("istream", "q_0", "int", 32),
             lanes(port("istreams", "q", "int", 32), count),
@@ -2796,23 +2781,23 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
             fifos[name] = json!({});
         }
         let groups = [
-            (array, peek, array),
-            ("q_0_s", "q_0_peek", single),
-            ("q_0_s_s", "q_0_s_peek", "q_0_s_s"),
+            [array, peek],
+            ["q_0_s", "q_0_peek"],
+            ["q_0_s_s", "q_0_s_peek"],
         ];
         let pins = groups
             .into_iter()
-            .flat_map(|(p, q, _)| [p, q])
+            .flatten()
             .map(|pin| format!("input [32:0] {pin}_dout, input {pin}_empty_n, output {pin}_read"))
             .collect::<Vec<_>>()
             .join(", ");
         let files = reader_manifest(ports, &args, fifos, &pins);
         let rtl = rtl_file(&files, "top.v");
-        for (primary, peek, wire) in groups {
+        for [primary, peek] in groups {
             rtl.assert_contains(&[
-                &format!(".{primary}_read({wire}_read)"),
-                &format!(".{primary}_empty_n({wire}_empty_n)"),
-                &format!(".{peek}_dout({wire}_dout)"),
+                &format!(".{primary}_read({primary}_read)"),
+                &format!(".{primary}_empty_n({primary}_empty_n)"),
+                &format!(".{peek}_dout({primary}_dout)"),
             ]);
         }
     }

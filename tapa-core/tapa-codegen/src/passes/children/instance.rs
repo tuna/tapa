@@ -113,10 +113,13 @@ impl ChildInstance<'_, '_> {
 
         for pin in stream_ports(output) {
             let suffix = pin.suffix;
-            // A forwarded lane has no private wire. Its first measured
-            // width constrains every other pin, including the peek.
+            // A declared FIFO includes the EoT bit. Without a FIFO
+            // record, the first measured pin sets the width for the rest.
             let mut width = if pin.is_data {
-                fifo.map(|f| f.width)
+                fifo.map(|f| f.width).or_else(|| {
+                    source?.task?.fifos.get(parent)?;
+                    tapa_protocol::stream_data_wire_width(binding?.port?.width)
+                })
             } else {
                 Some(1)
             };
@@ -124,14 +127,13 @@ impl ChildInstance<'_, '_> {
                 let Some(module) = module else {
                     return Ok(None);
                 };
-                let Some(p) = module.stream(name, suffix, peek) else {
-                    if peek {
+                let p = if peek {
+                    let Some(p) = module.stream(name, suffix, true) else {
                         return Ok(None);
-                    }
-                    return Err(tapa_rtl::BuilderError::MissingPort {
-                        module: module.module.name.clone(),
-                        name: format!("{name}{suffix}"),
-                    });
+                    };
+                    p
+                } else {
+                    module.required_stream_pin(name, suffix)?
                 };
                 width = module
                     .check_fifo_pin(p, pin.direction, width, false)?

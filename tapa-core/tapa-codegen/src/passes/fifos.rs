@@ -206,7 +206,6 @@ pub(super) fn instantiate_fifos(
     let floorplanned = modules.floorplan.is_some();
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
-    let mut ports = Vec::new();
     let mut claimed = HashSet::new();
     let task = &modules.graph.tasks[task_name];
     let placed = if let Some(plan) = &aliases.floorplan {
@@ -276,7 +275,7 @@ pub(super) fn instantiate_fifos(
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
                 &mut wires,
-                (&mut ports, &mut claimed),
+                &mut claimed,
                 (name, private),
                 fifo,
                 task,
@@ -285,12 +284,8 @@ pub(super) fn instantiate_fifos(
         }
     }
     if let Some(mm) = parent {
-        // The wire's width is checked before the port's direction.
         for (name, width) in wires {
             mm.require_wire(name, width)?;
-        }
-        for port in ports {
-            mm.require_port(port)?;
         }
         for adapter in adapters {
             mm.add_instance(adapter);
@@ -360,42 +355,12 @@ pub(super) fn stream_wires<'a>(
     stream_signals(name, pins).map(move |(wire, pin)| (wire, pin.width(width)))
 }
 
-/// Depthless streams take their direction from the external declaration.
-/// Each HLS pin can have its own infix. Only a complete group can serve
-/// as the child wires because a scalar may own one natural spelling.
-pub(super) struct ExternalPins<'a> {
-    base: String,
-    pins: [Option<&'a Port>; ISTREAM_PORTS.len()],
-    pub direct: bool,
-}
-
-impl<'a> ExternalPins<'a> {
-    pub fn resolve(source: &ModulePorts<'a>, name: &str, port: &tapa_ir::Port) -> Self {
-        let signals = stream_ports(port.cat.is_output_stream());
-        let pins = signals.map(|pin| source.stream(name, pin.suffix, false));
-        let stem = |i: usize| identifier(&pins[i]?.name).strip_suffix(signals[i].suffix);
-        let mut base = tapa_ir::port::sanitize_array_name(name);
-        if let Some(group) = source.module.fifos.get(name) {
-            base.clone_from(&group.primary);
-        } else if let Some(data) = stem(0).filter(|&stem| stem != base) {
-            // A collapsed lane or an occupied stem follows the data pin.
-            if source.singleton(name).is_some()
-                || stream_signals(&base, signals).any(|(wire, _)| source.pin(&wire).is_some())
-            {
-                base = data.to_owned();
-            }
-        }
-        let direct = (0..pins.len()).all(|i| stem(i) == Some(base.as_str()));
-        Self { base, pins, direct }
-    }
-}
-
-/// Bind the element side of an external stream to its HLS spelling and,
-/// for a Vitis or SLASH top, to its AXIS adapter.
+/// Resolve the element side of a depthless stream. An AXIS adapter
+/// owns its private bundle. Native HLS binds each pin independently.
 fn connect_external<'a>(
     module: Option<(&mut Declarations<'_>, &ModulePorts<'a>)>,
     wires: &mut Vec<(String, u32)>,
-    (ports, claimed): (&mut Vec<Port>, &mut HashSet<Cow<'a, str>>),
+    claimed: &mut HashSet<Cow<'a, str>>,
     (name, private): (&str, Option<&super::PrivateStream>),
     fifo: &FifoBindings<'_>,
     task: &tapa_ir::Task,
@@ -451,43 +416,23 @@ fn connect_external<'a>(
         }
         return Ok(Some(adapter));
     }
-    let group = ExternalPins::resolve(source, name, port);
-    let base = private
-        .filter(|_| !group.direct)
-        .map_or(group.base.as_str(), |p| p.stream.as_str());
     let width = crate::stream_wire_width(name, port.width)?;
-    // A forwarded port still checks the original HLS pins, but its child
-    // binds them directly and needs no extra wires or assignments.
-    for ((wire, pin), external) in stream_signals(base, stream_ports(!input)).zip(group.pins) {
-        let bits = pin.width(width);
-        let Some(external) = external.map(|p| &p.name) else {
-            return Err(tapa_rtl::BuilderError::MissingPort {
-                module: source.module.name.clone(),
-                name: format!("{name}{}", pin.suffix),
-            }
-            .into());
-        };
-        claim(Cow::Borrowed(identifier(external)))?;
-        ports.push(Port::new(external, pin.direction.into(), Width::bits(bits)));
-        if aliases.top && identifier(external) != wire {
-            let (dst, src) = match pin.direction {
-                PortDir::Input => (&wire, external),
-                PortDir::Output => (external, &wire),
-            };
-            mm.drive(dst, Expr::ident(src));
-        }
-        // A forwarded pin's bare spelling may belong to a scalar.
-        if aliases.top || identifier(external) == wire {
-            wires.push((wire, bits));
-        }
+    let mut physical = [""; ISTREAM_PORTS.len()];
+    for (pin, slot) in stream_ports(!input).iter().zip(&mut physical) {
+        let p = source.required_stream_pin(name, pin.suffix)?;
+        claim(Cow::Borrowed(identifier(&p.name)))?;
+        *slot = &p.name;
+        mm.require_port(Port::new(
+            &p.name,
+            pin.direction.into(),
+            Width::bits(pin.width(width)),
+        ))?;
     }
-    if fifo.frame.is_some() {
-        let frame = rtl_array_name(private.map_or(name, |p| p.stream.as_str()));
-        if input {
-            join_streams(mm, base, &frame);
-        } else {
-            join_streams(mm, &frame, base);
-        }
+    if let Some(frame) = private {
+        let pins = physical.map(str::to_owned);
+        let local = super::frames::side_pins(&frame.stream, input);
+        let (from, to) = if input { (pins, local) } else { (local, pins) };
+        super::frames::join_pins(mm, from, to);
     }
     Ok(None)
 }

@@ -219,15 +219,25 @@ pub(super) fn instantiate_frame_channel(
     }
 }
 
-/// Move elements from the stream read on the wires `from` (`_dout`,
-/// `_empty_n`, `_read`) into the stream written on the wires `to` (`_din`,
-/// `_full_n`, `_write`): one whenever one is there and the other has room.
+/// FIFO signals in protocol order, for either end of a transfer.
+pub(super) fn side_pins(base: &str, writes: bool) -> [String; 3] {
+    stream_ports(writes).map(|pin| [base, pin.suffix].concat())
+}
+
 pub(super) fn join_streams(mm: &mut Declarations<'_>, from: &str, to: &str) {
-    let signal = |base: &str, suffix: &str| Expr::ident([base, suffix].concat());
-    let moves = || Expr::logical_and(signal(from, "_empty_n"), signal(to, "_full_n"));
-    mm.drive([to, "_din"].concat(), signal(from, "_dout"));
-    mm.drive([to, "_write"].concat(), moves());
-    mm.drive([from, "_read"].concat(), moves());
+    join_pins(mm, side_pins(from, false), side_pins(to, true));
+}
+
+/// Forward one word whenever the sender has data and the receiver has room.
+pub(super) fn join_pins(
+    mm: &mut Declarations<'_>,
+    [out, valid, read]: [String; 3],
+    [input, ready, write]: [String; 3],
+) {
+    let moves = Expr::logical_and(Expr::ident(valid), Expr::ident(ready));
+    mm.drive(input, Expr::ident(out));
+    mm.drive(write, moves.clone());
+    mm.drive(read, moves);
 }
 
 /// Replace forwarded streams with their frame pins (see

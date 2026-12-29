@@ -210,24 +210,17 @@ fn assign_wires<'a>(
             add(name, false, interfaces.resolve_fifo_width(fifo, name)?);
         } else if wires.top {
             let buffered = fifo.frame.is_some() || is_ring(fifo);
-            // A direct HLS connection without a FIFO declaration uses
-            // the measured pins, even if the payload lacks an EoT bit.
-            if !buffered && (!wires.axis || fifo.port.is_none()) && !task.fifos.contains_key(name) {
-                continue;
-            }
-            let port = fifo
-                .port
-                .ok_or_else(|| CodegenError::FifoWidthUnresolved(name.into()))?;
-            let direct = !buffered
-                && !wires.axis
-                && source.is_some_and(|h| fifos::ExternalPins::resolve(h, name, port).direct);
-            if !direct {
+            // Forward native HLS pins directly, even when each pin
+            // has a different stem. Only storage and adapters need wires.
+            if let Some(port) = fifo.port.filter(|_| buffered || wires.axis) {
                 let width = if fifo.frame.is_some() && is_ring(fifo) {
                     interfaces.resolve_fifo_width(fifo, name)?
                 } else {
                     crate::stream_wire_width(name, port.width)?
                 };
                 add(name, buffered && !fixed_storage(name, fifo), width);
+            } else if fifo.port.is_none() && (buffered || task.fifos.contains_key(name)) {
+                return Err(CodegenError::FifoWidthUnresolved(name.into()));
             }
         }
     }
@@ -538,7 +531,15 @@ fn passthrough(name: impl Into<String>) -> PortArg {
     PortArg::signal(name.clone(), name)
 }
 
-impl ModulePorts<'_> {
+impl<'a> ModulePorts<'a> {
+    fn required_stream_pin(&self, name: &str, suffix: &str) -> Result<&'a Port, BuilderError> {
+        self.stream(name, suffix, false)
+            .ok_or_else(|| BuilderError::MissingPort {
+                module: self.module.name.clone(),
+                name: format!("{name}{suffix}"),
+            })
+    }
+
     /// Only async memory FIFOs can carry padding above the payload.
     fn check_fifo_pin(
         &self,
