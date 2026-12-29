@@ -190,6 +190,12 @@ struct limbs {
     trim();
   }
 
+  // Carry one digit in on extraction or out on fractional formatting.
+  uint64_t scale(uint64_t base, uint64_t carry = 0) {
+    for (int i = 0; i < count; ++i) v[i] = mul_add_limb(v[i], base, 0, carry);
+    return carry;
+  }
+
   template <typename A, typename B>
   void mul_add(const A& a, const B& b) {
     for (int bi = 0; bi < count; ++bi) {
@@ -759,8 +765,8 @@ constexpr radix text_radix(int base) {
 
 // Group the bits from the top digit down. Integers can need zero padding
 // above their top bit, fractions below their last one.
-template <int W>
-inline void append_digits(std::string& text, const limbs<W>& bits, int top,
+template <typename Bits>
+inline void append_digits(std::string& text, const Bits& bits, int top,
                           int step, bool uppercase) {
   const auto alphabet = uppercase ? "0123456789ABCDEF" : kDigits;
   for (; top >= 0; top -= step) {
@@ -839,10 +845,7 @@ inline limbs<W> read_integer(std::istream& in) {
   for (; pos < str.size(); ++pos) {
     const auto digit = std::find(kDigits, kDigits + base, str[pos]) - kDigits;
     if (digit == base) break;
-    // Reading a digit is one row of v * base, with the digit as carry.
-    uint64_t carry = digit;
-    for (int li = 0; li < v.count; ++li)
-      v[li] = mul_add_limb(v[li], base, 0, carry);
+    v.scale(base, digit);
   }
   if (pos == first) in.setstate(std::ios_base::failbit);
   v.trim();

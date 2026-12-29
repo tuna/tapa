@@ -495,21 +495,19 @@ inline std::string fixed_base<W, I, S, Q, O, N>::to_string(int radix,
   u<std::max(I, 0) + 1> whole;
   if constexpr (I > 0) whole = u<W + 1>(value) >> (W - I);
   text += internal::vendor_text(whole.raw(), format, false);
-  constexpr int F = std::max(W - I, 1);
-  // Sign-extended: an unsigned fraction of a negative value wraps.
-  u<F> fraction = W - I > 0 ? u<F>(value) : u<F>(0);
-  if (fraction.is_zero()) return text;
+  constexpr int F = W - I;
+  if (!value.raw().any_up_to(F - 1)) return text;
   text += '.';
   if (!format.bits) {
-    // The product holds one decimal digit above the binary point.
+    // Align the binary point so each carry is one decimal digit.
+    constexpr int width = 64 * internal::limbs<std::max(F, 1)>::count;
+    auto digits = internal::limbs<width>::read(value, int64_t{F} - width);
     do {
-      const auto times10 = fraction * u<4>(10);
-      text += char('0' + times10(F + 3, F).to_uint64());
-      fraction = times10;
-    } while (!fraction.is_zero());
+      text += char('0' + digits.scale(10));
+    } while (digits.any_up_to());
     return text;
   }
-  internal::append_digits(text, fraction.raw(), F - 1, format.bits,
+  internal::append_digits(text, value, F - 1, format.bits,
                           /*uppercase=*/false);
   if (radix == 16) text += "p0";
   return text;
@@ -528,8 +526,7 @@ inline std::string vendor_precision(std::string text,
 
   const auto keep = static_cast<size_t>(precision);
   const auto last = text.find_last_not_of("0.");
-  auto point = text.find('.');
-  if (point == std::string::npos) point = text.size();
+  auto point = std::min(text.find('.'), text.size());
   // With significant digits on both sides the vendor counts the point
   // even when the rounding digit would fall in the integer part.
   const auto cut = first + keep + (first < point && point < last);
@@ -549,14 +546,12 @@ inline std::string vendor_precision(std::string text,
 
   text.erase(point, 1);
   first = text.find_first_not_of("-0");
-  if (first + keep < text.size()) text.resize(first + keep);
-  text.erase(text.find_last_not_of('0') + 1);
-  if (text.size() <= point) {
-    if (point - sign <= keep) {
-      text.resize(point, '0');
-      return text;
-    }
-  } else if (text.compare(point, 4, "0000") != 0) {
+  text.erase(text.find_last_not_of('0', first + keep - 1) + 1);
+  if (text.size() <= point && point - sign <= keep) {
+    text.resize(point, '0');
+    return text;
+  }
+  if (text.size() > point && text.compare(point, 4, "0000") != 0) {
     text.insert(point, 1, '.');
     return text;
   }
