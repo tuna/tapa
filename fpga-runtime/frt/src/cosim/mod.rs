@@ -61,11 +61,11 @@ impl SimulationState {
 pub struct CosimDevice {
     spec: KernelSpec,
     ctx: CosimContext,
-    runner: Box<dyn SimRunner + Send>,
+    /// A resumed run only reads the recorded segments. It has no simulator.
+    runner: Option<Box<dyn SimRunner + Send>>,
     tb_dir: PathBuf,
     temporary_dirs: [Option<tempfile::TempDir>; 2],
     setup_only: bool,
-    resume_from_post_sim: bool,
     timeout_seconds: Option<u64>,
     pending_buffers: HashMap<String, HostBuffer>,
     simulation_state: SimulationState,
@@ -79,46 +79,30 @@ impl CosimDevice {
         let timeout_seconds =
             parse_timeout_seconds(env_non_empty(env::FRT_COSIM_TIMEOUT_SECONDS).as_deref())?;
         let setup_only = env_bool(env::FRT_COSIM_SETUP_ONLY);
-        let resume_from_post_sim = env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM);
         let work_dir = env_non_empty(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
         let parallel = env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL);
         let (tb_dir, temp_tb) = make_tb_dir(work_dir.as_deref(), parallel)?;
-        let (ctx, rings) = if resume_from_post_sim {
-            let config_path = tb_dir.join("dpi_config.json");
-            let json = std::fs::read_to_string(&config_path).map_err(|e| {
-                FrtError::MetadataParse(format!(
-                    "cannot read the resumed cosim config `{}`: {e}",
-                    config_path.display()
-                ))
-            })?;
-            let config: serde_json::Value = serde_json::from_str(&json).map_err(|e| {
-                FrtError::MetadataParse(format!(
-                    "cannot parse the resumed cosim config `{}`: {e}",
-                    config_path.display()
-                ))
-            })?;
-            validate_resume_stream_bindings(&spec.args, &config)?;
-            (CosimContext::open_from_config(&spec, &config)?, Vec::new())
+        let (ctx, rings, runner) = if env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM) {
+            (resume_context(&spec, &tb_dir)?, Vec::new(), None)
         } else {
             let rings = CosimRing::of(&spec)?;
-            (CosimContext::new(&spec)?, rings)
+            let ctx = CosimContext::new(&spec)?;
+            let runner: Box<dyn SimRunner + Send> = match sim {
+                Simulator::Verilator => Box::new(VerilatorRunner {
+                    dpi_lib: dpi_lib_path("verilator")?,
+                }),
+                Simulator::Xsim { legacy } => Box::new(XsimRunner {
+                    dpi_lib: dpi_lib_path("xsim")?,
+                    options: frt_cosim::tb::xsim::XsimOptions {
+                        save_waveform: env_bool(env::FRT_XSIM_SAVE_WAVEFORM),
+                        legacy: *legacy,
+                        start_gui: env_bool(env::FRT_XSIM_START_GUI),
+                    },
+                    part_num_override: env_non_empty(env::FRT_XSIM_PART_NUM),
+                }),
+            };
+            (ctx, rings, Some(runner))
         };
-
-        let runner: Box<dyn SimRunner + Send> = match sim {
-            Simulator::Verilator => Box::new(VerilatorRunner {
-                dpi_lib: dpi_lib_path("verilator")?,
-            }),
-            Simulator::Xsim { legacy } => Box::new(XsimRunner {
-                dpi_lib: dpi_lib_path("xsim")?,
-                options: frt_cosim::tb::xsim::XsimOptions {
-                    save_waveform: env_bool(env::FRT_XSIM_SAVE_WAVEFORM),
-                    legacy: *legacy,
-                    start_gui: env_bool(env::FRT_XSIM_START_GUI),
-                },
-                part_num_override: env_non_empty(env::FRT_XSIM_PART_NUM),
-            }),
-        };
-
         Ok(Self {
             spec,
             ctx,
@@ -126,7 +110,6 @@ impl CosimDevice {
             tb_dir,
             temporary_dirs: [temp_tb, Some(extract_dir)],
             setup_only,
-            resume_from_post_sim,
             timeout_seconds,
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
@@ -148,8 +131,9 @@ impl CosimDevice {
             if !std::mem::take(&mut host.readback) {
                 continue;
             }
-            if let Some(segment) = self.ctx.buffers.get(name) {
-                host.copy_back(segment.as_slice());
+            if let Some(output) = host.output() {
+                let data = self.ctx.buffers[name].as_slice();
+                output.write_copy_of_slice(&data[..output.len()]);
             }
         }
     }
@@ -231,6 +215,20 @@ impl Drop for CosimDevice {
             let _ = self.kill();
         }
     }
+}
+
+fn resume_context(spec: &KernelSpec, tb_dir: &Path) -> Result<CosimContext> {
+    let config_path = tb_dir.join("dpi_config.json");
+    let invalid = |action: &str, error: &dyn std::fmt::Display| {
+        FrtError::MetadataParse(format!(
+            "cannot {action} the resumed cosim config `{}`: {error}",
+            config_path.display()
+        ))
+    };
+    let json = std::fs::read_to_string(&config_path).map_err(|e| invalid("read", &e))?;
+    let config = serde_json::from_str(&json).map_err(|e| invalid("parse", &e))?;
+    validate_resume_stream_bindings(&spec.args, &config)?;
+    Ok(CosimContext::open_from_config(spec, &config)?)
 }
 
 fn is_stream(arg: &ArgSpec) -> bool {
@@ -452,7 +450,7 @@ impl Device for CosimDevice {
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         // A live simulator keeps the mapping it opened at launch. Resuming
         // leaves the bytes under host control throughout.
-        if !self.resume_from_post_sim {
+        if self.runner.is_some() {
             self.simulation_state.ensure_idle("change a buffer")?;
         }
         // The segment is keyed by its physical argument name. Another XML
@@ -464,8 +462,20 @@ impl Device for CosimDevice {
                 .iter()
                 .any(|&(id, _)| argument(args, id).is_some_and(|ring| ring.name == arg.name))
         })?;
-        self.ctx
-            .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
+        if self.runner.is_some() {
+            self.ctx
+                .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
+        } else {
+            // The saved segment is the only source of simulation results.
+            // Resizing it on a short bind loses the rest on a later read.
+            let bytes = self.ctx.buffers[name].byte_len();
+            if host.bytes() > bytes {
+                return Err(FrtError::MetadataParse(format!(
+                    "resumed buffer `{name}` has {bytes} mapped bytes but the host requests {}",
+                    host.bytes()
+                )));
+            }
+        }
         self.pending_buffers.insert(name.to_owned(), host);
         Ok(())
     }
@@ -512,12 +522,12 @@ impl Device for CosimDevice {
         if let Some(arg) = argument(&self.spec.args, index).filter(|arg| is_stream(arg)) {
             // Resume reopens buffers only. The recorded stream paths were
             // checked against the kernel when the device was opened.
-            if !self.resume_from_post_sim {
+            if self.runner.is_some() {
                 self.ctx.bind_stream_path(&arg.name, shm_path)?;
             }
             return Ok(());
         }
-        if self.resume_from_post_sim {
+        if self.runner.is_none() {
             return Err(FrtError::ResumeStreamBinding(format!(
                 "arg index {index} is not a stream arg declared by the kernel \
                  spec (declared stream args: {}); check the host and kernel archive match",
@@ -532,14 +542,14 @@ impl Device for CosimDevice {
     fn write_to_device(&mut self) -> Result<()> {
         // A resumed run's segments hold what the simulation left, which is
         // what the host reads back: its inputs went in before that run.
-        if self.resume_from_post_sim {
+        if self.runner.is_none() {
             return Ok(());
         }
         self.simulation_state.ensure_idle("upload buffers")?;
         for (name, host) in &self.pending_buffers {
-            if let (Some(data), Some(segment)) = (host.input(), self.ctx.buffers.get_mut(name)) {
-                let len = data.len().min(segment.byte_len());
-                segment.as_mut_slice()[..len].copy_from_slice(&data[..len]);
+            if let Some(data) = host.input() {
+                let segment = self.ctx.buffers.get_mut(name).expect("bound buffer");
+                segment.as_mut_slice()[..data.len()].copy_from_slice(data);
             }
         }
         Ok(())
@@ -558,15 +568,15 @@ impl Device for CosimDevice {
     fn exec(&mut self) -> Result<()> {
         self.simulation_state
             .ensure_idle("start a second simulation")?;
-        if self.resume_from_post_sim {
+        let Some(runner) = &self.runner else {
             self.record_launch(SimulationState::Resuming);
             return Ok(());
-        }
+        };
         for ring in &self.rings {
             ring.size(&mut self.ctx)?;
         }
         self.ctx.prepare_buffers(&self.spec)?;
-        let files = self.runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
+        let files = runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
         if self.setup_only {
             let config_path = self.tb_dir.join("dpi_config.json");
             std::fs::write(&config_path, self.ctx.dpi_config_json())?;
@@ -581,7 +591,7 @@ impl Device for CosimDevice {
         if let Some(control) = &self.ctx.control {
             control.reopen();
         }
-        let child = self.runner.spawn(&self.spec, &self.ctx, &files)?;
+        let child = runner.spawn(&self.spec, &self.ctx, &files)?;
         let started_at = Instant::now();
         let started = rings.iter_mut().try_for_each(RunningRing::start);
         self.record_launch(SimulationState::Running(RunningSimulation {
@@ -705,14 +715,13 @@ mod tests {
             ctx: CosimContext::new(&spec).expect("create cosim context"),
             rings: CosimRing::of(&spec).expect("ring"),
             spec,
-            runner: Box::new(SleepRunner { sleep_seconds }),
+            runner: Some(Box::new(SleepRunner { sleep_seconds })),
             tb_dir,
             temporary_dirs: [
                 temp_tb,
                 Some(tempfile::tempdir().expect("create extract dir")),
             ],
             setup_only: false,
-            resume_from_post_sim: false,
             timeout_seconds: None,
             pending_buffers: HashMap::new(),
             simulation_state: SimulationState::Idle,
@@ -753,12 +762,6 @@ mod tests {
             .expect("mmap buffer")
             .as_mut_slice()[..4]
             .copy_from_slice(&value.to_le_bytes());
-    }
-
-    fn make_test_device_with_mmap(resume_from_post_sim: bool) -> CosimDevice {
-        let mut dev = device(kernel(vec![buf0()]), 0.01);
-        dev.resume_from_post_sim = resume_from_post_sim;
-        dev
     }
 
     #[test]
@@ -822,7 +825,7 @@ mod tests {
         assert_eq!(output.stdout, b"w", "the worker had time to flush");
         assert_eq!(output.status.signal(), Some(libc::SIGKILL));
 
-        dev.runner = Box::new(SleepRunner { sleep_seconds: 0.0 });
+        dev.runner = Some(Box::new(SleepRunner { sleep_seconds: 0.0 }));
         dev.timeout_seconds = None;
         dev.exec().expect("relaunch without requesting readback");
         dev.finish().expect("finish retry");
@@ -934,9 +937,9 @@ mod tests {
     /// Setup-only mode leaves its segments for the resumed run: it never
     /// kills, and it reports the run finished, so closing it does not.
     #[test]
-    fn setup_only_keeps_its_segments() {
+    fn setup_and_resume_keep_the_simulated_segments() {
         let mut host_word = 10u32;
-        let mut dev = make_test_device_with_mmap(false);
+        let mut dev = device(kernel(vec![buf0()]), 0.01);
         dev.setup_only = true;
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
@@ -947,6 +950,30 @@ mod tests {
         dev.finish().expect("finish");
         assert!(dev.ctx.buffers["buf0"].path().exists());
         assert!(dev.tb_dir.join("dpi_config.json").exists());
+
+        // The simulator updates the original segment. An empty binding must
+        // not truncate it, nor may a larger one invent results beyond it.
+        write_buf0(&mut dev, 0x1234_5678);
+        let mut output = [0; BUFFER_GRANULE + 1];
+        let ptr = output.as_mut_ptr();
+        let buffer = |size| {
+            // SAFETY: output covers each requested size and outlives the resumed device.
+            unsafe { HostBuffer::from_raw_parts(ptr, size, BufferAccess::ReadWrite) }.unwrap()
+        };
+        let mut resumed = device(kernel(vec![buf0()]), 0.01);
+        resumed.ctx = resume_context(&dev.spec, &dev.tb_dir).unwrap();
+        resumed.runner = None;
+        resumed.set_buffer_arg(0, buffer(0)).unwrap();
+        resumed.set_buffer_arg(0, buffer(4)).unwrap();
+        resumed.write_to_device().unwrap();
+        resumed.exec().unwrap();
+        resumed.read_from_device().unwrap();
+        let error = resumed
+            .set_buffer_arg(0, buffer(BUFFER_GRANULE + 1))
+            .expect_err("outside saved segment");
+        assert!(error.to_string().contains("buf0"));
+        resumed.finish().unwrap();
+        assert_eq!(output[..4], 0x1234_5678u32.to_le_bytes());
     }
 
     #[test]
@@ -1083,7 +1110,7 @@ mod tests {
     #[test]
     fn live_simulator_keeps_its_mapping_until_readback() {
         let (mut original, mut replacement) = (10, 87);
-        let mut dev = make_test_device_with_mmap(false);
+        let mut dev = device(kernel(vec![buf0()]), 0.01);
         let bind = |dev: &mut CosimDevice, word| {
             // SAFETY: both words outlive the device and are idle during transfers.
             dev.set_buffer_arg(0, unsafe { word_buffer(word) })
@@ -1112,7 +1139,10 @@ mod tests {
     fn resume_from_post_sim_defers_copyback_until_finish() {
         let (mut host_word, mut previous, mut replacement) = (10u32, 77u32, 87u32);
         let mut dev = device(kernel(vec![buf0(), mmap(1, "other", 32)]), 0.01);
-        dev.resume_from_post_sim = true;
+        dev.runner = None;
+        for name in ["buf0", "other"] {
+            dev.ctx.resize_buffer(name, 4).unwrap();
+        }
         let bind = |dev: &mut CosimDevice, index, word| {
             // SAFETY: all three words outlive the device and are idle during transfers.
             let buffer = unsafe { word_buffer(word) };
@@ -1133,28 +1163,10 @@ mod tests {
         assert_eq!((host_word, previous, replacement), (42, 77, 87));
     }
 
-    /// A resumed run's device memory is what the simulation left: the
-    /// host's upload, which comes first as in any run, must not replace
-    /// what the kernel wrote to a buffer it also reads.
-    #[test]
-    fn resume_from_post_sim_keeps_the_simulated_buffers() {
-        let mut host_word = 10u32;
-        let mut dev = make_test_device_with_mmap(true);
-        // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut host_word) };
-        dev.set_buffer_arg(0, buffer).expect("set buffer");
-        write_buf0(&mut dev, 42);
-        dev.write_to_device().expect("upload");
-        dev.exec().expect("resume-from-post-sim exec");
-        dev.read_from_device().expect("schedule readback");
-        dev.finish().expect("finish resume-from-post-sim");
-        assert_eq!(host_word, 42, "the simulated value, not the host's input");
-    }
-
     #[test]
     fn read_from_device_copies_back_immediately_when_idle() {
         let mut host_word = 10u32;
-        let mut dev = make_test_device_with_mmap(false);
+        let mut dev = device(kernel(vec![buf0()]), 0.01);
         // SAFETY: the word outlives the device and is idle during transfers.
         let buffer = unsafe { word_buffer(&raw mut host_word) };
         dev.set_buffer_arg(0, buffer).expect("set buffer");
@@ -1171,7 +1183,7 @@ mod tests {
         let mut host = vec![0u8; bytes];
         host[0] = 0x11;
         host[bytes - 1] = 0x22;
-        let mut dev = make_test_device_with_mmap(false);
+        let mut dev = device(kernel(vec![buf0()]), 0.01);
         // SAFETY: the vector stays allocated and idle throughout each transfer.
         let buffer = unsafe {
             HostBuffer::from_raw_parts(host.as_mut_ptr(), host.len(), BufferAccess::ReadWrite)
@@ -1270,7 +1282,7 @@ mod tests {
             stream32(2, "s_out", StreamDir::Out, 16),
             scalar(7, "n", 32),
         ];
-        dev.resume_from_post_sim = true;
+        dev.runner = None;
         dev
     }
 

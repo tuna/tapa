@@ -129,14 +129,6 @@ impl HostBuffer {
         // Write-only storage can contain uninitialized bytes.
         Some(unsafe { self.data.as_mut() })
     }
-
-    /// Device allocations may include page padding beyond the host range.
-    pub(crate) fn copy_back(&mut self, data: &[u8]) {
-        if let Some(output) = self.output() {
-            let len = output.len().min(data.len());
-            output[..len].write_copy_of_slice(&data[..len]);
-        }
-    }
 }
 
 /// HLS emits consecutive IDs and Vitis XML may leave gaps. Both readers

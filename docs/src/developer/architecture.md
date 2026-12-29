@@ -1421,7 +1421,11 @@ the host buffer.
 
 Fast cosimulation and PL kernels on XRT reject buffer replacement and
 upload while the simulator or kernel is running. A resumed cosimulation
-has no live simulator and skips the upload to preserve the results.
+needs no simulator or DPI library. It reopens the saved segments and
+skips uploads. Rebinding a shorter host buffer leaves all simulated
+bytes intact. The host byte count must fit the mapped segment, including
+its page padding. The saved configuration does not record the original
+host byte count.
 Calling `read_from_device` during a run schedules a copy at `finish`
 for each bound output buffer.
 Polling leaves these requests pending. Replacing a buffer after polling

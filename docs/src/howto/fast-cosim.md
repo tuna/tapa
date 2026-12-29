@@ -120,8 +120,9 @@ TAPA_DPI_CONFIG="$(cat "$cosim/dpi_config.json")" \
 For step 1, setting `FRT_COSIM_SETUP_ONLY=1` on the host command has the
 same effect as `-cosim_setup_only`. The host exits as soon as it writes
 the simulator inputs, before the application's correctness checks.
-The final command skips RTL simulation, copies output buffers back, and lets
-the application check the results.
+The final command reopens the saved buffers and lets the application
+check the results. It needs no simulator or DPI library. A host buffer
+larger than its saved mapping is rejected.
 
 ### Parallel runs
 
