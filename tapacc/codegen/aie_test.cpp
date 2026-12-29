@@ -32,6 +32,14 @@ bool AnyDiagContains(const TreePipelineRun& run, const std::string& needle) {
   return contains(run.diags) || contains(run.builder.errors());
 }
 
+void ExpectRejected(const char* name, const std::string& code,
+                    const char* message) {
+  SCOPED_TRACE(name);
+  const auto run = Analyze(name, code);
+  EXPECT_FALSE(run.ok);
+  EXPECT_TRUE(AnyDiagContains(run, message)) << message << run.ok.message();
+}
+
 // A PL loader and store around the supplied Add kernel.
 std::string Design(const std::string& add, const std::string& load = R"cpp(
   void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
@@ -53,8 +61,9 @@ std::string Design(const std::string& add, const std::string& load = R"cpp(
   )cpp";
 }
 
-std::string WithAieAdd(const std::string& body) {
-  return Design(R"tapa(
+std::string WithAieAdd(const std::string& body,
+                       const std::string& helpers = {}) {
+  return Design(helpers + R"tapa(
         [[tapa::target("aie")]]
         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {)tapa" +
                 body + R"tapa(
@@ -714,76 +723,50 @@ TEST(AieTest, AnUpperTaskTargetIsItsSubtreesDefault) {
 }
 
 TEST(AieTest, IneligibleConstructsAreRejectedAtTheirSite) {
-  const struct {
-    const char* name;
-    const char* add;
-    const char* message;
-  } cases[] = {
-      {"close", R"cpp(
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-           for (int i = 0; i < n; ++i) c.write(a.read());
-           c.close();
-         })cpp",
-       "'close' in AI Engine task 'Add' has no AI Engine form"},
-      // Even a discarded branch must resolve nondependent names.
-      {"discarded_close", R"cpp(
-         template <bool End>
-         void Finish(tapa::ostream<float>& out) {
-           if constexpr (End) out.close();
-         }
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-           for (int i = 0; i < n; ++i) c.write(a.read());
-           Finish<false>(c);
-         })cpp",
-       "'close' in AI Engine task 'Add' has no AI Engine form"},
-      // The code the task calls runs on the AI Engine too.
-      {"helper_close", R"cpp(
-         void Finish(tapa::ostream<float>& out) {
-           out.close();
-         }
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-           for (int i = 0; i < n; ++i) c.write(a.read());
-           Finish(c);
-         })cpp",
-       "'close' in AI Engine task 'Add' has no AI Engine form"},
-      {"peek", R"cpp(
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n) {
-           c.write(a.peek(nullptr));
-         })cpp",
-       "blocking and expose no occupancy"},
-      {"narrow", R"cpp(
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c, int n,
-                  tapa::istream<short>& s) {
-           for (int i = 0; i < n; ++i) c.write(a.read());
-         })cpp",
-       "carries 16-bit elements"},
-      {"frame_on_scalar", R"cpp(
-         [[tapa::target("aie")]]
-         void Add(tapa::istream<float>& a, tapa::ostream<float>& c,
-                  [[tapa::frame(8)]] int n) {
-           for (int i = 0; i < n; ++i) c.write(a.read());
-         })cpp",
-       "[[tapa::frame(N)]] needs a positive N"},
+  const auto reject_close = [](const char* name, const std::string& finish,
+                               const std::string& helpers = {}) {
+    ExpectRejected(
+        name,
+        WithAieAdd("for (int i = 0; i < n; ++i) c.write(a.read());" + finish,
+                   helpers),
+        "'close' in AI Engine task 'Add' has no AI Engine form");
   };
-  for (const auto& c : cases) {
-    const TreePipelineRun run = Analyze(c.name, Design(c.add));
-    EXPECT_FALSE(run.ok) << c.name;
-    EXPECT_TRUE(AnyDiagContains(run, c.message)) << c.name;
-  }
-
-  const TreePipelineRun top = Analyze("top", R"cpp(
-    [[tapa::target("aie")]] void Top(tapa::istream<float>& a) {
-      a.read();
+  reject_close("close", "c.close();");
+  // Even a discarded branch must resolve nondependent names.
+  reject_close("discarded_close", "Finish<false>(c);", R"cpp(
+    template <bool End>
+    void Finish(tapa::ostream<float>& out) {
+      if constexpr (End) out.close();
     }
   )cpp");
-  EXPECT_FALSE(top.ok);
-  EXPECT_TRUE(
-      AnyDiagContains(top, "is a leaf and cannot run on the AI Engine"));
+  // The code the task calls runs on the AI Engine too.
+  reject_close("helper_close", "Finish(c);",
+               "void Finish(tapa::ostream<float>& out) { out.close(); }");
+  ExpectRejected("peek", WithAieAdd("c.write(a.peek(nullptr));"),
+                 "blocking and expose no occupancy");
+  ExpectRejected("narrow", Design(R"cpp(
+                   [[tapa::target("aie")]]
+                   void Add(tapa::istream<float>& a, tapa::ostream<float>& c,
+                            int n, tapa::istream<short>& s) {
+                     for (int i = 0; i < n; ++i) c.write(a.read());
+                   }
+                 )cpp"),
+                 "carries 16-bit elements");
+  ExpectRejected("frame_on_scalar", Design(R"cpp(
+                   [[tapa::target("aie")]]
+                   void Add(tapa::istream<float>& a, tapa::ostream<float>& c,
+                            [[tapa::frame(8)]] int n) {
+                     for (int i = 0; i < n; ++i) c.write(a.read());
+                   }
+                 )cpp"),
+                 "[[tapa::frame(N)]] needs a positive N");
+
+  ExpectRejected("top", R"cpp(
+                   [[tapa::target("aie")]] void Top(tapa::istream<float>& a) {
+                     a.read();
+                   }
+                 )cpp",
+                 "is a leaf and cannot run on the AI Engine");
 }
 
 TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
@@ -799,11 +782,8 @@ TEST(AieTest, BulkReadsBlockWhereNonBlockingReadsAreRejected) {
               )cpp"));
   EXPECT_TRUE(bulk.ok);
 
-  const TreePipelineRun nonblocking = Analyze("nonblocking", WithAieAdd(R"tapa(
-          c.write(a.read(nullptr));)tapa"));
-  EXPECT_FALSE(nonblocking.ok);
-  EXPECT_TRUE(
-      AnyDiagContains(nonblocking, "AI Engine stream reads are blocking"));
+  ExpectRejected("nonblocking", WithAieAdd("c.write(a.read(nullptr));"),
+                 "AI Engine stream reads are blocking");
 }
 
 TEST(AieTest, MixedTemplateTargetsGetIndependentBackends) {
@@ -906,14 +886,13 @@ TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
 }
 
 TEST(AieTest, RecursiveUpperTasksAreRejectedInsteadOfLooping) {
-  const TreePipelineRun run = Analyze("recursive_upper", R"cpp(
-    void B();
-    [[tapa::target("aie")]] void A() { tapa::task().invoke(B); }
-    void B() { tapa::task().invoke(A); }
-    void Top() { tapa::task().invoke(A); }
-  )cpp");
-  EXPECT_FALSE(run.ok);
-  EXPECT_TRUE(AnyDiagContains(run, "task invocation cycle"));
+  ExpectRejected("recursive_upper", R"cpp(
+                   void B();
+                   [[tapa::target("aie")]] void A() { tapa::task().invoke(B); }
+                   void B() { tapa::task().invoke(A); }
+                   void Top() { tapa::task().invoke(A); }
+                 )cpp",
+                 "task invocation cycle");
 }
 
 // Each target variant of a shared helper is rewritten on a scratch copy.
@@ -998,99 +977,82 @@ constexpr char kAieCopy[] = R"tapa(
     })tapa";
 
 TEST(AieTest, APlTaskMustNotCloseThroughHelpersAliasesOrUpperTasks) {
-  const struct {
-    const char* name;
-    const char* load;
-  } cases[] = {
-      {"helper_eot", R"cpp(
-         void Finish(tapa::ostream<float>& out) {
-           out.close();
-         }
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-           for (int i = 0; i < n; ++i) out.write(mem[i]);
-           Finish(out);
-         })cpp"},
-      {"helper_decl_eot", R"cpp(
-         void Finish(tapa::ostream<float>&, tapa::ostream<float>& out);
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-           tapa::stream<float> spare;
-           Finish(out, spare);
-         }
-         void Finish(tapa::ostream<float>& out, tapa::ostream<float>& spare) {
-           out.close();
-         })cpp"},
-      {"constructor_eot", R"cpp(
-         struct Finish {
-           explicit Finish(tapa::ostream<float>& out) { out.close(); }
-         };
-         struct Pipeline {
-           Finish finish;
-           explicit Pipeline(tapa::ostream<float>& out) : finish(out) {}
-         };
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-           Pipeline pipeline(out);
-         })cpp"},
-      {"lambda_eot", R"cpp(
-         void Load(tapa::mmap<const float> mem, int n,
-                   tapa::ostream<float>& out) {
-           auto finish = [](tapa::ostream<float>& stream) { stream.close(); };
-           finish(out);
-         })cpp"},
-      {"alias_eot", R"cpp(
-         void Load(tapa::mmap<const float> mem, int n,
-                   tapa::ostream<float>& out) {
-           for (int i = 0; i < n; ++i) out.write(mem[i]);
-           auto& alias = out;
-           tapa::ostream<float>& same{alias};
-           (same).close();
-         })cpp"},
-      {"copied_alias_eot", R"cpp(
-         void Finish(tapa::ostream<float> out) {
-           using View = tapa::ostream<float>;
-           tapa::stream<float> spare;
-           auto copy = out;
-           auto selected = true ? View{copy} : View{spare};
-           selected.close();
-         }
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-           Finish(out);
-         })cpp"},
-      {"moved_alias_eot", R"cpp(
-         namespace std {
-         template <class T>
-         T&& move(T&);
-         }
-         void Finish(tapa::ostream<float>&) {}
-         void Finish(tapa::ostream<float>&& out) { out.close(); }
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+  const auto reject = [](const char* name, const std::string& body,
+                         const std::string& before = {},
+                         const std::string& after = {}) {
+    auto load = before +
+                "void Load(tapa::mmap<const float> mem, int n, "
+                "tapa::ostream<float>& out) {" +
+                body + "}" + after;
+    ExpectRejected(name, Design(kAieCopy, load), "closes its stream");
+  };
+  reject("helper_eot",
+         "for (int i = 0; i < n; ++i) out.write(mem[i]); Finish(out);",
+         "void Finish(tapa::ostream<float>& out) { out.close(); }");
+  reject("helper_decl_eot", "tapa::stream<float> spare; Finish(out, spare);",
+         "void Finish(tapa::ostream<float>&, tapa::ostream<float>& out);",
+         R"cpp(
+           void Finish(tapa::ostream<float>& out, tapa::ostream<float>& spare) {
+             out.close();
+           }
+         )cpp");
+  reject("constructor_eot", "Pipeline pipeline(out);", R"cpp(
+    struct Finish {
+      explicit Finish(tapa::ostream<float>& out) { out.close(); }
+    };
+    struct Pipeline {
+      Finish finish;
+      explicit Pipeline(tapa::ostream<float>& out) : finish(out) {}
+    };
+  )cpp");
+  reject("lambda_eot", R"cpp(
+    auto finish = [](tapa::ostream<float>& stream) { stream.close(); };
+    finish(out);
+  )cpp");
+  reject("alias_eot", R"cpp(
+    for (int i = 0; i < n; ++i) out.write(mem[i]);
+    auto& alias = out;
+    tapa::ostream<float>& same{alias};
+    (same).close();
+  )cpp");
+  reject("copied_alias_eot", "Finish(out);", R"cpp(
+    void Finish(tapa::ostream<float> out) {
+      using View = tapa::ostream<float>;
+      tapa::stream<float> spare;
+      auto copy = out;
+      auto selected = true ? View{copy} : View{spare};
+      selected.close();
+    }
+  )cpp");
+  reject("moved_alias_eot", R"cpp(
            auto copy = std::move(out);
            Finish(static_cast<tapa::ostream<float>&&>(copy));
-         })cpp"},
-      {"shadowed_alias_eot", R"cpp(
-         void Finish(tapa::ostream<float>& out, tapa::ostream<float>& other) {
-           auto& alias = out;
-           {
-             auto& alias = other;
-             (void)alias;
+         )cpp",
+         R"cpp(
+           namespace std {
+           template <class T>
+           T&& move(T&);
            }
-           alias.close();
-         }
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
+           void Finish(tapa::ostream<float>&) {}
+           void Finish(tapa::ostream<float>&& out) { out.close(); }
+         )cpp");
+  reject("shadowed_alias_eot", R"cpp(
            tapa::stream<float> spare;
            for (int i = 0; i < n; ++i) out.write(mem[i]);
            Finish(out, spare);
-         })cpp"},
-      {"upper_eot", R"cpp(
-         void Leaf(tapa::ostream<float>& out) { out.close(); }
-         void Load(tapa::mmap<const float> mem, int n, tapa::ostream<float>& out) {
-           tapa::task().invoke(Leaf, out);
-         })cpp"},
-  };
-  for (const auto& c : cases) {
-    const TreePipelineRun run = Analyze(c.name, Design(kAieCopy, c.load));
-    EXPECT_FALSE(run.ok) << c.name;
-    EXPECT_TRUE(AnyDiagContains(run, "closes its stream")) << c.name;
-  }
+         )cpp",
+         R"cpp(
+           void Finish(tapa::ostream<float>& out, tapa::ostream<float>& other) {
+             auto& alias = out;
+             {
+               auto& alias = other;
+               (void)alias;
+             }
+             alias.close();
+           }
+         )cpp");
+  reject("upper_eot", "tapa::task().invoke(Leaf, out);",
+         "void Leaf(tapa::ostream<float>& out) { out.close(); }");
 }
 
 TEST(AieTest, AStreamCloseFollowsTheLinkedHelperSpecialization) {
@@ -1211,12 +1173,10 @@ TEST(AieTest, APlTaskMustNotCloseIntoAPlUpperTaskOfAnAiEngineTask) {
       tapa::task().invoke(Inner, a, c, n);
     }
   )cpp";
-  const auto run = Analyze("upper_reader_eot", Design(add, kClosingLoad));
-  EXPECT_FALSE(run.ok);
-  EXPECT_TRUE(AnyDiagContains(
-      run,
+  ExpectRejected(
+      "upper_reader_eot", Design(add, kClosingLoad),
       "task 'Load' closes its stream 'out', which feeds the AI Engine "
-      "task 'Inner' through 'a_q' in 'Top'"));
+      "task 'Inner' through 'a_q' in 'Top'");
 }
 
 TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
@@ -1247,12 +1207,10 @@ TEST(AieTest, ForwardDeclarationsCarryFramesWithoutLeaking) {
 }
 
 TEST(AieTest, APlTaskMustNotCloseAStreamIntoTheAiEngine) {
-  const auto run = Analyze("eot", Design(kAieCopy, kClosingLoad));
-  EXPECT_FALSE(run.ok);
-  EXPECT_TRUE(AnyDiagContains(
-      run,
+  ExpectRejected(
+      "eot", Design(kAieCopy, kClosingLoad),
       "task 'Load' closes its stream 'out', which feeds the AI Engine "
-      "task 'Add' through 'a_q' in 'Top'"));
+      "task 'Add' through 'a_q' in 'Top'");
 }
 
 }  // namespace
