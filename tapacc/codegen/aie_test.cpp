@@ -732,6 +732,7 @@ TEST(AieTest, IneligibleConstructsAreRejectedAtTheirSite) {
         "'close' in AI Engine task 'Add' has no AI Engine form");
   };
   reject_close("close", "c.close();");
+  reject_close("address_close", "(&c)->close();");
   // Even a discarded branch must resolve nondependent names.
   reject_close("discarded_close", "Finish<false>(c);", R"cpp(
     template <bool End>

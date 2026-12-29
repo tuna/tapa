@@ -198,10 +198,14 @@ class KernelVisitor final : public AstVisitor {
   }
 
   void MemberCall(clang::CXXMemberCallExpr* call, llvm::StringRef op) override {
-    const auto* object = call->getImplicitObjectArgument();
-    if (!object || !IsStream(ClassifyTapaType(object->getType()))) return;
+    // A host stream method can poll its own status. Only calls from
+    // outside that implementation constrain the device interface.
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs());
-        problem && reported_.insert(call->getExprLoc()).second) {
+        problem && call->getImplicitObjectArgument() &&
+        current_->getDeclContext() !=
+            call->getDirectCallee()->getDeclContext() &&
+        IsStream(ClassifyTapaType(call->getObjectType())) &&
+        reported_.insert(call->getExprLoc()).second) {
       ErrorAt(ctx, call->getExprLoc(),
               "'%0' in AI Engine task '%1' has no AI Engine form: %2")
           << op << task_.name << problem;
