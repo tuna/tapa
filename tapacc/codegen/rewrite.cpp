@@ -171,20 +171,12 @@ bool MayClose(const clang::Stmt* stmt) {
 // the AI Engine if the device evaluates the selector differently.
 void CheckStreamSelector(const clang::Stmt* stmt, EditSink& edits) {
   const auto* choice = llvm::dyn_cast<clang::ConditionalOperator>(stmt);
-  const clang::Expr* expr;
-  if (choice) {
-    auto type = choice->getType();
-    if (type->isPointerType()) type = type->getPointeeType();
-    if (!IsStream(ClassifyTapaType(type))) return;
-    expr = choice->getCond();
-  } else {
-    const auto* call = llvm::dyn_cast<clang::CallExpr>(stmt);
-    const auto* func = call ? call->getDirectCallee() : nullptr;
-    if (!func || func->getOverloadedOperator() != clang::OO_Subscript) return;
-    const auto source = GetNamedSource(call, nullptr, /*receiver=*/true);
-    if (!source || !source->subscript || !IsStream(source->kind)) return;
-    expr = source->subscript;
-  }
+  if (!choice && !llvm::isa<clang::CallExpr>(stmt)) return;
+  const auto source =
+      GetNamedSource(llvm::cast<clang::Expr>(stmt), nullptr, /*receiver=*/true);
+  if (!source || !IsStream(source->kind)) return;
+  const auto* expr = choice ? choice->getCond() : source->subscript;
+  if (!expr) return;
   // One macro argument can also be used for its type or spelling.
   const auto& sm = edits.getSourceMgr();
   if (IsLiteral(expr) || sm.isMacroArgExpansion(expr->getExprLoc())) return;

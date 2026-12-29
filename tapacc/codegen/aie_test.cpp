@@ -1136,6 +1136,8 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
         "(pair[0] << 3, pair[LANE])", "(pair[1] << 3, pair)[LANE]",
         "static_cast<tapa::ostreams<int, 2>&>(pair)[LANE]",
         "true ? pair[LANE] : pair[1]", "i == 0 ? pair[0] : pair[LANE]",
+        "(*(i ? &pair : &Forward(pair)))[LANE]",
+        "(i ? &pair : &Forward(pair))->operator[](LANE)",
         "(i ? tapa::ostreams<int, 2>{pair} : pair)[LANE]"}) {
     for (const std::string lane : {"0", "1", "i"}) {
       std::string source = code;
@@ -1151,15 +1153,18 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   // TAPA sees a small stream view. A different HLS layout must not
   // activate the discarded close or redirect the selected one.
   const auto routed = Rewrite(
-      "layout",
-      std::string(code).replace(
-          code.find("RECEIVER"), 8,
-          "sizeof(pair) < 64 ? pair[sizeof(pair) < 64 ? 0 : 1] : pair[1]"));
+      "layout", std::string(code).replace(
+                    code.find("RECEIVER"), 8,
+                    "sizeof(pair) < 64 ? pair[sizeof(pair) < 64 ? 0 : 1] : "
+                    "(&pair)->operator[](sizeof(pair) > 64 ? 0 : 1)"));
   EXPECT_THAT(routed,
               HasSubstr("checked_stream_selector<1, bool(sizeof(pair) < 64)>"));
   EXPECT_THAT(
       routed,
       HasSubstr("checked_stream_selector<0, int(sizeof(pair) < 64 ? 0 : 1)>"));
+  EXPECT_THAT(
+      routed,
+      HasSubstr("checked_stream_selector<1, int(sizeof(pair) > 64 ? 0 : 1)>"));
   EXPECT_THAT(routed, HasSubstr("::tapa::internal::discarded_branch<>();"));
 }
 

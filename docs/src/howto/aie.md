@@ -180,8 +180,11 @@ lane as `out.close()`. A direct address such as `(&out)->close()` or
 For `auto&& selected = choose ? a : b`, the check follows the selected
 handle when `choose` is a compile-time constant. Otherwise it
 checks both arms independently, just as a runtime index can select any
-lane of an array. The check does not correlate runtime tests or reliably
-follow later assignments, pointers, object fields or indirect calls.
+lane of an array. The same rule applies to direct addresses, as in
+`(choose ? &a : &b)->close()`. HLS can reject a runtime choice between
+distinct stream ports. The check does not correlate runtime tests or
+reliably follow later assignments, stored pointers, object fields or
+indirect calls.
 
 Keep these choices consistent between analysis and HLS. A test such as
 `sizeof(out) == 24` can select another stream on the device. In a mixed

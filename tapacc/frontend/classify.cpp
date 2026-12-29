@@ -61,9 +61,11 @@ llvm::StringRef StdName(const clang::NamedDecl* decl) {
 
 // A direct address names its operand in both *&out and (&out)->close().
 // An overloaded operator& can return a different object.
-const clang::Expr* AddressOperand(const clang::Expr* expr) {
+const clang::Expr* AddressOperand(const clang::Expr* expr,
+                                  bool receiver = false) {
   if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(expr);
-      op && op->getOpcode() == clang::UO_AddrOf)
+      op && (op->getOpcode() == clang::UO_AddrOf ||
+             (receiver && op->getOpcode() == clang::UO_Deref)))
     return op->getSubExpr();
   const auto* call = llvm::dyn_cast<clang::CallExpr>(expr);
   if (!call || call->getNumArgs() != 1) return nullptr;
@@ -89,7 +91,7 @@ const clang::Expr* SelectedOperand(const clang::Expr* expr,
       op && op->getOpcode() == clang::BO_Comma &&
       (receiver || !op->getLHS()->HasSideEffects(ctx)))
     return op->getRHS();
-  return receiver ? AddressOperand(expr) : nullptr;
+  return receiver ? AddressOperand(expr, /*receiver=*/true) : nullptr;
 }
 
 // Follow builtins and known forwarding calls. Only a reference wrapper
@@ -207,19 +209,24 @@ std::optional<NamedSource> GetNamedSource(const clang::Expr* expr,
     const auto type = method->getFunctionObjectParameterType();
     if (op == clang::OO_Subscript && IsChannelArray(ClassifyTapaType(type)))
       subscript = call->getArg(member ? 0 : 1);
-    else if (!receiver || op != clang::OO_LessLess ||
+    else if (!receiver || !ctx || op != clang::OO_LessLess ||
              ClassifyTapaType(type) != TapaKind::kOStream)
       break;
     expr = member ? member->getImplicitObjectArgument() : call->getArg(0);
   }
-  const auto kind = expr->getType().isNull()
-                        ? TapaKind::kNotTapa
-                        : ClassifyTapaType(expr->getType());
+  // A close can select a reference or its direct address.
+  const bool choice = receiver && llvm::isa<clang::ConditionalOperator>(expr);
   // An unrecognized handle initializer must not create a second queue.
-  if (!subscript &&
+  if (!subscript && !choice &&
       (ctx ? llvm::isa<clang::CXXConstructExpr, clang::InitListExpr>(expr)
            : !llvm::isa<clang::DeclRefExpr>(expr)))
     return std::nullopt;
+  auto type = expr->getType();
+  // Check the HLS lane even if the pointer is unknown. Tracing a close
+  // can only use the direct addresses in a choice.
+  if (receiver && (!ctx || choice) && !type.isNull() && type->isPointerType())
+    type = type->getPointeeType();
+  const auto kind = type.isNull() ? TapaKind::kNotTapa : ClassifyTapaType(type);
   return NamedSource{expr, kind, copied && !subscript && IsChannelArray(kind),
                      subscript};
 }
