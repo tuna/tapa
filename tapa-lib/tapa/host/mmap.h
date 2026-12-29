@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <new>
@@ -134,7 +133,7 @@ class async_mmap {
 
   // While a hybrid run records invokes, an async_mmap waits for it to choose
   // who serves its channels: this host memory (`serve`), or an AI Engine
-  // task's PLIOs (`bridge_reads` / `bridge_writes`).
+  // task's PLIOs.
   static async_mmap unscheduled(mmap<T> mem) { return async_mmap(mem); }
 
   // Serves the channels from host memory.
@@ -152,24 +151,6 @@ class async_mmap {
     stop->store(true, std::memory_order_release);
   }
 
-  // What an AI Engine task's async_mmap does with its reads, in software:
-  // each request goes out on `requests`, its data comes back on `data`, and
-  // once `returned()` the end request follows (see tapa/aie/mmap.h). Returns
-  // when the data of every request is in.
-  void bridge_reads(ostream<burst>& requests, istream<T>& data,
-                    const std::function<bool()>& returned) {
-    relay_reads(requests, data, returned);
-  }
-
-  // Each write request shares a channel with its data. Drain acknowledgements
-  // when the body reads them (responses is null otherwise). Return once the
-  // end request is out.
-  void bridge_writes(ostream<internal::write_beat<T>>& requests,
-                     istream<uint32_t>* responses,
-                     const std::function<bool()>& returned) {
-    relay_writes<T>(requests, responses, returned);
-  }
-
  private:
   // A size of 0 is unknown (`mmap(T* ptr)`): only a known one bounds it.
   T& at(int64_t index) {
@@ -184,8 +165,13 @@ class async_mmap {
   template <typename, typename, typename>
   friend struct internal::accessor;
 
-  template <typename Beat, typename Returned>
-  void relay_reads(ostream<burst>& requests, istream<Beat>& data,
+  using Wire = internal::memory_beat<T>;
+  using WriteBeat = internal::write_beat<Wire>;
+
+  // End the request stream after the task returns. Deliver every pending
+  // read before the relay exits.
+  template <typename Returned>
+  void relay_reads(ostream<burst>& requests, istream<Wire>& data,
                    const Returned& returned) {
     istream<burst> addresses(read_addr);
     ostream<T> results(read_data);
@@ -202,21 +188,18 @@ class async_mmap {
         ended = true;
       }
       if (!data.empty() && !results.full()) {
-        if constexpr (std::is_same_v<T, Beat>) {
-          results.write(data.read());
-        } else {
-          results.write(::tapa::bit_cast<T>(data.read()));
-        }
+        results.write(::tapa::bit_cast<T>(data.read()));
         ++delivered;
       }
       if (ended && delivered == requested) return;
     }
   }
 
-  template <typename Wire, typename Returned>
-  void relay_writes(ostream<internal::write_beat<Wire>>& requests,
-                    istream<uint32_t>* responses, const Returned& returned) {
-    using Beat = internal::write_beat<Wire>;
+  // Headers and data share one channel. Drain acknowledgments only
+  // when the body consumes them, even while a request is blocked.
+  template <typename Returned>
+  void relay_writes(ostream<WriteBeat>& requests, istream<uint32_t>* responses,
+                    const Returned& returned) {
     istream<burst> addresses(write_addr);
     istream<T> data(write_data);
     ostream<resp_t> acks(write_resp);
@@ -227,7 +210,7 @@ class async_mmap {
     };
     const auto send = [&](const auto& value) {
       using item = std::remove_reference_t<decltype(value)>;
-      using parts = typename internal::bulk_layout<Beat, item>::elements;
+      using parts = typename internal::bulk_layout<WriteBeat, item>::elements;
       for (const auto& part : ::tapa::bit_cast<parts>(value)) {
         while (!requests.try_write(part)) drain();
       }
@@ -241,12 +224,7 @@ class async_mmap {
         left = request.n;
       } else if (left > 0 && !data.empty() && !requests.full()) {
         // Match the AI Engine's zero padding only on its data words.
-        // The public bridge continues to send typed values.
-        if constexpr (std::is_same_v<T, Wire>) {
-          send(data.read());
-        } else {
-          send(internal::StreamLayout<T>::template storage<Wire>(data.read()));
-        }
+        send(internal::StreamLayout<T>::template storage<Wire>(data.read()));
         --left;
       } else if (left == 0 && returned() && addresses.empty()) {
         send(internal::end_of_requests());

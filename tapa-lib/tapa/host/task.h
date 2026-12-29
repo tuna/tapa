@@ -154,9 +154,10 @@ struct memory_crossing {
   void connect(const async_mmap<T>& mem) const {
     const auto& name = Write ? port.write_requests : port.read_requests;
     if (name.empty()) return;
+    using Memory = async_mmap<T>;
     using Request =
-        std::conditional_t<Write, write_beat<memory_beat<T>>, burst>;
-    using Reply = std::conditional_t<Write, uint32_t, memory_beat<T>>;
+        std::conditional_t<Write, typename Memory::WriteBeat, burst>;
+    using Reply = std::conditional_t<Write, uint32_t, typename Memory::Wire>;
     stream<Request, 64> requests;
     requests.set_name(name);
     std::optional<stream<Reply, 64>> replies;
@@ -172,8 +173,7 @@ struct memory_crossing {
       add(false, [task = mem, requests, replies, done = done]() mutable {
         auto returned = [&] { return done->load(std::memory_order_acquire); };
         if constexpr (Write) {
-          task.template relay_writes<memory_beat<T>>(
-              requests, replies ? &*replies : nullptr, returned);
+          task.relay_writes(requests, replies ? &*replies : nullptr, returned);
         } else {
           task.relay_reads(requests, *replies, returned);
         }
@@ -181,8 +181,8 @@ struct memory_crossing {
     }
     if (mover) {
       add(true, [buffer = mem.buffer_, requests, replies]() mutable {
-        auto server = async_mmap<T>::unscheduled(buffer);
-        server.serve_while([&](async_mmap<T>& memory) {
+        auto server = Memory::unscheduled(buffer);
+        server.serve_while([&](Memory& memory) {
           if constexpr (!Write) {
             serve_reads(memory, requests, *replies);
           } else if (replies) {
