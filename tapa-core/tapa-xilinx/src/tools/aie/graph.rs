@@ -794,6 +794,8 @@ pub(crate) mod tests {
             (true, vec![99], "unknown stream 99"),
             (false, vec![1, 1], "two producers"),
             (true, vec![1, 1], "two consumers"),
+            (false, vec![0, 1, 2], "two producers"),
+            (true, vec![1, 2, 3], "two consumers"),
         ] {
             let mut graph = partition();
             let port = if input {
@@ -802,6 +804,8 @@ pub(crate) mod tests {
                 &mut graph.kernels[0].ports[1]
             };
             port.kind = streams(input, channels, None);
+            let error = graph.stream_endpoints().expect_err("invalid kernel end");
+            assert!(error.0.contains(expected), "{error}");
             let error = render_graph(&graph, &options).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }

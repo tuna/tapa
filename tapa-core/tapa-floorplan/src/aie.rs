@@ -5,8 +5,8 @@
 
 use std::cmp::Reverse;
 
-use tapa_ir::aie::package::AieTile;
-use tapa_ir::{AieError, AiePartition, AiePortKind, AieStreamKind};
+use tapa_ir::aie::{package::AieTile, ChannelRole};
+use tapa_ir::{AieError, AiePartition, AieStreamKind};
 
 // VC1902 (VCK190 and VCK5000). ADF numbers compute rows from zero above
 // the interface row. One TAPA kernel uses one core (runtime ratio 0.9).
@@ -47,22 +47,19 @@ struct Kernel {
 
 fn connectivity(partition: &AiePartition) -> Result<Vec<Kernel>, AieError> {
     let mut kernels = vec![Kernel::default(); partition.kernels.len()];
-    let endpoints =
-        partition.stream_bindings::<(_, usize)>(|(ends, frames), owner, port, stream| {
-            port.bind_endpoint(owner, ends);
-            if matches!(port, AiePortKind::Streams { frame: Some(_), .. }) {
-                *frames += 1;
+    for (stream, ends) in partition.streams.iter().zip(partition.stream_endpoints()?) {
+        match ends {
+            (Some((a, first)), Some((b, second))) if a != b => {
+                let frames = first == ChannelRole::Frame && second == ChannelRole::Frame;
+                kernels[a].peers.push((b, frames));
+                kernels[b].peers.push((a, frames));
             }
-            if !matches!(stream.kind, AieStreamKind::Net { .. }) {
-                kernels[owner].external += 1;
+            (Some((k, _)), None) | (None, Some((k, _)))
+                if !matches!(stream.kind, AieStreamKind::Net { .. }) =>
+            {
+                kernels[k].external += 1;
             }
-        })?;
-    for ((src, dst), frames) in endpoints {
-        if let (Some(a), Some(b)) = (src, dst) {
-            if a != b {
-                kernels[a].peers.push((b, frames == 2));
-                kernels[b].peers.push((a, frames == 2));
-            }
+            _ => {}
         }
     }
     Ok(kernels)
@@ -221,7 +218,7 @@ pub fn place(partition: &mut AiePartition, part: &str) -> Result<(), AieError> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use tapa_ir::{AieKernel, AieKernelPort, AieStream};
+    use tapa_ir::{AieKernel, AieKernelPort, AiePortKind, AieStream};
 
     fn frames(n: usize, edges: &[(usize, usize)]) -> AiePartition {
         let mut kernels: Vec<_> = (0..n)

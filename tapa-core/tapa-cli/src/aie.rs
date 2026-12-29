@@ -307,29 +307,25 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
 /// Logs every stream that crosses between the PL and the AI Engine: each
 /// one costs a PLIO channel of the array's interface.
 pub fn report_crossings(partition: &AiePartition) -> Result<()> {
-    let owners = partition.stream_bindings(|names: &mut Vec<_>, owner, _, stream| {
-        if matches!(stream.kind, AieStreamKind::Plio { .. }) {
-            names.push(partition.kernels[owner].name.as_str());
-        }
-    })?;
-    for (stream, mut kernels) in partition.streams.iter().zip(owners) {
+    for (stream, (src, dst)) in partition.streams.iter().zip(partition.stream_endpoints()?) {
         let AieStreamKind::Plio { input, width } = stream.kind else {
             continue;
         };
-        // Every reference from one kernel is adjacent in the owner list.
-        kernels.dedup();
-        let (direction, verb) = if input {
-            ("PL -> AI Engine", "feeds")
+        let (direction, verb, owner) = if input {
+            ("PL -> AI Engine", "feeds", dst)
         } else {
-            ("AI Engine -> PL", "drains")
+            ("AI Engine -> PL", "drains", src)
         };
+        let (k, _) = owner.ok_or_else(|| {
+            CliError::Codegen(format!("no AI Engine kernel on PLIO `{}`", stream.name))
+        })?;
         let bits = stream.element_bits();
         let beat = stream.plio_axis_width().expect("PLIO");
         log::info!(
             "{direction}: stream `{}` {verb} kernel {} through a {width}-bit PLIO \
              ({bits}-bit elements, {} AXIS beat(s) per element)",
             stream.fifo,
-            kernels.join(", "),
+            partition.kernels[k].name,
             bits / u64::from(beat)
         );
     }

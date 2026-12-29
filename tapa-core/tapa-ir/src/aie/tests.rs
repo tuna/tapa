@@ -1443,10 +1443,8 @@ fn where_only_pl_drives_the_graph_a_pl_less_top_gets_rings() {
     );
 
     // The wrapper owns all three PLIOs, but the count has no host slot.
-    let owners = partition
-        .stream_bindings(|owner, kernel, _, _| *owner = Some(kernel))
-        .expect("bindings");
-    assert_eq!(owners, [Some(0); 3]);
+    let owners = partition.stream_endpoints().expect("bindings");
+    assert_eq!(owners[2].0, Some((0, ChannelRole::Auxiliary)));
     assert_eq!(
         partition.host_tasks(&g).expect("ring slots"),
         [

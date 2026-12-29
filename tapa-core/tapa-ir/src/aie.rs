@@ -38,8 +38,17 @@ use crate::{ring_count_plio, ring_plio, PortBinding, TaskGraph};
 #[error("{0}")]
 pub struct AieError(pub String);
 
-/// Producer and consumer kernel indices of an AI Engine stream, respectively.
-pub type StreamEndpoints = (Option<usize>, Option<usize>);
+/// How a kernel uses a physical channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelRole {
+    Stream,
+    Frame,
+    /// Memory channels and output counts are outside the task FIFO graph.
+    Auxiliary,
+}
+
+/// Producer and consumer on the array, each with its kernel index and role.
+pub type StreamEndpoints = (Option<(usize, ChannelRole)>, Option<(usize, ChannelRole)>);
 
 /// The AI Engine half of a design.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,37 +136,6 @@ pub enum AiePortKind {
     },
     /// An `async_mmap` port, served from the PL over PLIO.
     Memory(AieMemoryPort),
-}
-
-impl AiePortKind {
-    /// Record a kernel as the producer or consumer of a stream or frame.
-    /// Memory channels connect to external movers.
-    pub fn bind_endpoint(&self, owner: usize, (producer, consumer): &mut StreamEndpoints) {
-        if let Self::Streams { input, .. } = self {
-            *if *input { consumer } else { producer } = Some(owner);
-        }
-    }
-
-    /// The indices into [`AiePartition::streams`] the parameter reads or
-    /// writes, including a wrapper's count PLIO and all memory channels.
-    pub fn streams(&self) -> impl Iterator<Item = usize> + '_ {
-        let (channels, count, memory) = match self {
-            Self::Streams { channels, .. } => match channels {
-                AieChannels::Single { stream, count } => {
-                    (std::slice::from_ref(stream), *count, None)
-                }
-                AieChannels::Array(streams) => (streams.as_slice(), None, None),
-            },
-            Self::Scalar { .. } => (&[][..], None, None),
-            Self::Memory(memory) => (&[][..], None, Some(memory)),
-        };
-        let pins = memory.into_iter().flat_map(AieMemoryPort::pins).flatten();
-        channels
-            .iter()
-            .copied()
-            .chain(count)
-            .chain(pins.map(|(.., i)| i))
-    }
 }
 
 /// An AI Engine task's `async_mmap` port: the PLIO channels of each
@@ -1205,42 +1183,70 @@ impl AiePartition {
         Ok(())
     }
 
-    /// Producer and consumer kernel indices of each stream in partition
-    /// order. Only explicit stream and frame ports have kernel endpoints
-    /// here. PL tasks, memory movers and host transfers are external.
-    /// Every reference, including a memory channel, must name an existing stream.
+    /// Resolve kernel ownership in port and lane order. An external
+    /// interface has only one kernel end.
     pub fn stream_endpoints(&self) -> Result<Vec<StreamEndpoints>, AieError> {
-        self.stream_bindings(|ends, owner, port, stream| {
-            if stream.ring != Some(RingPlio::Count) {
-                port.bind_endpoint(owner, ends);
-            }
-        })
-    }
-
-    /// Gather one value per stream in partition order. Visit references in
-    /// kernel, port and lane order, including memory channels and the
-    /// count PLIO the wrapper writes for each output ring.
-    /// Each call receives the stream's accumulator, the kernel index, the
-    /// port kind and the stream. An unknown stream index returns an error.
-    pub fn stream_bindings<T: Default>(
-        &self,
-        mut bind: impl FnMut(&mut T, usize, &AiePortKind, &AieStream),
-    ) -> Result<Vec<T>, AieError> {
-        let mut bindings: Vec<_> = self.streams.iter().map(|_| T::default()).collect();
-        for (owner, kernel) in self.kernels.iter().enumerate() {
+        let mut ends = vec![StreamEndpoints::default(); self.streams.len()];
+        for (k, kernel) in self.kernels.iter().enumerate() {
+            let mut bind = |i: usize, input, role| {
+                let Some((src, dst)) = ends.get_mut(i) else {
+                    return Err(AieError(format!(
+                        "AI Engine kernel `{}` refers to unknown stream {i}",
+                        kernel.name
+                    )));
+                };
+                let (slot, side) = if input {
+                    (dst, "consumers")
+                } else {
+                    (src, "producers")
+                };
+                let stream = &self.streams[i];
+                let interface_claims_side = matches!(
+                    stream.kind,
+                    AieStreamKind::Plio { input: feeds, .. } | AieStreamKind::Gmio { input: feeds }
+                        if feeds != input
+                );
+                if interface_claims_side || slot.replace((k, role)).is_some() {
+                    return Err(AieError(format!(
+                        "AI Engine stream `{}` has two {side} at kernel `{}`",
+                        stream.fifo, kernel.name
+                    )));
+                }
+                Ok(())
+            };
             for port in &kernel.ports {
-                for index in port.kind.streams() {
-                    let stream = self.streams.get(index).ok_or_else(|| {
-                        AieError(format!(
-                            "AI Engine kernel `{}` refers to unknown stream {index}",
-                            kernel.name
-                        ))
-                    })?;
-                    bind(&mut bindings[index], owner, &port.kind, stream);
+                match &port.kind {
+                    AiePortKind::Streams {
+                        input,
+                        channels,
+                        frame,
+                        ..
+                    } => {
+                        let data = frame.map_or(ChannelRole::Stream, |_| ChannelRole::Frame);
+                        match channels {
+                            AieChannels::Single { stream, count } => {
+                                bind(*stream, *input, data)?;
+                                if let Some(i) = count {
+                                    bind(*i, false, ChannelRole::Auxiliary)?;
+                                }
+                            }
+                            AieChannels::Array(indices) => {
+                                for &i in indices {
+                                    bind(i, *input, data)?;
+                                }
+                            }
+                        }
+                    }
+                    AiePortKind::Memory(m) => {
+                        for (i, input) in m.channels().into_iter().flatten() {
+                            bind(i, input, ChannelRole::Auxiliary)?;
+                        }
+                    }
+                    AiePortKind::Scalar { .. } => {}
                 }
             }
         }
-        Ok(bindings)
+        Ok(ends)
     }
 
     /// Sets [`AieKernel::ordered`] on every kernel a stream cycle runs
@@ -1252,11 +1258,12 @@ impl AiePartition {
         // Number PL instances after the kernels. An upper PL task is one node.
         let mut edges = vec![Vec::new(); self.kernels.len()];
         let mut pl_nodes = BTreeMap::new();
+        let data = |(k, role)| (role != ChannelRole::Auxiliary).then_some(k);
         let streams = self
             .streams
             .iter()
             .zip(self.stream_endpoints()?)
-            .map(|(stream, ends)| (top.fifos.get(&stream.fifo), ends));
+            .map(|(s, (a, b))| (top.fifos.get(&s.fifo), (a.and_then(data), b.and_then(data))));
         // A path can run through several PL-only FIFOs between crossings.
         let local = top.fifos.values().map(|f| (Some(f), (None, None)));
         for (fifo, (producer, consumer)) in streams.chain(local) {

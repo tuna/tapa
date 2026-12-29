@@ -1884,14 +1884,14 @@ The hierarchy check also resolves forwarded scalar names in empty
 AI Engine subtrees. The compiler can skip those bodies during inlining.
 A forwarded stream or memory can still require a binding at the top.
 
-Analysis, cycle detection and tile placement share a traversal that
-checks stream references in kernel, port and lane order.
-`AiePartition::stream_endpoints()` returns
-`Result<Vec<StreamEndpoints>, AieError>`. Each pair holds a stream's
-optional producer and consumer kernel indices. Memory channels and
-output ring counts contribute to external traffic and must reference
-existing streams. Only explicit stream and frame ports contribute
-kernel endpoints to the cycle graph.
+Cycle detection, tile placement and crossing reports read the same
+`AiePartition::stream_endpoints()` table in partition stream order.
+Each entry gives the optional producer and consumer as a kernel index
+and a `ChannelRole`. The table rejects unknown streams and duplicate
+claims, including claims on the side owned by a PLIO or GMIO.
+Stream and frame ports contribute edges to the cycle graph. Memory
+channels and output ring counts have the auxiliary role. They count
+toward external traffic but cannot create application FIFO cycles.
 
 The source graph and host schedule keep the original invocation labels.
 The PL graph must expose the AXIS identifier used by ADF and the link
