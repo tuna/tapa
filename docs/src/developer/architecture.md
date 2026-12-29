@@ -152,6 +152,12 @@ Packaging adds master aliases in every branch and preserves its logic.
 `parse_top` prefers a named module and falls back to the first one for
 advisory checks on custom files.
 
+Device tables give each slot a grid column and row. The planner derives
+a region's center from its opposite corners using 100 units per column
+and 150 per row. `device::model::centroid_quarters` returns the center in
+quarter units so site offsets and region centers share a scale. The
+objective doubles the vertical distance before weighting by wire count.
+
 Floorplanning borrows the checkpoint graph or the PL part of a mixed
 design and shares one flat projection and one set of parsed HLS modules
 across candidates. Pass the placement directly to `render_rtl` for

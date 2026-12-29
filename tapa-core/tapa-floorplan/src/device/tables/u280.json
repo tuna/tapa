@@ -13,8 +13,6 @@
                 "lut": 220800,
                 "uram": 128
             },
-            "centroid_x": 0,
-            "centroid_y": 0,
             "pblock_ranges": [
                 "-add {SLICE_X206Y0:SLICE_X232Y59 SLICE_X176Y60:SLICE_X196Y239 SLICE_X117Y180:SLICE_X145Y239}",
                 "-add {DSP48E2_X25Y18:DSP48E2_X28Y89 DSP48E2_X16Y66:DSP48E2_X19Y89 DSP48E2_X30Y0:DSP48E2_X31Y17}",
@@ -59,8 +57,6 @@
                 "lut": 220800,
                 "uram": 128
             },
-            "centroid_x": 0,
-            "centroid_y": 150,
             "pblock_ranges": [
                 "-add {SLICE_X176Y240:SLICE_X196Y479}",
                 "-add {DSP48E2_X25Y90:DSP48E2_X28Y185}",
@@ -87,8 +83,6 @@
                 "lut": 220800,
                 "uram": 128
             },
-            "centroid_x": 0,
-            "centroid_y": 300,
             "pblock_ranges": [
                 "-add {SLICE_X117Y660:SLICE_X145Y719 SLICE_X176Y480:SLICE_X196Y659 SLICE_X220Y540:SLICE_X221Y599}",
                 "-add {DSP48E2_X16Y258:DSP48E2_X19Y281 DSP48E2_X25Y186:DSP48E2_X28Y257}",
@@ -115,8 +109,6 @@
                 "lut": 164160,
                 "uram": 192
             },
-            "centroid_x": 100,
-            "centroid_y": 0,
             "pblock_ranges": [
                 "-add {SLICE_X206Y0:SLICE_X232Y59 SLICE_X176Y60:SLICE_X196Y239 SLICE_X117Y180:SLICE_X145Y239}",
                 "-add {DSP48E2_X25Y18:DSP48E2_X28Y89 DSP48E2_X16Y66:DSP48E2_X19Y89 DSP48E2_X30Y0:DSP48E2_X31Y17}",
@@ -163,8 +155,6 @@
                 "lut": 142080,
                 "uram": 192
             },
-            "centroid_x": 100,
-            "centroid_y": 150,
             "pblock_ranges": [
                 "-add {SLICE_X176Y240:SLICE_X196Y479}",
                 "-add {DSP48E2_X25Y90:DSP48E2_X28Y185}",
@@ -195,8 +185,6 @@
                 "lut": 161760,
                 "uram": 192
             },
-            "centroid_x": 100,
-            "centroid_y": 300,
             "pblock_ranges": [
                 "-add {SLICE_X117Y660:SLICE_X145Y719 SLICE_X176Y480:SLICE_X196Y659 SLICE_X220Y540:SLICE_X221Y599}",
                 "-add {DSP48E2_X16Y258:DSP48E2_X19Y281 DSP48E2_X25Y186:DSP48E2_X28Y257}",

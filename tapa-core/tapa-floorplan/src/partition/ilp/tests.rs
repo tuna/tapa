@@ -307,18 +307,9 @@ fn canonical_placement_model_matches_expected_formulation() {
     }
 }
 
-/// A tagged terminal's physical anchor moves its objective endpoint off the
-/// slot-centroid grid: the terminal is priced at the tagged slot's centroid
-/// plus the measured quarter-unit site offsets, and the coefficient is
-/// `width × distance_quarters / 4` of the `(100, 150)` unit metric.
-///
-/// The mmap edge sums to 1262 bits and the `HBM[7]` anchor sits at (100, 550)
-/// quarter units — 100 east and 50 south of the top slot's centroid (0, 600).
-/// Against the reader at the bottom centroid that is `100 + 2·550 = 1200`
-/// quarter units (`1262 · 300 = 378600`), and against the reader co-placed in
-/// the top slot `100 + 2·50 = 200` (`1262 · 50 = 63100`). Without the anchor
-/// the co-placed candidate would cost nothing, so the second term exists only
-/// because the measured site pulls the terminal inside its own slot.
+/// The terminal is at (101, 550) in quarter units. Its horizontal offset
+/// contributes 101 quarters even on a local edge. From the bottom, top and
+/// midpoint the vertical distances are 550, 50 and 250, each weighted twice.
 #[test]
 fn anchor_objective_prices_quarter_unit_site_offsets() {
     let graph = mmap_floor_graph();
@@ -329,14 +320,13 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     device.anchors.push(DeviceAnchor {
         tag: "HBM[7]".to_string(),
         site: "NOC_NMU512_X2Y13".to_string(),
-        x_offset_quarters: 100,
+        x_offset_quarters: 101,
         y_offset_quarters: -50,
     });
 
-    // The bank tag pins the terminal to the top slot; every other vertex
-    // keeps both slots as candidates.
+    // The reader may also occupy the full two-slot region.
     let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");
-    let mut domains = vec![vec![bottom, top]; graph.vertices.len()];
+    let mut domains = vec![vec![bottom, top, Coor::span(0, 0, 0, 1)]; graph.vertices.len()];
     domains[terminal] = vec![top];
 
     let model = model_for_domains(&graph, &device, domains, &[]);
@@ -344,9 +334,12 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     assert_eq!(model.lp.objective.constant.to_bits(), 1.0_f64.to_bits());
     assert_eq!(
         named_terms(&model.lp, &model.lp.objective),
-        [(378_600.0, "y_0_0_0"), (63_100.0, "y_0_1_0")],
-        "1262-bit width times the anchored quarter-unit distances to the \
-         bottom and top reader candidates"
+        [
+            (378_915.5, "y_0_0_0"),
+            (63_415.5, "y_0_1_0"),
+            (189_615.5, "y_0_2_0")
+        ],
+        "1262-bit width times each anchored distance, including half units"
     );
 }
 
@@ -491,7 +484,6 @@ fn multilevel_recovers_when_an_aggregate_parent_has_no_feasible_child() {
     let mut device = test_grid("non-decomposable-row", 2, 2);
     for (slot, bram) in device.slots.iter_mut().zip([50, 50, 100, 0]) {
         slot.area.bram_18k = bram;
-        slot.centroid_y = i64::from(slot.y) * 100;
     }
     let solver = first();
 
@@ -678,28 +670,6 @@ fn exact_multilevel_candidate_filter_honors_block_overrides() {
             Err(IlpError::NoCandidates { .. })
         ));
     }
-}
-
-#[test]
-fn rectangular_centroid_coefficients_preserve_half_units() {
-    let mut device = test_grid("odd", 1, 3);
-    device.part_num = "odd".into();
-    for (slot, centroid) in device.slots.iter_mut().zip([0, 1, 4]) {
-        slot.area.lut = 1000;
-        slot.centroid_x = centroid;
-    }
-    let graph = vadd_floor_graph();
-    let domains = vec![vec![Coor::span(0, 0, 1, 0)], vec![Coor::slot(2, 0)]];
-    let model = model_for_domains(&graph, &device, domains, &[]);
-    assert!(
-        model
-            .lp
-            .objective
-            .terms
-            .iter()
-            .any(|(coefficient, _)| (*coefficient - 122.5).abs() < 1e-9),
-        "35-bit physical stream times the exact 3.5-unit centroid distance"
-    );
 }
 
 #[test]

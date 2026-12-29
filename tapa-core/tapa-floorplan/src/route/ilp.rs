@@ -498,7 +498,6 @@ mod tests {
     fn staircase_only_device() -> Device {
         let mut device = test_grid("staircase", 3, 3);
         for slot in &mut device.slots {
-            slot.centroid_y = i64::from(slot.y) * 100;
             slot.wire_cap = DirCaps {
                 north: 100,
                 south: 100,

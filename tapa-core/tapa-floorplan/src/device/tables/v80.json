@@ -486,8 +486,6 @@
                     "lut": 523776,
                     "uram": 384
                 },
-                "centroid_x": 0,
-                "centroid_y": 0,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y0:CLOCKREGION_X12Y0",
                     "CLOCKREGION_X0Y1:CLOCKREGION_X9Y1",
@@ -513,8 +511,6 @@
                     "lut": 665952,
                     "uram": 511
                 },
-                "centroid_x": 0,
-                "centroid_y": 150,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y5:CLOCKREGION_X9Y5",
                     "CLOCKREGION_X0Y6:CLOCKREGION_X9Y6",
@@ -548,8 +544,6 @@
                     "lut": 707808,
                     "uram": 496
                 },
-                "centroid_x": 0,
-                "centroid_y": 300,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y8:CLOCKREGION_X9Y8",
                     "CLOCKREGION_X0Y9:CLOCKREGION_X9Y9",
@@ -1071,8 +1065,6 @@
                     "lut": 0,
                     "uram": 0
                 },
-                "centroid_x": 0,
-                "centroid_y": 0,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y0:CLOCKREGION_X0Y0"
                 ],
@@ -1091,8 +1083,6 @@
                     "lut": 129760,
                     "uram": 96
                 },
-                "centroid_x": 0,
-                "centroid_y": 150,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y5:CLOCKREGION_X9Y7"
                 ],
@@ -1114,8 +1104,6 @@
                     "lut": 707808,
                     "uram": 496
                 },
-                "centroid_x": 0,
-                "centroid_y": 300,
                 "pblock_ranges": [
                     "CLOCKREGION_X0Y8:CLOCKREGION_X9Y10",
                     "CLOCKREGION_X0Y11:CLOCKREGION_X8Y11"

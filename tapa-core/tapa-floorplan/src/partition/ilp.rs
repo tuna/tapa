@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 
 use tapa_ir::Area;
 
-use crate::device::model::{Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY};
+use crate::device::model::{
+    centroid_quarters, Coor, Device, Resource, Slot, VERTICAL_DIST_PENALTY,
+};
 use crate::graph::{FloorGraph, Vertex};
 use crate::partition::cut::{self, Cut};
 use crate::plan::PreparedPlan;
@@ -246,30 +248,17 @@ fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), Il
 fn region_capacities(device: &Device, regions: &[Coor]) -> Result<RegionBudgets, IlpError> {
     let mut budgets = RegionBudgets::new();
     for &region in regions {
-        let invalid = || IlpError::InvalidRegion(region.to_string());
-        let mut cells = region.slot_coors().map(|(x, y)| device.slot(x, y));
-        let dl = cells.next().flatten().ok_or_else(invalid)?;
-        let mut ur = dl;
-        let mut area = dl.area;
-        let mut nmus = u64::from(dl.nmus);
-        for slot in cells {
-            ur = slot.ok_or_else(invalid)?;
-            area = area.checked_add(ur.area).ok_or_else(invalid)?;
-            nmus += u64::from(ur.nmus);
-        }
-        // Row-major iteration starts and ends at opposite corners.
-        // Quarter units preserve half-integral midpoints and anchor offsets.
+        let (total, nmus) = device
+            .capacity(region)
+            .ok_or_else(|| IlpError::InvalidRegion(region.to_string()))?;
         let budget = RegionBudget {
-            total: area,
+            total,
             nmus,
             fabric: device
                 .placement_resources()
                 .map(|r| (r, 0, LinExpr::new()))
                 .collect(),
-            centroid: (
-                2 * (dl.centroid_x + ur.centroid_x),
-                2 * (dl.centroid_y + ur.centroid_y),
-            ),
+            centroid: centroid_quarters(region),
             ..RegionBudget::default()
         };
         budgets.insert(region, budget);

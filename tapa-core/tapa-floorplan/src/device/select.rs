@@ -266,26 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn centroids_follow_the_unit_grid() {
-        use crate::device::model::{UNIT_DIST_X, UNIT_DIST_Y};
-        for device in all_devices().expect("parse") {
-            for slot in &device.slots {
-                assert_eq!(
-                    (slot.centroid_x, slot.centroid_y),
-                    (
-                        UNIT_DIST_X * i64::from(slot.x),
-                        UNIT_DIST_Y * i64::from(slot.y)
-                    ),
-                    "{}: slot ({},{}) centroid off the unit grid",
-                    device.key,
-                    slot.x,
-                    slot.y,
-                );
-            }
-        }
-    }
-
-    #[test]
     fn u280_reference_slot_matches_upstream() {
         let device = select_device("u280", None).expect("u280 resolves");
         // Absent policy fields keep the shared defaults: pblock placement,

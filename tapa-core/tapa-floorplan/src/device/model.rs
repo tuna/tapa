@@ -33,6 +33,16 @@ pub const DEFAULT_USAGE_LIMIT: f64 = 0.7;
 /// Sentinel "no limit" wire capacity: a boundary with this cap never binds.
 pub const WIRE_CAPACITY_INF: u64 = 100_000_000;
 
+/// Center of a grid region in quarter units, the same scale as site offsets.
+#[must_use]
+pub fn centroid_quarters(region: Coor) -> (i64, i64) {
+    // Widen before adding. The midpoint is half the sum of opposite corners.
+    (
+        2 * UNIT_DIST_X * (i64::from(region.dl_x) + i64::from(region.ur_x)),
+        2 * UNIT_DIST_Y * (i64::from(region.dl_y) + i64::from(region.ur_y)),
+    )
+}
+
 /// Per-direction wire crossing capacities of a slot boundary.
 ///
 /// An omitted direction defaults to [`WIRE_CAPACITY_INF`] — a boundary with no
@@ -67,10 +77,6 @@ pub struct Slot {
     pub y: u32,
     /// Resources available in this slot after the platform shell.
     pub area: Area,
-    /// Centroid abscissa in the `(UNIT_DIST_X, UNIT_DIST_Y)` metric space.
-    pub centroid_x: i64,
-    /// Centroid ordinate.
-    pub centroid_y: i64,
     /// Vivado pblock range operations. A bare range is an implicit `-add` for
     /// compatibility with simple device tables; shell-shaped slots may use
     /// explicit `-add` and `-remove` clauses.
@@ -308,19 +314,6 @@ pub enum DeviceValidationError {
         /// Row of the missing cell.
         y: u32,
     },
-    /// A slot centroid is off the unit-distance grid the placement objective
-    /// assumes.
-    #[error("slot ({x},{y}) centroid ({centroid_x},{centroid_y}) is off the unit grid")]
-    CentroidOffGrid {
-        /// Slot column.
-        x: u32,
-        /// Slot row.
-        y: u32,
-        /// Declared centroid x.
-        centroid_x: i64,
-        /// Declared centroid y.
-        centroid_y: i64,
-    },
     /// The table models exact external banks but records no platform, so the
     /// planner's platform check would silently no-op.
     #[error("slot ({x},{y}) carries bank tag `{tag}` but the table has no platform_name")]
@@ -493,23 +486,6 @@ impl Device {
             }
         }
 
-        // Centroids must follow the unit grid the placement objective prices
-        // distances in.
-        for slot in &self.slots {
-            let expected = (
-                UNIT_DIST_X * i64::from(slot.x),
-                UNIT_DIST_Y * i64::from(slot.y),
-            );
-            if (slot.centroid_x, slot.centroid_y) != expected {
-                return Err(DeviceValidationError::CentroidOffGrid {
-                    x: slot.x,
-                    y: slot.y,
-                    centroid_x: slot.centroid_x,
-                    centroid_y: slot.centroid_y,
-                });
-            }
-        }
-
         Ok(())
     }
 
@@ -601,11 +577,8 @@ impl Device {
     #[must_use]
     pub fn anchor_position_quarters(&self, tag: &str) -> Option<(i64, i64)> {
         let anchor = self.anchors.iter().find(|anchor| anchor.tag == tag)?;
-        let slot = self.slots_with_tag(tag).next()?;
-        Some((
-            slot.centroid_x * 4 + anchor.x_offset_quarters,
-            slot.centroid_y * 4 + anchor.y_offset_quarters,
-        ))
+        let (x, y) = centroid_quarters(self.slots_with_tag(tag).next()?.coor());
+        Some((x + anchor.x_offset_quarters, y + anchor.y_offset_quarters))
     }
 
     /// Declared slots inside a rectangle, in table order. Missing cells
@@ -616,15 +589,25 @@ impl Device {
             .filter(move |s| s.coor().is_inside(&region))
     }
 
-    /// The summed resources of every slot in a region. `None` if any covered
-    /// cell has no slot, or if the table's own areas sum past `u64`.
+    /// The summed resources of every slot in a region. `None` for an empty
+    /// region, a missing slot or a total beyond `u64`.
     #[must_use]
     pub fn island_area(&self, region: &Coor) -> Option<Area> {
-        region
-            .slot_coors()
-            .try_fold(Area::default(), |total, (x, y)| {
-                total.checked_add(self.slot(x, y)?.area)
-            })
+        self.capacity(*region).map(|(area, _)| area)
+    }
+
+    pub(crate) fn capacity(&self, region: Coor) -> Option<(Area, u64)> {
+        let mut cells = region.slot_coors();
+        let (x, y) = cells.next()?;
+        let first = self.slot(x, y)?;
+        let mut area = first.area;
+        let mut nmus = u64::from(first.nmus);
+        for (x, y) in cells {
+            let slot = self.slot(x, y)?;
+            area = area.checked_add(slot.area)?;
+            nmus = nmus.checked_add(u64::from(slot.nmus))?;
+        }
+        Some((area, nmus))
     }
 }
 
@@ -693,8 +676,6 @@ pub(crate) fn test_grid(key: &str, rows: u32, cols: u32) -> Device {
                 x,
                 y,
                 area: Area::default(),
-                centroid_x: UNIT_DIST_X * i64::from(x),
-                centroid_y: UNIT_DIST_Y * i64::from(y),
                 pblock_ranges: Vec::new(),
                 wire_cap: DirCaps::default(),
                 tags: Vec::new(),
@@ -792,11 +773,11 @@ mod tests {
         let beyond_grid = Coor::span(0, 0, u32::MAX, u32::MAX);
         assert_eq!(device.island_area(&beyond_grid), None);
         assert!(device.slots_in(beyond_grid).any(Slot::has_fabric));
-        let nmus = |d: &Device, region| d.slots_in(region).map(|s| u64::from(s.nmus)).sum::<u64>();
-        assert_eq!(nmus(&device, beyond_grid), 0);
+        assert_eq!(device.island_area(&Coor::span(1, 0, 0, 0)), None);
         device.slots[0].nmus = u32::MAX;
         device.slots[1].nmus = 1;
-        assert_eq!(nmus(&device, Coor::span(0, 0, 1, 0)), 1_u64 << 32);
+        let (total, nmus) = device.capacity(Coor::span(0, 0, 1, 0)).unwrap();
+        assert_eq!((total.lut, nmus), (30, 1_u64 << 32));
     }
 
     #[test]
@@ -878,16 +859,6 @@ mod tests {
                 tag: "PORT".to_string(),
             })
         );
-    }
-
-    #[test]
-    fn device_validation_requires_unit_grid_centroids() {
-        let mut device = grid_2x2();
-        device.slots[1].centroid_y = UNIT_DIST_Y;
-        assert!(matches!(
-            device.validate(),
-            Err(DeviceValidationError::CentroidOffGrid { x: 1, y: 0, .. })
-        ));
     }
 
     #[test]

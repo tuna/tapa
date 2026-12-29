@@ -149,8 +149,6 @@ mod tests {
         for slot in &mut device.slots {
             let (north, south) = pairs[slot.x as usize];
             slot.area.lut = 1;
-            slot.centroid_x = i64::from(slot.x);
-            slot.centroid_y = i64::from(slot.y);
             slot.wire_cap.north = if slot.y == 0 { north } else { 0 };
             slot.wire_cap.south = if slot.y == 1 { south } else { 0 };
         }

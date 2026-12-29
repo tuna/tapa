@@ -234,8 +234,6 @@ impl Census {
                 x: 0,
                 y,
                 area: slr.area,
-                centroid_x: 0,
-                centroid_y: i64::from(y) * UNIT_DIST_Y,
                 // Descriptive envelope: SlrAssignment emits no child pblocks;
                 // the exact shell outline remains in the parent pblock.
                 pblock_ranges,
