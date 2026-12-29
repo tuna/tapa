@@ -405,8 +405,9 @@ the FIFO base can number the entire interface.
 
 Native HLS names the FIFO data and peek groups independently. The
 aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
-groups in channel order followed by its peek groups. Use the source name
-and channel to select each pair. Reserve the pair before assigning scalar
+groups in channel order followed by its peek groups. This location stays
+fixed even when `TASK.v` is nested under `hls/TASK/verilog/`. Use the source
+name and channel to select each pair. Reserve the pair before assigning scalar
 or address aliases only if the top module name, lane count and every pin
 direction match the RTL. Both report readers trim surrounding whitespace
 and use the first nonempty name in `TopModelName` or `TopModuleName`.

@@ -21,6 +21,7 @@ pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
 
 /// The interface that validates a cache entry is also the code generator's input.
 pub(super) fn read_module(
+    root: &camino::Utf8Path,
     files: Vec<Utf8PathBuf>,
     task_name: &str,
     task: &tapa_ir::Task,
@@ -51,7 +52,7 @@ pub(super) fn read_module(
         Target::XilinxHls
     };
     if target == Target::XilinxHls || task.level == TaskLevel::Upper {
-        if let Err(error) = attach_bindings(module_path, task, &mut parsed, target) {
+        if let Err(error) = attach_bindings(root, task, &mut parsed, target) {
             log::warn!("cannot use optional interface report for `{task_name}`, resolving by declaration: {error}");
         }
     }
@@ -61,15 +62,13 @@ pub(super) fn read_module(
 // Older HLS versions and saved fixtures can lack the aggregate report.
 // Use a binding only when the matching module declares the full interface.
 fn attach_bindings(
-    path: &camino::Utf8Path,
+    root: &camino::Utf8Path,
     task: &tapa_ir::Task,
     module: &mut VerilogModule,
     target: Target,
 ) -> Result<()> {
     use tapa_xilinx::tools::hls::report;
-    let Some(root) = path.parent().and_then(camino::Utf8Path::parent) else {
-        return Ok(());
-    };
+    // The task owns the report even when its HDL lives in a subdirectory.
     let xml = root.join(hls_run::REPORT_DIR).join("csynth.xml");
     if !task
         .ports
@@ -235,8 +234,10 @@ pub fn collect_hdl_inputs<D: Borrow<Design>>(
         if task.synth != SynthTarget::Hls {
             continue;
         }
-        let dir = task_hls_dir(work_dir, task_name).join(HDL_DIR);
+        let root = task_hls_dir(work_dir, task_name);
+        let dir = root.join(HDL_DIR);
         let (module, files) = read_module(
+            &root,
             list_hdl_files(&dir)?,
             task_name,
             task,
@@ -461,6 +462,29 @@ mod tests {
                 && error.to_string().contains("expected `Add`"),
             "the diagnostic must identify both module names: {error}",
         );
+    }
+
+    #[test]
+    fn nested_hdl_uses_its_tasks_interface_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("hls/Add");
+        fs::create_dir_all(root.join("verilog/generated")).unwrap();
+        fs::create_dir(root.join("report")).unwrap();
+        fs::write(
+            root.join("verilog/generated/Add.v"),
+            "module Add(input [32:0] bus_dout, input bus_empty_n, output bus_read); endmodule",
+        )
+        .unwrap();
+        fs::write(
+            root.join("report/csynth.xml"),
+            r#"<profile><UserAssignments><TopModelName>Add</TopModelName><Part>p</Part></UserAssignments>
+               <Args><Arg ArgName="a"><hwRefs><hwRef interface="bus"/><hwRef interface="bus"/>
+               </hwRefs></Arg></Args></profile>"#,
+        ).unwrap();
+        let mut add = task("Add");
+        add.ports.push(port("a", ArgCategory::Istream, "int", 32));
+        let (state, _) = collect_hdl_inputs(dir.path(), fixtures::design([("Add", add)])).unwrap();
+        assert_eq!(state.module_map["Add"].fifos["a"].primary, "bus");
     }
 
     #[test]

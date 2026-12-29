@@ -116,16 +116,17 @@ pub fn run_hls_for_tasks(
             .other_configs(args.other_hls_configs.clone())
             .build()
             .prepare()?;
+        let settings = dir.join(SETTINGS);
+        let stage = args.keep_hls_work_dir.then(|| dir.join("project"));
         let load = move |task: &mut Task, report: &CsynthReport, files| {
             apply_hls_report(task, task_name, report)?;
-            read_module(files, task_name, task, top, target, || {
+            read_module(&dir, files, task_name, task, top, target, || {
                 CliError::Codegen(format!(
                     "HLS Verilog inputs for task `{task_name}` do not contain the expected \
                      top module file `{task_name}.v`; run `synth` again",
                 ))
             })
         };
-        let settings = dir.join(SETTINGS);
         let cached = if args.hls_fixtures {
             // Hand-authored files can replace the output of a matching run.
             tapa_xilinx::tools::remove_stale_output(&settings)?;
@@ -165,7 +166,6 @@ pub fn run_hls_for_tasks(
 
         // Retries share one diagnostic project. Never let a previous run's
         // report or RTL stand in for output the fresh run did not produce.
-        let stage = args.keep_hls_work_dir.then(|| dir.join("project"));
         if let Some(path) = &stage {
             if path.exists() {
                 fs_err::remove_dir_all(path)?;
