@@ -411,7 +411,23 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
     // through copies and helpers, including a selection before indexing.
     Ports PortsOf(const clang::Expr* expr,
                   const clang::Expr* subscript = nullptr) const {
-      const auto source = GetNamedSource(expr, &ctx);
+      auto source = GetNamedSource(expr, &ctx);
+      // A write returns its receiver. Follow both forms of operator<<
+      // here only. An invoke argument cannot discard the write itself.
+      while (source && source->kind == TapaKind::kOStream) {
+        const auto* call = llvm::dyn_cast<clang::CallExpr>(source->object);
+        if (!call) break;
+        const auto* method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(
+            call->getDirectCallee());
+        if (!method || method->getOverloadedOperator() != clang::OO_LessLess ||
+            ClassifyTapaType(method->getFunctionObjectParameterType()) !=
+                TapaKind::kOStream)
+          break;
+        const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+        source = GetNamedSource(
+            member ? member->getImplicitObjectArgument() : call->getArg(0),
+            &ctx);
+      }
       if (!source) return {};
       const auto* decl = source->Declaration();
       if (source->subscript) subscript = source->subscript;

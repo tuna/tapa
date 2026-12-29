@@ -1041,7 +1041,7 @@ TEST(AieTest, AStreamCloseFollowsOnlyItsOwnArrayLane) {
   const std::string code = R"cpp(
     void Finish(tapa::ostreams<int, 2>& pair, int i) {
       if constexpr (auto&& out = RECEIVER; true) {
-        out.close();
+        (out << 1).operator<<(2).close();
       } else {
         pair[1].close();
       }

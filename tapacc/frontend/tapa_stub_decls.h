@@ -38,7 +38,7 @@ inline constexpr char kTapaStubDecls[] = R"cpp(
     void write(const T&);
     template <typename U>
     void write(const U*, int);
-    void close();
+    void close(); ostream& operator<<(const T&);
   };
   template <typename T, int Depth = 2>
   struct stream : istream<T>, ostream<T> {};
