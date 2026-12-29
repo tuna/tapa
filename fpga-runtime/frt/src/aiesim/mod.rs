@@ -48,7 +48,7 @@ use nix::sys::stat::Mode;
 use nix::unistd::{mkfifo, setsid};
 use tapa_ir::aie::package::{HostStream as Plio, Manifest, GMIO_FRAMES_FILE, MANIFEST};
 
-use crate::device::{AieSimulation, Device, HostBuffer, StreamVisitor};
+use crate::device::{AieSimulation, Device, ExecutionState as State, HostBuffer, StreamVisitor};
 use crate::error::{FrtError, Result};
 use crate::host_frames::POLL;
 
@@ -63,79 +63,53 @@ pub struct AieSimDevice {
     manifest: Manifest,
     scalars: BTreeMap<u32, u64>,
     streams: BTreeMap<u32, String>,
-    state: State,
+    state: State<Run>,
 }
 
-enum State {
-    Idle,
-    /// The software run feeds copies until it closes all its streams.
-    Recording {
-        dir: tempfile::TempDir,
-        copies: Workers<Vec<u32>>,
-    },
-    /// Live simulation or replay of recorded inputs.
-    Running(Run),
-    Finished(u64),
-}
-
-/// A group owns even the threads started before a later spawn failed.
-#[derive(Default)]
-struct Workers<T> {
+/// A live simulation starts its child before the relays. Replay starts
+/// the child only once every copy has finished. The same run owns all
+/// workers, including any started before a later spawn failed.
+struct Run {
+    child: Option<Simulator>,
     stop: Arc<AtomicBool>,
-    threads: VecDeque<JoinHandle<Result<T>>>,
+    // A replay copy returns its words. Live relays leave no recording.
+    threads: VecDeque<JoinHandle<Result<Vec<u32>>>>,
+    expected: Vec<Vec<u32>>, // software outputs in manifest order
+    dir: tempfile::TempDir,
 }
 
-impl<T: Send + 'static> Workers<T> {
-    fn finished(&self) -> bool {
+struct Simulator {
+    process: Child,
+    started: Instant,
+    exited: Arc<AtomicBool>,
+}
+
+impl Run {
+    fn workers_done(&self) -> bool {
         self.threads.iter().all(JoinHandle::is_finished)
     }
 
-    fn start(
-        &mut self,
-        name: &str,
-        work: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
-    ) -> Result<()> {
-        let stop = Arc::clone(&self.stop);
-        self.threads.push_back(
-            std::thread::Builder::new()
-                .name(format!("aiesim-{name}"))
-                .spawn(move || work(&stop))?,
-        );
-        Ok(())
+    fn join(&mut self, kind: &str, port: &Plio) -> Result<Vec<u32>> {
+        self.threads
+            .pop_front()
+            .expect("one worker per stream")
+            .join()
+            .map_err(|_panic| FrtError::AieSim(format!("the {kind} of `{}` panicked", port.name)))?
     }
-}
-
-fn join_worker<T>(worker: JoinHandle<Result<T>>, kind: &str, port: &Plio) -> Result<T> {
-    worker
-        .join()
-        .map_err(|_panic| FrtError::AieSim(format!("the {kind} of `{}` panicked", port.name)))?
-}
-
-impl<T> Drop for Workers<T> {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        for worker in self.threads.drain(..) {
-            let _ = worker.join();
-        }
-    }
-}
-
-struct Run {
-    child: Child,
-    started: Instant,
-    exited: Arc<AtomicBool>,
-    relays: Workers<()>,
-    expected: Vec<Vec<u32>>, // software outputs in manifest order
-    // Keep the simulator files alive through the last relay.
-    dir: tempfile::TempDir,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
         // try_wait reaps an exited child. Its pid is no longer ours to signal.
-        if !self.exited.load(Ordering::Acquire) {
-            let _ = crate::terminate_simulator(&mut self.child, libc::SIGTERM);
-            self.exited.store(true, Ordering::Release);
+        if let Some(child) = &mut self.child {
+            if !child.exited.load(Ordering::Acquire) {
+                let _ = crate::terminate_simulator(&mut child.process, libc::SIGTERM);
+                child.exited.store(true, Ordering::Release);
+            }
+        }
+        self.stop.store(true, Ordering::Release);
+        for worker in self.threads.drain(..) {
+            let _ = worker.join();
         }
     }
 }
@@ -205,9 +179,10 @@ impl AieSimDevice {
         Ok(dir)
     }
 
-    fn spawn(&self, dir: tempfile::TempDir, expected: Vec<Vec<u32>>) -> Result<Run> {
+    fn spawn(&self, run: &mut Run) -> Result<()> {
+        let dir = run.dir.path();
         let simulator = self.manifest.simulator;
-        let out = File::create(dir.path().join("simulator.log"))?;
+        let out = File::create(dir.join("simulator.log"))?;
         let program = match simulator {
             AieSimulation::Live => "x86simulator",
             AieSimulation::Replay => "aiesimulator",
@@ -226,12 +201,12 @@ impl AieSimDevice {
         unsafe { command.pre_exec(|| setsid().map(drop).map_err(Into::into)) };
         let child = command
             .arg("--pkg-dir=./Work")
-            .arg(format!("--input-dir={}", dir.path().display()))
+            .arg(format!("--input-dir={}", dir.display()))
             .arg(format!(
                 "--output-dir={}",
-                dir.path().join(OUTPUT_DIR).display()
+                dir.join(OUTPUT_DIR).display()
             ))
-            .current_dir(dir.path())
+            .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(out)
@@ -241,14 +216,12 @@ impl AieSimDevice {
                     "cannot run `{program}` ({e}); source the Vitis `settings64.sh` so it is on PATH"
                 ))
             })?;
-        Ok(Run {
-            dir,
-            expected,
-            child,
+        run.child = Some(Simulator {
+            process: child,
             started: Instant::now(),
-            exited: Arc::new(AtomicBool::new(false)),
-            relays: Workers::default(),
-        })
+            exited: Arc::default(),
+        });
+        Ok(())
     }
 
     /// Every stream the host relays or records.
@@ -260,53 +233,73 @@ impl AieSimDevice {
             .chain(self.manifest.gmios.iter().map(|g| (g, true)))
     }
 
-    fn start_live(&self, dir: tempfile::TempDir, queues: Vec<SharedMemoryQueue>) -> Result<Run> {
-        for (plio, gmio) in self.streams().filter(|(plio, _)| plio.input) {
-            let file = plio_file(dir.path(), plio, gmio);
-            let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes())
-                .map_err(|e| FrtError::AieSim(e.to_string()))?;
-            mkfifo(path.as_c_str(), Mode::S_IRUSR | Mode::S_IWUSR).map_err(std::io::Error::from)?;
+    fn start(&self) -> Result<Run> {
+        // Validate the complete launch before a worker can consume any queue.
+        let dir = self.run_dir()?;
+        let queues = self.queues()?;
+        let mut run = Run {
+            dir,
+            child: None,
+            stop: Arc::default(),
+            threads: VecDeque::with_capacity(queues.len()),
+            expected: Vec::new(),
+        };
+        if self.manifest.simulator == AieSimulation::Live {
+            for (plio, gmio) in self.streams().filter(|(plio, _)| plio.input) {
+                let file = plio_file(run.dir.path(), plio, gmio);
+                let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes())
+                    .map_err(|e| FrtError::AieSim(e.to_string()))?;
+                mkfifo(path.as_c_str(), Mode::S_IRUSR | Mode::S_IWUSR)
+                    .map_err(std::io::Error::from)?;
+            }
+            self.spawn(&mut run)?;
         }
-        let mut run = self.spawn(dir, Vec::new())?;
         for ((plio, gmio), queue) in self.streams().zip(queues) {
-            let file = plio_file(run.dir.path(), plio, gmio);
-            let exited = Arc::clone(&run.exited);
-            let port = plio.clone();
-            run.relays.start(&plio.name, move |stop| {
-                // A closed simulator pipe must report EPIPE and leave the host running.
-                let _ = SigSet::from(Signal::SIGPIPE).thread_block();
-                if port.input {
-                    relay_input(&file, &queue, &port, &exited)
-                } else {
-                    relay_output(&file, &queue, &port, &exited, stop)
-                }
-                .inspect_err(|_| stop.store(true, Ordering::Release))
-            })?;
+            let thread = std::thread::Builder::new().name(format!("aiesim-{}", plio.name));
+            let stop = Arc::clone(&run.stop);
+            let worker = if let Some(child) = &run.child {
+                let file = plio_file(run.dir.path(), plio, gmio);
+                let exited = Arc::clone(&child.exited);
+                let port = plio.clone();
+                thread.spawn(move || {
+                    // A closed pipe reports EPIPE without killing the host.
+                    let _ = SigSet::from(Signal::SIGPIPE).thread_block();
+                    if port.input {
+                        relay_input(&file, &queue, &port, &exited)
+                    } else {
+                        relay_output(&file, &queue, &port, &exited, &stop)
+                    }
+                    .inspect_err(|_| stop.store(true, Ordering::Release))?;
+                    Ok(Vec::new())
+                })?
+            } else {
+                let words = plio.element_words;
+                thread.spawn(move || Ok(queue_words(&queue, words, &stop).collect()))?
+            };
+            run.threads.push_back(worker);
         }
         Ok(run)
     }
 
-    fn start_replay(&self, dir: tempfile::TempDir, mut copies: Workers<Vec<u32>>) -> Result<Run> {
-        let mut expected = Vec::new();
+    fn start_replay(&self, run: &mut Run) -> Result<()> {
         let mut frames = String::new();
         // Copies and relays are launched in manifest order. Keep the
         // argument and file location on the manifest throughout the run.
         for (plio, gmio) in self.streams() {
-            let handle = copies.threads.pop_front().expect("one copy per stream");
-            let words = join_worker(handle, "copy", plio)?;
+            let words = run.join("copy", plio)?;
             if plio.input {
-                let file = plio_file(dir.path(), plio, gmio);
+                let file = plio_file(run.dir.path(), plio, gmio);
                 plio::write_beats(BufWriter::new(File::create(file)?), plio, words)?;
             } else {
                 if gmio {
                     let frame = plio.transfer_words.get() as usize;
                     let _ = writeln!(frames, "{}", words.len().div_ceil(frame));
                 }
-                expected.push(words);
+                run.expected.push(words);
             }
         }
-        std::fs::write(dir.path().join(GMIO_FRAMES_FILE), frames)?;
-        self.spawn(dir, expected)
+        std::fs::write(run.dir.path().join(GMIO_FRAMES_FILE), frames)?;
+        self.spawn(run)
     }
 
     /// A replay starts once every copy has closed. A live run completes
@@ -314,49 +307,56 @@ impl AieSimDevice {
     fn advance(&mut self, wait: bool) -> Result<bool> {
         loop {
             if let (false, State::Running(run)) = (wait, &mut self.state) {
-                let Some(status) = run.child.try_wait()? else {
-                    // A failed relay can leave the simulator waiting for the host.
-                    return Ok(run.relays.stop.load(Ordering::Acquire));
-                };
-                run.exited.store(true, Ordering::Release);
-                // A consumer can share this coroutine worker. Let it drain
-                // the queue before Finish blocks the worker joining the relay.
-                return Ok(!status.success() || run.relays.finished());
-            }
-            match std::mem::replace(&mut self.state, State::Finished(0)) {
-                State::Recording { dir, copies } if wait || copies.finished() => {
-                    self.state = State::Running(self.start_replay(dir, copies)?);
+                if let Some(child) = &mut run.child {
+                    let Some(status) = child.process.try_wait()? else {
+                        // A failed relay can leave the simulator waiting for the host.
+                        return Ok(run.stop.load(Ordering::Acquire));
+                    };
+                    child.exited.store(true, Ordering::Release);
+                    // A consumer on the same coroutine worker must first drain the queue.
+                    return Ok(!status.success() || run.workers_done());
                 }
-                State::Running(run) => return self.reap(run).map(|()| true),
-                state @ (State::Idle | State::Recording { .. } | State::Finished(_)) => {
+                if !run.workers_done() {
+                    return Ok(false);
+                }
+            }
+            let mut run = match std::mem::replace(&mut self.state, State::Finished(0)) {
+                State::Running(run) => run,
+                state @ (State::Idle | State::Finished(_)) => {
                     self.state = state;
                     return Ok(matches!(self.state, State::Finished(_)));
                 }
+            };
+            let Some(child) = &mut run.child else {
+                self.start_replay(&mut run)?;
+                self.state = State::Running(run);
+                continue;
+            };
+            let mut interrupted = false;
+            while !run.threads.is_empty() && child.process.try_wait()?.is_none() {
+                if run.stop.load(Ordering::Acquire) {
+                    crate::terminate_simulator(&mut child.process, libc::SIGTERM)?;
+                    interrupted = true;
+                    break;
+                }
+                std::thread::sleep(POLL);
             }
+            let status = child.process.wait()?;
+            child.exited.store(true, Ordering::Release);
+            self.state = State::Finished(crate::elapsed_ns(child.started));
+            // Preserve the relay error when it caused the interruption.
+            let failure = (!interrupted && !status.success()).then(|| {
+                run.stop.store(true, Ordering::Release);
+                FrtError::SimFailed(status)
+            });
+            return self.reap(run, failure).map(|()| true);
         }
     }
 
-    fn reap(&mut self, mut run: Run) -> Result<()> {
-        let mut interrupted = false;
-        while !run.relays.threads.is_empty() && run.child.try_wait()?.is_none() {
-            if run.relays.stop.load(Ordering::Acquire) {
-                crate::terminate_simulator(&mut run.child, libc::SIGTERM)?;
-                interrupted = true;
-                break;
-            }
-            std::thread::sleep(POLL);
-        }
-        let status = run.child.wait()?;
-        run.exited.store(true, Ordering::Release);
-        self.state = State::Finished(crate::elapsed_ns(run.started));
-        // Preserve the relay error when it caused the interruption.
-        let mut failure = (!interrupted && !status.success()).then(|| {
-            run.relays.stop.store(true, Ordering::Release);
-            FrtError::SimFailed(status)
-        });
+    fn reap(&self, mut run: Run, mut failure: Option<FrtError>) -> Result<()> {
         // Join every relay even when the simulator or an earlier relay failed.
-        for ((plio, _), handle) in self.streams().zip(run.relays.threads.drain(..)) {
-            let error = join_worker(handle, "relay", plio).err();
+        for (plio, _) in self.streams().take(run.threads.len()) {
+            let error = run.join("relay", plio).err();
             failure = failure.or(error);
         }
         if failure.is_none() && !run.expected.is_empty() {
@@ -452,25 +452,10 @@ impl Device for AieSimDevice {
     }
 
     fn exec(&mut self) -> Result<()> {
-        if matches!(self.state, State::Running(_) | State::Recording { .. }) {
+        if matches!(self.state, State::Running(_)) {
             return Err(FrtError::AieSim("a simulation is already active".into()));
         }
-        // Validate the complete launch before a worker can consume any queue.
-        let dir = self.run_dir()?;
-        let queues = self.queues()?;
-        self.state = match self.manifest.simulator {
-            AieSimulation::Live => State::Running(self.start_live(dir, queues)?),
-            AieSimulation::Replay => {
-                let mut copies = Workers::default();
-                for ((port, _), queue) in self.streams().zip(queues) {
-                    let words = port.element_words;
-                    copies.start(&port.name, move |stop| {
-                        Ok(queue_words(&queue, words, stop).collect())
-                    })?;
-                }
-                State::Recording { dir, copies }
-            }
-        };
+        self.state = State::Running(self.start()?);
         Ok(())
     }
 
@@ -490,10 +475,7 @@ impl Device for AieSimDevice {
     }
 
     fn compute_ns(&self) -> u64 {
-        match self.state {
-            State::Finished(ns) => ns,
-            State::Idle | State::Recording { .. } | State::Running(_) => 0,
-        }
+        self.state.compute_ns()
     }
 }
 
