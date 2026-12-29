@@ -1078,9 +1078,11 @@ See [examples](../concepts/streams.md#eot-loop-helper-macros).
 
 ### Synthesis pragmas (C++ attributes)
 
-Use attributes to express synthesis directives in C++. TAPA lowers
-them to vendor directives during synthesis. Software simulation ignores
-the synthesis directives.
+Write synthesis attributes on declarations or statements, directly or
+through macros. TAPA lowers them to vendor directives during synthesis.
+Software simulation ignores the synthesis directives. Avoid
+`#pragma clang attribute` for TAPA attributes. It leaves no attribute on
+the declaration for tapacc to rewrite.
 
 In C++17, attributes on the same declaration or statement can share
 the namespace prefix. For example, `[[using tapa: pipeline, unroll(2)]]`

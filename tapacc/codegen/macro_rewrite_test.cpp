@@ -252,6 +252,29 @@ void MidTop(tapa::mmap<int> m, int n) {
   EXPECT_THAT(out, Not(HasSubstr("MMAP(int) m_offset")));
 }
 
+// Clang applies the pragma to buf, but its attribute tokens live only
+// in the directive. A discarded software body needs no attribute edit.
+TEST(MacroRewrite, PragmaAttributeInARetainedBody) {
+  constexpr char source[] = R"tapa(
+void Leaf() {
+#pragma clang attribute push ([[tapa::partition("complete")]], apply_to = variable(is_local))
+  int buf[4];
+#pragma clang attribute pop
+}
+void Top() { tapa::task().invoke(Leaf); }
+)tapa";
+  const auto active = Analyze("active", source);
+  EXPECT_FALSE(active.ok);
+  EXPECT_THAT(active.diags,
+              ::testing::Contains(HasSubstr("#pragma clang attribute")));
+
+  const auto ignored =
+      Analyze("discarded", source, "Top", {{"Leaf", SynthTarget::Ignore}});
+  ASSERT_TRUE(ignored.ok);
+  EXPECT_THAT(ignored.files.at("discarded.cpp"),
+              Not(HasSubstr("clang attribute")));
+}
+
 // A vendor `_Pragma` in a macro leaves no token in the recorded stream, so a
 // spliced expansion used to drop it: the user's HLS directive vanished from
 // the source HLS compiles. The splice puts each one back where it stood,

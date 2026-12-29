@@ -202,7 +202,14 @@ clang::SourceLocation AttributePrefix(clang::SourceLocation loc,
                                       EditSink& edits) {
   const auto tokens = edits.TokensAt(loc, /*expanded=*/true);
   auto index = tokens.IndexAt(loc);
-  if (index == tokens.size()) return loc;
+  if (index == tokens.size()) {
+    // A directive has no tokens in the expanded declaration. Removing
+    // its attribute would leave a malformed pragma in the mirror.
+    ErrorAt(edits.getASTContext(), loc,
+            "cannot lower a TAPA attribute from #pragma clang attribute. "
+            "Place it on the declaration directly or through a macro");
+    return loc;
+  }
   if (index >= 3 && tokens[index - 1].kind() == clang::tok::colon) index -= 2;
   if (!index || tokens[index - 1].kind() != clang::tok::kw_using) return loc;
   const auto prefix = tokens[index - 1].location();
