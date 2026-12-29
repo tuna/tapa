@@ -130,7 +130,10 @@ For multiple kernels, run the upper task in software. Pass a
 `tapa::executable` after the child function in each `.invoke` that
 should run RTL. Sequential calls to `tapa::invoke` in `main` would run
 one at a time. With a persistent work directory, add
-`-cosim_work_dir_parallel` to prevent collisions. Follow
+`-cosim_work_dir_parallel` to prevent collisions. Each instance reserves
+a separate `cosim-*` directory under the work directory. To resume a
+setup-only run after manual simulation, use its subdirectory as
+`-cosim_work_dir` and omit `-cosim_work_dir_parallel`. Follow
 [Lab 5](../tutorials/lab-05-parallel-cosim.md) for the working example.
 
 ## Check Verilator without Vitis

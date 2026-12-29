@@ -303,32 +303,23 @@ fn make_tb_dir(
     work_dir: Option<&Path>,
     parallel: bool,
 ) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
-    if let Some(base) = work_dir {
-        std::fs::create_dir_all(base)?;
-        // Absolute from here on. The simulators run with this directory as
-        // their CWD but are handed paths built from it (the testbench in
-        // `run_cosim.tcl`, `-sv_root` for xelab), so a relative
-        // `-cosim_work_dir ./cosim_work` would resolve as
-        // `cosim_work/cosim_work/...` and the run would fail before it
-        // started.
-        let base = std::fs::canonicalize(base)?;
-        if parallel {
-            let suffix = format!(
-                "{}_{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            );
-            let dir = base.join(suffix);
-            std::fs::create_dir_all(&dir)?;
-            return Ok((dir, None));
-        }
-        return Ok((base, None));
-    }
-    let dir = tempfile::tempdir()?;
-    Ok((dir.path().to_owned(), Some(dir)))
+    let Some(base) = work_dir else {
+        let dir = tempfile::tempdir()?;
+        return Ok((dir.path().to_owned(), Some(dir)));
+    };
+    std::fs::create_dir_all(base)?;
+    // The simulator uses this path both as its CWD and in its input paths.
+    let base = std::fs::canonicalize(base)?;
+    let dir = if parallel {
+        // Reserve the name atomically and keep the run for inspection.
+        tempfile::Builder::new()
+            .prefix("cosim-")
+            .tempdir_in(base)?
+            .keep()
+    } else {
+        base
+    };
+    Ok((dir, None))
 }
 
 fn dpi_lib_path(variant: &str) -> Result<PathBuf> {
@@ -1287,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn make_tb_dir_resolves_a_relative_work_dir_to_an_absolute_path() {
+    fn relative_work_dirs_resolve_to_separate_persistent_runs() {
         let tmp = tempfile::tempdir().expect("tempdir");
         // Reach the scratch directory from a potentially read-only cwd.
         // Changing cwd here also changes it for parallel simulator launches.
@@ -1297,15 +1288,18 @@ mod tests {
             .join(tmp.path().strip_prefix("/").unwrap())
             .join("cosim_work");
         let (plain, _) = make_tb_dir(Some(&relative), false).expect("plain work dir");
-        let (parallel, _) = make_tb_dir(Some(&relative), true).expect("parallel work dir");
-
-        // Absolute paths keep the generated Tcl and the simulator's CWD
-        // from each prepending the relative work directory.
-        assert_eq!(plain, relative.canonicalize().expect("absolute work dir"));
-        assert!(
-            parallel.starts_with(&plain),
-            "parallel work dir {parallel:?} must live under {plain:?}"
-        );
+        assert_eq!(plain, relative.canonicalize().unwrap());
+        let reserve = || make_tb_dir(Some(&relative), true).unwrap().0;
+        let runs = std::thread::scope(|s| {
+            let first = s.spawn(reserve);
+            [reserve(), first.join().unwrap()]
+        });
+        assert_ne!(runs[0], runs[1]);
+        for run in runs {
+            assert_eq!(run.parent(), Some(plain.as_path()));
+            let name = run.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with("cosim-") && run.is_dir());
+        }
     }
 
     fn make_resume_stream_test_device() -> CosimDevice {
