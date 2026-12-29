@@ -15,7 +15,6 @@
 
 pub mod package;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::Saturating;
 
@@ -464,17 +463,16 @@ impl AiePartition {
         {
             return Ok((None, None));
         }
-        let expanded = expansion(source)?;
+        let mut expanded = expansion(source)?;
         let kernels = instance_list(expanded.live[source.top.as_str()].kernels.0)
             .map_err(|_| AieError("too many AI Engine kernels in the task hierarchy".into()))?;
-        let inlined = by_fabric(source, &expanded)?;
-        let projected = inlined.as_ref().unwrap_or(source);
-        let top = task(projected, &source.top)?;
+        by_fabric(source, &mut expanded)?;
+        let top = expanded.body(source, &source.top)?;
         let mut builder = Builder {
-            graph: projected,
+            graph: source,
             top,
             declarations: PortDeclarations::default(),
-            expanded: &expanded.live,
+            expanded: &expanded,
             top_frames,
             path: String::new(),
             source: String::new(),
@@ -528,10 +526,9 @@ impl AiePartition {
         }
         partition.check_top_frames(&source.top)?;
         drop(builder.declarations);
-        drop(expanded);
-        partition.mark_cycles(projected, top)?;
+        partition.mark_cycles(source, top)?;
         let pl = (project_pl && !partition.graph_only())
-            .then(|| partition.project(source, inlined))
+            .then(|| partition.project(source, expanded))
             .transpose()?;
         // A zero-repeat invoke retains a definition, but instantiates no
         // kernel. Still validate explicit pin requests and project the PL.
@@ -671,66 +668,60 @@ impl AiePartition {
     /// carry the `s_axi_control` interface, and a stream-only top packages
     /// as `ap_ctrl_none`, which XRT can neither start nor wait on.
     pub fn pl_projection(&self, graph: &TaskGraph) -> Result<TaskGraph, AieError> {
-        self.project(graph, by_fabric(graph, &expansion(graph)?)?)
+        let mut expanded = expansion(graph)?;
+        by_fabric(graph, &mut expanded)?;
+        self.project(graph, expanded)
     }
 
-    fn project(
-        &self,
-        source: &TaskGraph,
-        inlined: Option<TaskGraph>,
-    ) -> Result<TaskGraph, AieError> {
-        let mut pl = inlined.map_or(Cow::Borrowed(source), Cow::Owned);
+    fn project(&self, source: &TaskGraph, expanded: Expansion<'_>) -> Result<TaskGraph, AieError> {
         // A PL-less top with rings is itself the PL kernel: its HLS stub, a
         // shell around the rings (see `TopFrames::Rings`).
         let rings = self.has_rings();
-        let on_pl = |task: &Task| task.synth != SynthTarget::Aie;
-        // From a borrowed graph, copy only surviving PL calls and nets.
-        let mut top = match &mut pl {
-            Cow::Owned(graph) => graph.tasks.remove(&graph.top).map(|mut top| {
-                top.tasks
-                    .retain(|child, _| graph.tasks.get(child).is_some_and(on_pl));
-                top.fifos.retain(|_, fifo| pl_end(graph, fifo).is_some());
-                top
-            }),
-            Cow::Borrowed(graph) => graph.tasks.get(&graph.top).map(|source| {
-                let mut top = source.clone_interface();
-                for (child, calls) in &source.tasks {
-                    if graph.tasks.get(child).is_some_and(on_pl) {
-                        top.tasks.insert(child.clone(), calls.clone());
-                    }
-                }
-                for (name, fifo) in &source.fifos {
-                    if pl_end(graph, fifo).is_some() {
-                        top.fifos.insert(name.clone(), fifo.clone());
-                    }
-                }
-                top
-            }),
+        let original = &source.tasks[&source.top];
+        let pl = |task: &Task| task.synth != SynthTarget::Aie;
+        if !rings && !pl(original) {
+            return Err(AieError(format!(
+                "the task graph has no task `{}`",
+                source.top
+            )));
         }
-        .filter(|top| rings || on_pl(top))
-        .ok_or_else(|| AieError(format!("the task graph has no task `{}`", pl.top)))?;
-        self.project_top(&pl, &mut top, rings)?;
-        let mut pl = match pl {
-            Cow::Owned(mut graph) => {
-                graph.tasks.retain(|_, task| on_pl(task));
-                graph
+        let on_pl = |name: &str| source.tasks.get(name).is_some_and(pl);
+        let mut tasks = expanded.owners;
+        let mut top = if let Some(mut top) = tasks.remove(&source.top) {
+            top.tasks.retain(|child, _| on_pl(child));
+            top.fifos.retain(|_, fifo| pl_end(source, fifo).is_some());
+            top
+        } else {
+            // From a borrowed top, copy only surviving PL calls and nets.
+            let mut top = original.clone_interface();
+            for (child, calls) in original.call_groups() {
+                if on_pl(child) {
+                    top.tasks.insert(child.clone(), calls.clone());
+                }
             }
-            Cow::Borrowed(graph) => {
-                let tasks = graph
-                    .tasks
-                    .iter()
-                    .filter(|(name, task)| **name != graph.top && on_pl(task))
-                    .map(|(name, task)| (name.clone(), task.clone()))
-                    .collect();
-                with_tasks(graph, tasks)
+            for (name, fifo) in &original.fifos {
+                if pl_end(source, fifo).is_some() {
+                    top.fifos.insert(name.clone(), fifo.clone());
+                }
             }
+            top
         };
-        pl.tasks.insert(pl.top.clone(), top);
-        Ok(pl)
+        self.project_top(source, &mut top, rings)?;
+
+        tasks.retain(|_, task| pl(task));
+        for (name, scope) in expanded.live {
+            if name != source.top && !scope.inlined() && on_pl(name) && !tasks.contains_key(name) {
+                let mut task = source.tasks[name].clone();
+                task.tasks.retain(|_, calls| !calls.is_empty());
+                tasks.insert(name.to_owned(), task);
+            }
+        }
+        tasks.insert(source.top.clone(), top);
+        Ok(with_tasks(source, tasks))
     }
 
     /// Rewrite the retained PL top into the kernel used at the array boundary.
-    fn project_top(&self, pl: &TaskGraph, top: &mut Task, rings: bool) -> Result<(), AieError> {
+    fn project_top(&self, source: &TaskGraph, top: &mut Task, rings: bool) -> Result<(), AieError> {
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
@@ -776,7 +767,7 @@ impl AiePartition {
                 }
             }
         }
-        let aliases = self.add_plios(pl, top, rings)?;
+        let aliases = self.add_plios(source, top, rings)?;
         // Borrow the original PL arguments until the first conflict is known.
         // Diagnose it in kernel order, after validating any preceding movers.
         let mut memories = self.memories().peekable();
@@ -800,7 +791,7 @@ impl AiePartition {
                     memory.memory
                 )));
             }
-            self.add_movers(pl, top, kernel, port, memory)?;
+            self.add_movers(source, top, kernel, port, memory)?;
         }
         // The same rule `kernel.xml` applies: `has_s_axi_control` exists only
         // beside a scalar or memory argument (a ring is one), never a stream.
@@ -815,25 +806,30 @@ impl AiePartition {
                  hybrid top needs at least one scalar or memory-mapped argument so Vitis \
                  emits `ap_ctrl_hs` and XRT can start and wait on the PL kernel, not the \
                  `ap_ctrl_none` of a free-running one",
-                pl.top
+                source.top
             )));
         }
         let mut names = BTreeSet::new();
         if let Some(port) = top.ports.iter().find(|p| !names.insert(&p.name)) {
             return Err(AieError(format!(
                 "the PL projection of `{}` declares port `{}` twice",
-                pl.top, port.name
+                source.top, port.name
             )));
         }
         // PLIOs and generated movers add ports beyond the source signature.
-        crate::port::checked_kernel_arg_count(&top.ports, pl.target).map_err(AieError)?;
+        crate::port::checked_kernel_arg_count(&top.ports, source.target).map_err(AieError)?;
         name_pl_fifos(top, aliases);
         Ok(())
     }
 
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
-    fn add_plios(&self, pl: &TaskGraph, top: &mut Task, rings: bool) -> Result<PinNames, AieError> {
+    fn add_plios(
+        &self,
+        source: &TaskGraph,
+        top: &mut Task,
+        rings: bool,
+    ) -> Result<PinNames, AieError> {
         let mut crossings = self
             .data_plios()
             .filter_map(|(name, _)| top.fifos.get_key_value(name))
@@ -846,19 +842,19 @@ impl AiePartition {
         // element type from the expanded top lane.
         let mut ports = PortDeclarations::default();
         for child in top.children() {
-            ports.add(child, &pl.tasks[child]);
+            ports.add(child, &source.tasks[child]);
         }
         if rings {
-            ports.add(&pl.top, top);
+            ports.add(&source.top, top);
         }
-        let fifos = ports.logical_fifos(&pl.top, top, crossings);
+        let fifos = ports.logical_fifos(&source.top, top, crossings);
         let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
                 continue;
             };
             let (name, ctype, bits) = if let Some(role) = stream.ring {
-                let arg = ports.exact(&pl.top, &stream.fifo).ok_or_else(|| {
+                let arg = ports.exact(&source.top, &stream.fifo).ok_or_else(|| {
                     AieError(format!("the top has no argument `{}`", stream.fifo))
                 })?;
                 match role {
@@ -1405,8 +1401,15 @@ impl Leaves {
 #[derive(Default)]
 struct Expansion<'g> {
     live: BTreeMap<&'g str, Leaves>,
-    rewrite: bool,
+    // Only owners with calls to inline differ from their source task.
+    owners: BTreeMap<String, Task>,
     run_forever: bool,
+}
+
+impl Expansion<'_> {
+    fn body<'g>(&'g self, graph: &'g TaskGraph, name: &str) -> Result<&'g Task, AieError> {
+        self.owners.get(name).map_or_else(|| task(graph, name), Ok)
+    }
 }
 
 fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
@@ -1438,11 +1441,7 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                     });
                 let mut lifts_fifos = false;
                 if upper {
-                    for (child, calls) in &task.tasks {
-                        if calls.is_empty() {
-                            expanded.rewrite = true;
-                            continue;
-                        }
+                    for (child, calls) in task.call_groups() {
                         let Some(child) = descendants.get(child.as_str()) else {
                             empty = false;
                             continue;
@@ -1493,7 +1492,6 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
                 if name != graph.top && mixed {
                     lifts_fifos |= task.fifos.values().any(|f| f.depth.is_some());
                     below.kind = ScopeKind::Mixed { lifts_fifos };
-                    expanded.rewrite = true;
                 } else {
                     below.slots = Saturating(1);
                     if name == graph.top || (aie && upper && below.memory) {
@@ -1517,15 +1515,12 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     Ok(expanded)
 }
 
-/// `graph` with every non-top upper task whose leaves are not all on its own
-/// fabric inlined into its parent, so each remaining upper task below the
-/// top is purely PL or purely AI Engine. An upper task's tag is only the
-/// default its leaves inherit; the leaves decide where the work runs.
-fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskGraph>, AieError> {
-    // Pruning the source also clears empty call groups on PL movers.
+/// Rewrite just the owners with mixed children. All other bodies and
+/// every interface remain in the source graph.
+fn by_fabric(graph: &TaskGraph, expanded: &mut Expansion<'_>) -> Result<(), AieError> {
     let live = &expanded.live;
-    if !expanded.rewrite && live.len() == graph.tasks.len() {
-        return Ok(None);
+    if !live.values().any(Leaves::inlined) {
+        return Ok(());
     }
     // Only cache a mixed body if a later caller can use its expanded
     // children. Bodies with no mixed children already have their final form.
@@ -1541,42 +1536,40 @@ fn by_fabric(graph: &TaskGraph, expanded: &Expansion<'_>) -> Result<Option<TaskG
             }
         }
     }
-    let mut tasks = BTreeMap::new();
+    let tasks = &mut expanded.owners;
     for (&name, scope) in live {
         if scope.inlined() && (scope.body == Body::Empty || !last_caller.contains_key(name)) {
             continue;
         }
         let source = &graph.tasks[name];
         let mut pending = BTreeSet::from_iter(source.children().filter_map(selected));
-        if scope.inlined() && pending.is_empty() {
+        if pending.is_empty() {
             continue;
         }
         let mut owner = source.clone();
         owner.tasks.retain(|_, calls| !calls.is_empty());
-        if !pending.is_empty() {
-            // Expand the first eligible child, including newly lifted children.
-            while let Some(child) = pending.pop_first() {
-                let def = (live[child].body != Body::Empty)
-                    .then(|| tasks.get(child).unwrap_or_else(|| &graph.tasks[child]));
-                if let Some(def) = def {
-                    pending.extend(def.children().filter_map(selected));
-                }
-                expand(name, &mut owner, child, def).map_err(|error| {
-                    AieError(format!(
-                        "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
-                         into its parent, so it and its children must be invoked joined or detached"
-                    ))
-                })?;
-                if last_caller.get(child) == Some(&name) {
-                    tasks.remove(child);
-                }
+        // Expand the first eligible child, including newly lifted children.
+        while let Some(child) = pending.pop_first() {
+            let def = (live[child].body != Body::Empty)
+                .then(|| tasks.get(child).unwrap_or_else(|| &graph.tasks[child]));
+            if let Some(def) = def {
+                pending.extend(def.children().filter_map(selected));
             }
-            backfill_endpoints(&mut owner);
+            expand(name, &mut owner, child, def).map_err(|error| {
+                AieError(format!(
+                    "{error}; an upper task whose subtree mixes PL and AI Engine tasks is inlined \
+                     into its parent, so it and its children must be invoked joined or detached"
+                ))
+            })?;
+            if last_caller.get(child) == Some(&name) {
+                tasks.remove(child);
+            }
         }
+        backfill_endpoints(&mut owner);
         tasks.insert(name.to_owned(), owner);
     }
-    tasks.retain(|name, _| selected(name).is_none());
-    Ok(Some(with_tasks(graph, tasks)))
+    tasks.retain(|name, _| !live[name.as_str()].inlined());
+    Ok(())
 }
 
 /// Gabow's walk finds strongly connected components using only outgoing
@@ -1722,7 +1715,7 @@ struct Builder<'g> {
     graph: &'g TaskGraph,
     top: &'g Task,
     declarations: PortDeclarations<'g>,
-    expanded: &'g BTreeMap<&'g str, Leaves>,
+    expanded: &'g Expansion<'g>,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
     // prefix ends, so even a deep hierarchy needs one copy of its names.
@@ -1927,8 +1920,7 @@ impl<'g> Builder<'g> {
         frames
     }
 
-    /// Select top-level AI Engine definitions before visiting their
-    /// instances, including declarations with no instances.
+    /// Select the AI Engine definitions before visiting their replicas.
     fn visit(&mut self) -> Result<(), AieError> {
         let mut root = Scope {
             task: &self.graph.top,
@@ -1936,7 +1928,7 @@ impl<'g> Builder<'g> {
             source_end: 0,
             bindings: BTreeMap::new(),
         };
-        for (child, instances) in &self.top.tasks {
+        for (child, instances) in self.top.call_groups() {
             if task(self.graph, child)?.synth != SynthTarget::Aie {
                 continue;
             }
@@ -1966,8 +1958,8 @@ impl<'g> Builder<'g> {
         for (port, arg) in &instance.args {
             bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
         }
-        let def = task(self.graph, child)?;
-        if def.level == TaskLevel::Upper && self.expanded[child].body != Body::Active {
+        let def = self.expanded.body(self.graph, child)?;
+        if def.level == TaskLevel::Upper && self.expanded.live[child].body != Body::Active {
             return Ok(None);
         }
         let name = instance.canonical_name(child, index);
@@ -2088,7 +2080,7 @@ impl<'g> Builder<'g> {
             location: None,
             stack_bytes: def.aie_stack_bytes,
             // Treat each async_mmap as a round trip through the PL.
-            ordered: self.expanded[task_name].memory,
+            ordered: self.expanded.live[task_name].memory,
         })
     }
 }

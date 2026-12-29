@@ -208,10 +208,9 @@ fn empty_upper_bodies_do_not_expand_into_billions_of_calls() {
         mixed.tasks.get_mut(name).unwrap().synth = SynthTarget::Hls;
     }
     mixed.validate().unwrap();
-    let projected = by_fabric(&mixed, &expansion(&mixed).unwrap())
-        .unwrap()
-        .expect("mixed hierarchy is inlined");
-    assert!(projected.tasks["H4"].tasks.is_empty());
+    let mut projected = expansion(&mixed).unwrap();
+    by_fabric(&mixed, &mut projected).unwrap();
+    assert!(projected.owners["H4"].tasks.is_empty());
     assert_eq!(partition_of(&mixed), detached);
     calls_mut(&mut mixed, "H4", "H3")[0].step = 1;
     let error = derive_gmio(&mixed).unwrap_err();

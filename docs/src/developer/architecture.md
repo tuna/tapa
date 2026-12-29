@@ -1510,8 +1510,9 @@ that argument. All three indices start at zero. The runtime writes
 #### Mixed PL and AI Engine partitions
 
 The compiler inlines mixed task bodies once to derive both the AI Engine
-partition and the physical PL kernel. The compiler checks tile pins and
-looks for PLIO annotations across the complete source graph. PLIO width
+partition and the physical PL kernel. It rewrites only direct callers of
+mixed tasks and borrows other bodies from the source graph. It checks
+tile pins and PLIO annotations across the complete source graph. PLIO width
 requests follow the original stream bindings. If no crossing enters a
 subtree, the compiler visits it only to lift internal FIFOs. A retained
 AI Engine scope emits no net for a FIFO with neither endpoint. Inlining
