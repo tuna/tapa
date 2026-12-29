@@ -46,7 +46,7 @@ impl DseOptions {
 /// One attempted utilization cap, in descending attempt order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DseCandidate {
-    /// A unique placement was found at this exact cap.
+    /// A feasible placement and route were found at this exact cap.
     Feasible {
         /// The exact per-resource limits this attempt was held to.
         caps: ExactDseResourceCaps,
@@ -100,9 +100,8 @@ pub enum DseError {
 /// infeasibility terminates the descending sweep, while post-placement routing
 /// and pipeline-capacity rejections continue because a tighter cap may change
 /// the placement. Solver timeouts, missing incumbents, malformed results, and
-/// other planning errors abort the sweep. Repeated region assignments are
-/// omitted while exploration continues toward a cap that may force a new
-/// placement.
+/// other planning errors abort the sweep. Keep each feasible result. A tighter
+/// cap can move pipeline registers while keeping every task in place.
 ///
 /// The stream width resolver is shared across the sweep. Pass `&|_| None`
 /// to use each stream's declared payload width and `EoT`.
@@ -202,22 +201,16 @@ fn sweep_with(
         let mut next = cap.saturating_sub(options.step);
         match attempt(caps) {
             Ok(floorplan) => {
-                // A repeated placement may still route differently.
+                // The next cap is strictly below this plan's binding usage,
+                // so another feasible solution must change placement or routing.
                 let (max_utilization, binding) =
                     realized_utilization(&floorplan, device, block_margin.unwrap_or(0))?;
                 next = next.min(binding.saturating_sub(ADAPTIVE_MARGIN));
-                if !candidates.iter().any(|candidate| {
-                    matches!(
-                        candidate, DseCandidate::Feasible { floorplan: prior, .. }
-                            if prior.regions == floorplan.regions
-                    )
-                }) {
-                    candidates.push(DseCandidate::Feasible {
-                        caps,
-                        max_utilization,
-                        floorplan,
-                    });
-                }
+                candidates.push(DseCandidate::Feasible {
+                    caps,
+                    max_utilization,
+                    floorplan,
+                });
             }
             // A tighter cap cannot repair an infeasible placement, but
             // another placement may route or account for pipelines differently.
@@ -318,33 +311,29 @@ mod tests {
 
     #[test]
     fn options_reject_invalid_bounds_and_unrepresentable_steps() {
-        for value in [0.0, -0.1, 1.01, f64::NAN, f64::INFINITY] {
+        let defaults = DseOptions::default();
+        for min in [0.0, -0.1, 1.01, f64::NAN, f64::INFINITY] {
             assert!(matches!(
-                DseOptions {
-                    min: value,
-                    ..DseOptions::default()
-                }
-                .validate(),
+                DseOptions { min, ..defaults }.validate(),
                 Err(DseError::InvalidOptions(_))
             ));
         }
-        assert!(matches!(
+        for options in [
             DseOptions {
                 min: 0.8,
                 max: 0.7,
-                step: 0.1,
-            }
-            .validate(),
-            Err(DseError::InvalidOptions(_))
-        ));
-        assert!(matches!(
+                ..defaults
+            },
             DseOptions {
-                step: 0.000_000_000_1,
-                ..DseOptions::default()
-            }
-            .validate(),
-            Err(DseError::InvalidOptions(_))
-        ));
+                step: 1e-10,
+                ..defaults
+            },
+        ] {
+            assert!(matches!(
+                options.validate(),
+                Err(DseError::InvalidOptions(_))
+            ));
+        }
     }
 
     // Scale the fixture so each LUT and DSP represents one percent. Exercise
@@ -466,41 +455,57 @@ mod tests {
 
     #[test]
     fn realized_utilization_skips_loose_caps_only_when_useful() {
-        let mut called = Vec::new();
-        let candidates = sweep(options(0.71, 0.9, 0.05), PartitionStrategy::Flat, |cap| {
-            called.push(cap);
-            Ok(placement(0, 72, 0))
-        })
-        .expect("sweep");
-        assert_eq!(called, vec![0.9, 0.71]);
-        assert_eq!(candidates.len(), 1, "the duplicate is not returned");
-
-        let mut called = Vec::new();
-        sweep(options(0.7, 0.9, 0.1), PartitionStrategy::Flat, |cap| {
-            called.push(cap);
-            Ok(placement(0, 89, 0))
-        })
-        .expect("sweep");
-        assert_eq!(called, vec![0.9, 0.8, 0.7]);
+        for (step, used, expected) in [(0.05, 72, &[0.9, 0.71][..]), (0.10, 89, &[0.9, 0.8, 0.7])] {
+            let mut called = Vec::new();
+            sweep(options(0.7, 0.9, step), PartitionStrategy::Flat, |cap| {
+                called.push(cap);
+                if called.len() == 1 {
+                    Ok(placement(0, used, 0))
+                } else {
+                    Err(route_rejection())
+                }
+            })
+            .unwrap();
+            assert_eq!(called, expected);
+        }
     }
 
     #[test]
-    fn duplicate_placement_is_omitted_without_ending_the_sweep() {
-        let mut called = Vec::new();
-        let candidates = sweep(options(0.75, 0.9, 0.05), PartitionStrategy::Flat, |cap| {
-            called.push(cap);
-            Ok(match called.len() {
-                1 => placement(0, 86, 0),
-                2 => placement(0, 81, 0),
-                _ => placement(1, 75, 0),
-            })
+    fn tighter_cap_can_reroute_the_same_placement() {
+        use crate::device::model::test_grid;
+        use crate::graph::fixtures::{logic_area, stream_graph};
+        use crate::plan::PreparedPlan;
+
+        // Pin the endpoints two rows apart. The 88 Body registers fit
+        // in the middle slot at 90%. At 85% the same FIFO must go around it.
+        let mut device = test_grid("detour", 3, 2);
+        for slot in &mut device.slots {
+            slot.area = logic_area(10_000, 10_000);
+            if (slot.x, slot.y) == (0, 1) {
+                slot.area.ff = 100;
+            }
+        }
+        let mut graph = stream_graph([("q".into(), 85)], 2, Area::default(), Area::default());
+        let endpoints = device.slots.iter_mut().filter(|s| s.x == 0 && s.y != 1);
+        for (vertex, slot) in graph.vertices.iter_mut().zip(endpoints) {
+            vertex.required_tag = Some(vertex.name.clone());
+            slot.tags.push(vertex.name.clone());
+        }
+        let opts = PlanOptions {
+            partition_strategy: PartitionStrategy::Flat,
+            scheme: tapa_ir::PipelineScheme::Single,
+            ..PlanOptions::default()
+        };
+        let plan = PreparedPlan::new(&device, graph, opts);
+        let solver = CbcSolver::new();
+        let candidates = sweep_with(options(0.85, 0.9, 0.05), &device, plan.strategy(), |caps| {
+            plan.exact(caps, &solver)
         })
-        .expect("sweep");
-        assert_eq!(called, vec![0.9, 0.85, 0.8]);
+        .unwrap();
         assert!(matches!(&candidates[..], [
-            DseCandidate::Feasible { max_utilization: 0.86, floorplan: first, .. },
-            DseCandidate::Feasible { max_utilization: 0.75, floorplan: third, .. },
-        ] if *first == placement(0,86,0) && *third == placement(1,75,0)));
+            DseCandidate::Feasible { floorplan: a, .. },
+            DseCandidate::Feasible { floorplan: b, .. },
+        ] if a.regions == b.regions && a.routes != b.routes));
     }
 
     #[test]

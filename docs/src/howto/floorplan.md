@@ -183,7 +183,12 @@ tapa --work-dir work.out floorplan \
   --vivado-threads 2
 ```
 
-The sweep starts at `--dse-max` and moves toward `--dse-min`.
+The sweep starts at `--dse-max` and moves toward `--dse-min`. After a
+feasible plan, the next cap falls at least one percentage point below
+the tightest resource limit that would still admit the plan. This can
+move pipeline registers even when all tasks stay in the same slots.
+TAPA implements each feasible plan so both routes can compete on timing.
+
 `--dse-jobs` limits concurrent package/link jobs. `--vivado-threads` controls
 Vivado synthesis parallelism within each job. Increasing either can
 substantially increase memory use. Each worker writes diagnostics in its
