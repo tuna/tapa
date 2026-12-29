@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 pub(crate) use tapa_protocol::verilog::words as rtl_tokens;
 use tapa_protocol::verilog::{declaration_words, modules};
-use tapa_protocol::{axis_ports, stream_signals, AxiPort, HlsPins, PortDir};
+use tapa_protocol::{axis_ports, AxiPort, HlsPins, PortDir};
 
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
@@ -28,40 +28,35 @@ const CONTROL_WRITE: [(&str, &str); 3] = [
 ];
 const CONTROL_READ: [(&str, &str); 2] = [("ARVALID", "ARREADY"), ("RREADY", "RVALID")];
 
-/// A folded spelling is usable only if every occurrence agrees. Keep
-/// ambiguity distinct from absence for interface fallback.
-fn unique_aliases<K: Eq + std::hash::Hash, V: Copy + Eq>(
-    pairs: impl Iterator<Item = (K, V)>,
-) -> HashMap<K, Option<V>> {
-    let mut names = HashMap::with_capacity(pairs.size_hint().0);
-    for (key, value) in pairs {
-        let alias = names.entry(key).or_insert(Some(value));
-        if *alias != Some(value) {
-            *alias = None;
+/// Fold only on an exact miss. A differing value makes that spelling
+/// ambiguous. Keep a missing spelling distinct for XML port fallback.
+fn folded<'a, V: Copy + Eq>(
+    pairs: impl Iterator<Item = (&'a str, V)>,
+) -> impl Fn(&str) -> Option<Option<V>> {
+    let index = LazyCell::new(|| {
+        let mut aliases = HashMap::with_capacity(pairs.size_hint().0);
+        for (key, value) in pairs {
+            let slot = aliases
+                .entry(key.to_ascii_lowercase())
+                .or_insert(Some(value));
+            if *slot != Some(value) {
+                *slot = None;
+            }
         }
-    }
-    names
+        aliases
+    });
+    move |key| index.get(&key.to_ascii_lowercase()).copied()
 }
 
-/// Exact registers take priority. A handwritten slave may use another
-/// case or swap the address suffix. Index only on a miss.
 fn register_lookup(map: &BTreeMap<String, u32>) -> impl Fn(&ArgSpec, &str) -> Option<u32> + '_ {
-    let index =
-        LazyCell::new(|| unique_aliases(map.iter().map(|(k, &v)| (k.to_ascii_lowercase(), v))));
+    let alias = folded(map.iter().map(|(k, &v)| (k.as_str(), v)));
+    let get = move |name: &str| map.get(name).copied().or_else(|| alias(name).flatten());
     move |arg, key| {
-        if map.is_empty() {
-            return None;
-        }
-        let get = |name: &str| {
-            map.get(name)
-                .copied()
-                .or_else(|| index.get(&name.to_ascii_lowercase()).copied().flatten())
-        };
-        match arg.kind {
-            ArgKind::Mmap { .. } => get(key).or_else(|| get(&arg.name)),
-            ArgKind::Scalar { .. } => get(key).or_else(|| get(&format!("{}_offset", arg.name))),
+        get(key).or_else(|| match arg.kind {
+            ArgKind::Mmap { .. } => get(&arg.name),
+            ArgKind::Scalar { .. } => get(&format!("{}_offset", arg.name)),
             ArgKind::Stream { .. } => None,
-        }
+        })
     }
 }
 
@@ -131,11 +126,14 @@ impl<'src> Dut<'src> {
         self.parameters.get(name).copied()
     }
 
+    fn resolved(&self, name: &str) -> Option<(usize, Option<PortDir>)> {
+        let (width, direction) = self.ports.get(name)?;
+        Some((width.bits(|key| self.parameter(key))?, *direction))
+    }
+
     fn width(&self, name: &str) -> Option<usize> {
-        self.ports
-            .get(name.trim_start_matches('\\').trim_end())?
-            .0
-            .bits(|key| self.parameter(key))
+        self.resolved(name.trim_start_matches('\\').trim_end())
+            .map(|(bits, _)| bits)
     }
 
     /// A ZIP records the element width. HLS may put a 96-bit element
@@ -156,15 +154,14 @@ impl<'src> Dut<'src> {
 
     /// XML owns the host frame. An RTL pin can carry the exact payload
     /// or pad it to a whole byte. Opaque declarations leave XML in charge.
-    fn check_axis(&self, base: &str, width: u32, writes: bool) -> Result<()> {
+    fn check_axis(&self, base: &str, width: u32, writes: bool, name: &mut String) -> Result<()> {
         let capacity = data_bytes(base, width)? * 8;
-        for (name, pin) in stream_signals(base, &axis_ports(writes)) {
-            let Some((bounds, direction)) = self.ports.get(name.as_str()) else {
-                continue;
-            };
-            // For a conditional declaration even its direction can
-            // depend on which branch the simulator selects.
-            let Some(bits) = bounds.bits(|key| self.parameter(key)) else {
+        base.clone_into(name);
+        for pin in axis_ports(writes) {
+            name.truncate(base.len());
+            name.push_str(pin.suffix);
+            // A conditional declaration can also change direction.
+            let Some((bits, direction)) = self.resolved(name) else {
                 continue;
             };
             if direction.is_some_and(|dir| dir != pin.direction) {
@@ -367,9 +364,10 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
         names
     });
     let expected = format!("{}_control_s_axi.v", spec.top_name);
+    let is_control = |arg: &ArgSpec| !matches!(arg.kind, ArgKind::Stream { .. });
     let logical: Vec<_> = spec
         .control_args()
-        .filter(|(arg, _)| !matches!(arg.kind, ArgKind::Stream { .. }))
+        .filter(|(arg, _)| is_control(arg))
         .map(|(_, pin)| pin.into_owned())
         .collect();
     let mut maps = Vec::new();
@@ -421,11 +419,11 @@ fn bind_registers(spec: &mut KernelSpec, top: &str) -> Result<()> {
     // A simulation using the slave's address can succeed even when XRT
     // would program a different register from kernel.xml.
     let registers = registers.map_err(CosimError::Metadata)?;
+    if registers.is_empty() {
+        return Ok(());
+    }
     let lookup = register_lookup(&registers);
-    let args = spec
-        .args
-        .iter_mut()
-        .filter(|arg| !matches!(arg.kind, ArgKind::Stream { .. }));
+    let args = spec.args.iter_mut().filter(|arg| is_control(arg));
     for (arg, control) in args.zip(logical) {
         let Some(decoded) = lookup(arg, &control) else {
             continue;
@@ -452,35 +450,35 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
     let top = Dut::read(spec);
     bind_registers(spec, &top)?;
     let dut = Dut::parse(&top);
-    let aliases = unique_aliases(dut.ports.keys().filter_map(|pin| {
+    let alias = folded(dut.ports.keys().filter_map(|&pin| {
         let (base, suffix) = pin.rsplit_once('_')?;
-        matches!(suffix, "ARADDR" | "TDATA").then(|| ((suffix, base.to_ascii_lowercase()), base))
+        matches!(suffix, "ARADDR" | "TDATA").then_some((pin, base))
     }));
+    // Host queues use argument names. DUT pins use resolved port names.
+    let mut pin = String::new();
+    let mut claimed = HashSet::new();
     for arg in &mut spec.args {
-        let Some(port) = &mut arg.port else { continue };
         let (prefix, suffix) = match arg.kind {
-            ArgKind::Mmap { .. } => (tapa_protocol::M_AXI_PREFIX, "ARADDR"),
-            ArgKind::Stream { .. } => ("", "TDATA"),
+            ArgKind::Mmap { .. } => (tapa_protocol::M_AXI_PREFIX, "_ARADDR"),
+            ArgKind::Stream { .. } => ("", "_TDATA"),
             ArgKind::Scalar { .. } => continue,
         };
-        // Ambiguous aliases leave the XML spelling alone, including exact pins.
-        match aliases.get(&(suffix, port.to_ascii_lowercase())) {
-            Some(Some(base)) => (*base).clone_into(port),
-            // Some foreign XML labels have no matching interface. Retain
-            // the conventional name only if that pin exists on the DUT.
-            None if dut
-                .ports
-                .contains_key(format!("{prefix}{}_{suffix}", arg.name).as_str()) =>
-            {
-                arg.port = None;
+        if let Some(port) = &mut arg.port {
+            pin.clone_from(port);
+            pin.push_str(suffix);
+            if !dut.ports.contains_key(pin.as_str()) {
+                match alias(&pin) {
+                    Some(Some(base)) => base.clone_into(port),
+                    None if dut
+                        .ports
+                        .contains_key(format!("{prefix}{}{suffix}", arg.name).as_str()) =>
+                    {
+                        arg.port = None;
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
         }
-    }
-    // Host queues use argument names. The two testbenches drive the
-    // resolved port names, which can alias even for distinct XML labels.
-    let mut claimed = HashSet::new();
-    for arg in &spec.args {
         if let ArgKind::Stream { width, dir, .. } = &arg.kind {
             let base = arg.port.as_deref().unwrap_or(&arg.name);
             for (kind, key) in [("host stream", arg.name.as_str()), ("AXIS port", base)] {
@@ -490,7 +488,7 @@ pub(crate) fn resolve_interfaces(spec: &mut KernelSpec) -> Result<()> {
                     )));
                 }
             }
-            dut.check_axis(base, *width, *dir == StreamDir::Out)?;
+            dut.check_axis(base, *width, *dir == StreamDir::Out, &mut pin)?;
         }
     }
     Ok(())
