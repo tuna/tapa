@@ -13,8 +13,8 @@ use tapa_ir::{
 };
 
 use crate::graph::floor_graph::{
-    handshake_payload_width, ram_area, stream_storage_area, CoLocatedInstance, ControlInterface,
-    DirectedNet, FloorGraph, GraphError, MemoryInterface, NetKind, PlacementEdge, Vertex,
+    ram_area, stream_storage_area, CoLocatedInstance, ControlInterface, DirectedNet, FloorGraph,
+    GraphError, MemoryInterface, NetKind, PlacementEdge, Vertex,
 };
 
 use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus, MemoryBinding};
@@ -285,14 +285,6 @@ impl FloorGraphBuilder<'_> {
                     });
                     id
                 });
-                if handshake_payload_width(width).is_none() {
-                    return Err(GraphError::InvalidAxiWidth {
-                        instance: endpoint.instance.clone(),
-                        port: endpoint.port.clone(),
-                        channel,
-                        width,
-                    });
-                }
                 let (src, dst) = if channel.flows_to_memory() {
                     (task_vertex, terminal)
                 } else {
@@ -463,13 +455,11 @@ fn fifo_widths(
         .and_then(|width| width.checked_add(3)) // EoT, write and full_n
         .ok_or_else(unresolved)?;
     let wires = match rtl(fifo) {
+        Some(0) => return Err(unresolved()),
         Some(data) => data.checked_add(2).ok_or_else(unresolved)?,
         None => declared,
     };
-    Ok((
-        handshake_payload_width(wires).ok_or_else(unresolved)?,
-        wires,
-    ))
+    Ok((wires - 2, wires))
 }
 
 #[cfg(test)]

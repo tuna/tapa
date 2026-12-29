@@ -11,9 +11,7 @@ use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
 use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel};
 
 use crate::device::model::{Coor, Device, Resource};
-use crate::graph::floor_graph::{
-    fifo_area, handshake_payload_width, stream_storage_area, DirectedNet, FloorGraph, NetKind,
-};
+use crate::graph::floor_graph::{fifo_area, stream_storage_area, DirectedNet, FloorGraph, NetKind};
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
 use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
@@ -241,14 +239,12 @@ impl DirectedNet {
             }
         }
 
-        let payload = || {
-            handshake_payload_width(width)
-                .ok_or_else(|| error("inconsistent handshake width metadata"))
-        };
+        // FIFO construction and compact AXI both include VALID and READY
+        // in addition to a nonempty payload. Control nets have no handshake.
         // Only a stream has storage already charged to its destination.
         let storage = match self.kind {
             NetKind::Stream { depth, .. } => {
-                let payload = payload()?;
+                let payload = width - 2;
                 let original = stream_storage_area(payload, depth);
                 let current = usage
                     .get_mut(&dst)
@@ -260,7 +256,7 @@ impl DirectedNet {
                 })?;
                 Some((payload, depth))
             }
-            NetKind::Axi { .. } => Some((payload()?, AXI_PIPELINE_DEPTH)),
+            NetKind::Axi { .. } => Some((width - 2, AXI_PIPELINE_DEPTH)),
             NetKind::Control { .. } => None,
         };
         let mut add = |region, area| {

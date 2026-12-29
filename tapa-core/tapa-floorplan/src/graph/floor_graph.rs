@@ -203,14 +203,6 @@ pub enum GraphError {
     /// Shared or hierarchical memory infrastructure is not modeled.
     #[error("unsupported external memory connection `{port}`: {detail}")]
     UnsupportedMemoryInterface { port: String, detail: String },
-    /// A routed channel must contain payload plus valid/ready.
-    #[error("invalid {channel:?} width {width} for `{instance}.{port}`; expected at least 3 bits")]
-    InvalidAxiWidth {
-        instance: String,
-        port: String,
-        channel: AxiChannel,
-        width: u32,
-    },
     /// A stream's generated RTL instance would not be a legal Verilog
     /// identifier, so neither codegen nor the XDC cell patterns can name it.
     #[error("stream `{fifo}` generates RTL instance `{rtl}`, which is not a legal identifier")]
@@ -246,11 +238,6 @@ pub enum GraphError {
         instance: String,
         channel: ControlChannel,
     },
-}
-
-/// Removing VALID and READY must leave at least one data bit.
-pub(crate) fn handshake_payload_width(width: u32) -> Option<u32> {
-    width.checked_sub(2).filter(|&payload| payload > 0)
 }
 
 /// The consumer-side FIFO charged at placement and replaced upon routing.
