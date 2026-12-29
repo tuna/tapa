@@ -3,7 +3,7 @@ use frt_cosim::metadata::zip_pkg::spec_from_task_graph;
 use frt_cosim::metadata::{self, ArgKind, KernelSpec, Mode, StreamDir};
 use frt_cosim::tb::{verilator, xsim};
 use tapa_ir::port::{ArgCategory, Port};
-use tapa_ir::{SynthTarget, Target, Task, TaskGraph, TaskLevel};
+use tapa_ir::{HostTask, SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
 #[path = "common/archive.rs"]
 mod archive;
@@ -430,7 +430,7 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         r#"{
         "Leaf":[{"args":{"q":{"arg":"a_0","cat":"istream"},
                          "out":{"arg":"a_0_tapa","cat":"ostream"}}}],
-        "Sink":[{"args":{"in":{"arg":"a_0_tapa","cat":"istream"}}}]
+        "Sink":[{"position":1,"args":{"in":{"arg":"a_0_tapa","cat":"istream"}}}]
     }"#,
     )
     .unwrap();
@@ -493,6 +493,12 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         endmodule",
     );
     assert_eq!(spec.rings, [(1, source)]);
+    let [HostTask::Inline { .. }, HostTask::Pl { .. }, HostTask::Aie { streams, .. }] =
+        spec.host_tasks.as_slice()
+    else {
+        panic!("missing hybrid call sequence: {:?}", spec.host_tasks);
+    };
+    assert_eq!(streams, &[Some("a_0_tapa".into())]);
     assert_eq!(spec.args[1].decoded_offset(), Some(0x1c));
     assert_eq!(
         metadata::ring_args(&spec.args)[&1].map(metadata::ArgSpec::decoded_offset),

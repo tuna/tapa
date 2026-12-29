@@ -3562,7 +3562,6 @@ pub struct tapa_ir::work_state::WorkState
 pub tapa_ir::work_state::WorkState::floorplan: core::option::Option<tapa_ir::floorplan::FloorplanResult>
 pub tapa_ir::work_state::WorkState::flow: tapa_ir::work_state::FlowSettings
 pub tapa_ir::work_state::WorkState::graph: tapa_ir::graph::TaskGraph
-pub tapa_ir::work_state::WorkState::host_tasks: alloc::vec::Vec<tapa_ir::aie::HostTask>
 pub tapa_ir::work_state::WorkState::version: u32
 impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>
@@ -6488,7 +6487,6 @@ pub struct tapa_ir::WorkState
 pub tapa_ir::WorkState::floorplan: core::option::Option<tapa_ir::floorplan::FloorplanResult>
 pub tapa_ir::WorkState::flow: tapa_ir::work_state::FlowSettings
 pub tapa_ir::WorkState::graph: tapa_ir::graph::TaskGraph
-pub tapa_ir::WorkState::host_tasks: alloc::vec::Vec<tapa_ir::aie::HostTask>
 pub tapa_ir::WorkState::version: u32
 impl tapa_ir::work_state::WorkState
 pub fn tapa_ir::work_state::WorkState::from_json(&str) -> core::result::Result<Self, tapa_ir::ParseError>

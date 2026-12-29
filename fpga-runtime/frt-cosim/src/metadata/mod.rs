@@ -248,14 +248,18 @@ impl KernelSpec {
 
     fn apply_state(&mut self, state: WorkState) -> Result<()> {
         self.part_num = state.flow.part_num;
-        self.host_tasks = state.host_tasks;
         if self.mode != Mode::Vitis {
             return Ok(());
         }
         // A lifted PLIO can occupy a memory alias after HLS. A Vitis
         // kernel with an AI Engine top always uses the PL ring shell.
-        let (_, pl) = tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Rings)
+        let (partition, pl) = tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Rings)
             .map_err(|e| CosimError::Metadata(e.0))?;
+        if let Some(partition) = partition {
+            self.host_tasks = partition
+                .host_tasks(&state.graph)
+                .map_err(|e| CosimError::Metadata(e.0))?;
+        }
         let graph = pl.as_ref().unwrap_or(&state.graph);
         let rings = graph.rings();
         if pl.is_none() && rings.is_empty() {

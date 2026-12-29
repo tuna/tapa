@@ -797,7 +797,9 @@ emitted RTL, check [hierarchy lowering](#preserve-the-logical-hierarchy).
 Start from `<work-dir>/tapa.json` when a step cannot resume. It is the
 single JSON file that passes graph and flow state between steps. Check
 both the version stamp on `WorkState` and the frontend schema version on
-its nested `TaskGraph`. Readers reject unsupported versions.
+its nested `TaskGraph`. Checkpoint version 6 stores the original hierarchy
+as the source of execution order. Readers reject unsupported versions.
+Reanalyze and rebuild packaged kernels and hosts together.
 
 Every `istreams` and `ostreams` declaration carries `chan_count` in
 the graph, including an array of one channel. That channel keeps its
@@ -1804,8 +1806,10 @@ conflict with another instance or a declared port, parameter or signal.
 
 The compiler counts AI Engine kernels and host calls separately in the
 original task graph. It reserves space for each list before expanding
-the calls. It stores the host schedule as `host_tasks` in `tapa.json`
-for cosimulation or in `manifest.json` for an AI Engine simulator.
+the calls. Synthesis checks the schedule before launching vendor tools.
+When cosimulation opens an XO, it derives the schedule and the PL shell
+from the same graph in `tapa.json`. A standalone AI Engine simulator
+receives the schedule as `host_tasks` in `manifest.json`.
 The plan starts with the top body and lists calls in source preorder. Each
 entry assigns a call to PL or AI Engine, or expands an upper body with a
 local instance name and its direct call count. When the host expands a

@@ -32,7 +32,7 @@ pub const FILE_NAME: &str = "tapa.json";
 /// confusing field-level parse failure. Purely *additive* fields carried with
 /// `#[serde(default, skip_serializing_if = "Option::is_none")]` are
 /// backward-compatible and do not require a bump.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Everything the pipeline persists between steps.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -46,10 +46,6 @@ pub struct WorkState {
     pub graph: TaskGraph,
     /// Flow-level settings resolved by the pipeline steps.
     pub flow: FlowSettings,
-    /// Execution ownership for hybrid cosimulation, compiled from the
-    /// original hierarchy before projecting either fabric.
-    #[serde(default)]
-    pub host_tasks: Vec<crate::HostTask>,
     /// The floorplan the `floorplan` step computed, when it has run. Its
     /// presence switches codegen and pack into the floorplanned path; absent,
     /// the flow is byte-for-byte as before.
@@ -91,8 +87,6 @@ impl WorkState {
             version: u32,
             graph: &'a TaskGraph,
             flow: &'a FlowSettings,
-            #[serde(skip_serializing_if = "<[crate::HostTask]>::is_empty")]
-            host_tasks: &'a [crate::HostTask],
             #[serde(skip_serializing_if = "Option::is_none")]
             floorplan: Option<&'a FloorplanResult>,
         }
@@ -100,14 +94,12 @@ impl WorkState {
             version,
             graph,
             flow,
-            host_tasks,
             floorplan: _,
         } = self;
         Snapshot {
             version: *version,
             graph,
             flow,
-            host_tasks,
             floorplan,
         }
     }
@@ -120,7 +112,6 @@ impl WorkState {
             version: VERSION,
             graph,
             flow: FlowSettings::default(),
-            host_tasks: Vec::new(),
             floorplan: None,
         }
     }

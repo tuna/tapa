@@ -30,10 +30,6 @@ pub(super) fn run_native(
     mut state: WorkState,
 ) -> Result<WorkState> {
     let (mut partition, mut projected) = synth_partition(args, &state.graph)?;
-    state.host_tasks = match &partition {
-        Some(partition) => partition.host_tasks(&state.graph)?,
-        None => Vec::new(),
-    };
     let (device, versal) = resolve_device_info(args, state.graph.target)?;
     if args.aie_place {
         let p = partition.as_mut().ok_or_else(|| {
@@ -157,6 +153,8 @@ fn synth_partition(
                     .into(),
             ));
         }
+        // Check the source-order schedule before starting the vendor tools.
+        partition.host_tasks(graph)?;
     }
     Ok((partition, projected))
 }
