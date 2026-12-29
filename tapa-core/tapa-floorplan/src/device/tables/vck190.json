@@ -21,10 +21,10 @@
             "pblock_ranges": [
                 "CLOCKREGION_X0Y1:CLOCKREGION_X4Y2"
             ],
-            "tags": [
-                "S_AXI_CONTROL",
-                "CLK_RST"
-            ],
+            "tags": {
+                "CLK_RST": null,
+                "S_AXI_CONTROL": null
+            },
             "x": 0,
             "y": 0
         },

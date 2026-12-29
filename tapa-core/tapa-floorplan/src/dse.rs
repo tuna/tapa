@@ -489,7 +489,7 @@ mod tests {
         let endpoints = device.slots.iter_mut().filter(|s| s.x == 0 && s.y != 1);
         for (vertex, slot) in graph.vertices.iter_mut().zip(endpoints) {
             vertex.required_tag = Some(vertex.name.clone());
-            slot.tags.push(vertex.name.clone());
+            slot.tags.insert(vertex.name.clone(), None);
         }
         let opts = PlanOptions {
             partition_strategy: PartitionStrategy::Flat,

@@ -315,13 +315,14 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
     let bottom = Coor::slot(0, 0);
     let top = Coor::slot(0, 1);
     let mut device = two_slot_golden_device();
-    device.slots[1].tags.push("HBM[7]".to_string());
-    device.anchors.push(DeviceAnchor {
-        tag: "HBM[7]".to_string(),
-        site: "NOC_NMU512_X2Y13".to_string(),
-        x_offset_quarters: 101,
-        y_offset_quarters: -50,
-    });
+    device.slots[1].tags.insert(
+        "HBM[7]".to_string(),
+        Some(DeviceAnchor {
+            site: "NOC_NMU512_X2Y13".to_string(),
+            x_offset_quarters: 101,
+            y_offset_quarters: -50,
+        }),
+    );
 
     // The reader may also occupy the full two-slot region.
     let terminal = graph.index_of("__tapa_bank_hbm_7").expect("bank terminal");

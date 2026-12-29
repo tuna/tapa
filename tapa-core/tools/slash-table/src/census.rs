@@ -202,7 +202,6 @@ impl Census {
         pblock: &str,
     ) -> Result<Device> {
         let mut slots = Vec::new();
-        let mut anchors = Vec::new();
         for (&y, slr) in &self.slrs {
             let mut pblock_ranges = Vec::with_capacity(slr.rows.len());
             let (&bottom, &first_span) = slr
@@ -216,19 +215,20 @@ impl Census {
                 y_span.1 = row;
                 pblock_ranges.push(format!("CLOCKREGION_X{min}Y{row}:CLOCKREGION_X{max}Y{row}"));
             }
-            let mut tags = Vec::new();
+            let mut tags = BTreeMap::new();
             for interface in interfaces {
                 if let (Some(tag), Some(location)) = (&interface.tag, &interface.location) {
                     if location.slr != y {
                         continue;
                     }
-                    tags.push(tag.clone());
-                    anchors.push(DeviceAnchor {
-                        tag: tag.clone(),
+                    let anchor = DeviceAnchor {
                         site: location.site.clone(),
                         x_offset_quarters: offset(location.clock_region_x, x_span, UNIT_DIST_X)?,
                         y_offset_quarters: offset(location.clock_region_y, y_span, UNIT_DIST_Y)?,
-                    });
+                    };
+                    if tags.insert(tag.clone(), Some(anchor)).is_some() {
+                        return Err(format!("duplicate interface tag {tag}").into());
+                    }
                 }
             }
             slots.push(Slot {
@@ -261,7 +261,6 @@ impl Census {
             noc_memory: Vec::new(),
             user_pblock_name: Some(pblock.to_owned()),
             slots,
-            anchors,
         })
     }
 }

@@ -605,7 +605,7 @@ mod tests {
 
         let mut absent = device.clone();
         for slot in &mut absent.slots {
-            slot.tags.retain(|tag| tag != "CLK_RST");
+            slot.tags.remove("CLK_RST");
         }
         assert_eq!(
             select_control_anchor(&absent, ControlInterface::default()).expect("optional anchor"),
@@ -613,7 +613,9 @@ mod tests {
         );
 
         let mut ambiguous = device.clone();
-        ambiguous.slots[0].tags.push("S_AXI_CONTROL".to_string());
+        ambiguous.slots[0]
+            .tags
+            .insert("S_AXI_CONTROL".to_string(), None);
         let error =
             select_control_anchor(&ambiguous, s_axi).expect_err("ambiguous anchor must fail");
         assert!(matches!(

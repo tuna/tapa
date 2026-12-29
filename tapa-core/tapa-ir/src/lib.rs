@@ -40,7 +40,7 @@ pub use clock::ClockPeriod;
 pub use connectivity::{
     DuplicateMemoryEndpoint, MemoryBank, MemoryBinding, MemoryBindings, MemoryEndpoint,
 };
-pub use error::ParseError;
+pub use error::{named_map, ParseError};
 pub use floorplan::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
     floorplanned_fifo_storage_depth, frame_channel_half_instance_names,

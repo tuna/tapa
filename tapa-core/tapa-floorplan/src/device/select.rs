@@ -360,20 +360,23 @@ mod tests {
     #[test]
     fn v80_models_hbm_physical_anchors() {
         let device = select_device("v80", None).expect("v80 resolves");
-        assert_eq!(device.anchors.len(), 69, "64 HBM, four DDR, and control");
+        assert_eq!(
+            device.anchors().count(),
+            69,
+            "64 HBM, four DDR, and control"
+        );
         let hbm_anchors = device
-            .anchors
-            .iter()
-            .filter(|anchor| anchor.tag.starts_with("HBM["))
+            .anchors()
+            .filter(|(tag, _)| tag.starts_with("HBM["))
             .collect::<Vec<_>>();
         assert_eq!(hbm_anchors.len(), 64);
-        for anchor in hbm_anchors {
+        for (tag, anchor) in hbm_anchors {
             let site_x = anchor
                 .site
                 .strip_prefix("NOC_NMU_HBM2E_X")
                 .and_then(|site| site.strip_suffix("Y0"))
                 .and_then(|x| x.parse::<u32>().ok())
-                .unwrap_or_else(|| panic!("invalid HBM site for {}: {}", anchor.tag, anchor.site));
+                .unwrap_or_else(|| panic!("invalid HBM site for {tag}: {}", anchor.site));
             let clock_region_x = match site_x {
                 0..=5 => 0,
                 6..=11 => 1,
@@ -389,10 +392,9 @@ mod tests {
             assert_eq!(
                 anchor.x_offset_quarters,
                 40 * i64::from(clock_region_x) - 180,
-                "{} is placed in CLOCK_REGION_X{clock_region_x}Y11",
-                anchor.tag,
+                "{tag} is placed in CLOCK_REGION_X{clock_region_x}Y11",
             );
-            assert_eq!(anchor.y_offset_quarters, 225, "{} is in Y11", anchor.tag);
+            assert_eq!(anchor.y_offset_quarters, 225, "{tag} is in Y11");
         }
         assert_eq!(
             device.anchor_position_quarters("HBM[0]"),
@@ -417,9 +419,8 @@ mod tests {
             ("S_AXI_CONTROL", "NOC_NSU512_X1Y15", Some((-60, 1125))),
         ] {
             let anchor = device
-                .anchors
-                .iter()
-                .find(|anchor| anchor.tag == tag)
+                .anchors()
+                .find_map(|(name, site)| (name == tag).then_some(site))
                 .unwrap_or_else(|| panic!("missing anchor {tag}"));
             assert_eq!(anchor.site, expected_site, "{tag}");
             assert_eq!(
@@ -634,7 +635,7 @@ mod tests {
             let key = &device.key;
             let mut seen = std::collections::BTreeSet::new();
             for slot in &device.slots {
-                for tag in &slot.tags {
+                for tag in slot.tags.keys() {
                     if !tag.ends_with(']') && !matches!(tag.as_str(), "CLK_RST" | "S_AXI_CONTROL") {
                         continue;
                     }

@@ -114,6 +114,8 @@ impl<'de, W: Deserialize<'de>, K: Ord, V: Deserialize<'de>> de::Visitor<'de>
     }
 }
 
+/// Deserialize a string-keyed map and reject duplicate entries before
+/// one declaration can silently replace another.
 pub fn named_map<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
     de: D,
 ) -> Result<BTreeMap<String, V>, D::Error> {

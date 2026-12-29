@@ -13,6 +13,8 @@
 //! * Per-slot `area` is the resources **available** after the platform shell
 //!   is subtracted; the usage limit derates it further at ILP time.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use tapa_ir::port::is_ascii_identifier;
 use tapa_ir::Area;
@@ -85,9 +87,10 @@ pub struct Slot {
     /// Wire-crossing budget on each boundary.
     #[serde(default)]
     pub wire_cap: DirCaps,
-    /// Slot tags such as `HBM[0]`, `DDR[0]`, `CLK_RST`.
-    #[serde(default)]
-    pub tags: Vec<String>,
+    /// Terminal tags and their optional physical sites. An unanchored tag
+    /// such as `CLK_RST` uses the slot centroid.
+    #[serde(default, deserialize_with = "tapa_ir::named_map")]
+    pub tags: BTreeMap<String, Option<DeviceAnchor>>,
     /// NoC master units (NMUs) a kernel port can enter the hard NoC through
     /// in this slot. Every port bound to one of the table's
     /// [`noc_memory`](Device::noc_memory) tags takes one in its task's slot;
@@ -140,8 +143,6 @@ pub(crate) struct Boundary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceAnchor {
-    /// Exact terminal tag consumed by the placement graph.
-    pub tag: String,
     /// Vivado site used to establish the terminal's physical location.
     pub site: String,
     /// Horizontal offset from the tagged slot centroid, in quarter units.
@@ -206,9 +207,6 @@ pub struct Device {
     pub user_pblock_name: Option<String>,
     /// All slots, one per grid cell.
     pub slots: Vec<Slot>,
-    /// Optional physical terminal locations that refine the centroid wire cost.
-    #[serde(default)]
-    pub anchors: Vec<DeviceAnchor>,
     /// Memory `sp` tags the platform reaches through the hard NoC from every
     /// slot, such as a Versal base platform's `DDR` and `LPDDR`. A port bound
     /// to one enters the NoC through an NMU beside its task wherever the task
@@ -298,7 +296,7 @@ pub enum DeviceValidationError {
          and slots that hold NoC master units"
     )]
     InvalidNocMemory(String),
-    /// A physical anchor does not refer to a unique tag on this device.
+    /// A tag with a physical site also appears on another slot.
     #[error("physical anchor `{tag}` must match exactly one slot tag (found {matches})")]
     InvalidAnchorTag {
         /// The terminal tag the physical site represents.
@@ -349,7 +347,7 @@ impl Device {
         // must record its platform or the planner's platform check no-ops.
         if self.platform_name.is_none() {
             for slot in &self.slots {
-                for tag in &slot.tags {
+                for tag in slot.tags.keys() {
                     if tag.parse::<tapa_ir::MemoryBank>().is_ok() {
                         return Err(DeviceValidationError::BankTagWithoutPlatform {
                             x: slot.x,
@@ -376,7 +374,7 @@ impl Device {
         // A tag pins logic to its slot. Reject impossible anchors before
         // checking pblocks so the planner can name the cause of infeasibility.
         for slot in self.slots.iter().filter(|slot| !slot.has_fabric()) {
-            if let Some(tag) = slot.tags.first() {
+            if let Some(tag) = slot.tags.keys().next() {
                 return Err(DeviceValidationError::AnchorTagWithoutCapacity {
                     x: slot.x,
                     y: slot.y,
@@ -439,18 +437,17 @@ impl Device {
     }
 
     fn validate_anchors(&self) -> Result<(), DeviceValidationError> {
-        let mut anchor_tags = std::collections::BTreeSet::new();
-        for anchor in &self.anchors {
-            let matches = self.slots_with_tag(&anchor.tag).count();
-            if matches != 1 || !anchor_tags.insert(anchor.tag.as_str()) {
+        for (tag, anchor) in self.anchors() {
+            let matches = self.slots_with_tag(tag).count();
+            if matches != 1 {
                 return Err(DeviceValidationError::InvalidAnchorTag {
-                    tag: anchor.tag.clone(),
+                    tag: tag.to_owned(),
                     matches,
                 });
             }
             if !valid_site_name(&anchor.site) {
                 return Err(DeviceValidationError::InvalidAnchorSite {
-                    tag: anchor.tag.clone(),
+                    tag: tag.to_owned(),
                     site: anchor.site.clone(),
                 });
             }
@@ -458,7 +455,7 @@ impl Device {
                 || anchor.y_offset_quarters.unsigned_abs() > (2 * UNIT_DIST_Y) as u64
             {
                 return Err(DeviceValidationError::AnchorOutsideSlot {
-                    tag: anchor.tag.clone(),
+                    tag: tag.to_owned(),
                 });
             }
         }
@@ -506,7 +503,7 @@ impl Device {
     pub fn slots_with_tag<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Slot> + 'a {
         self.slots
             .iter()
-            .filter(move |slot| slot.tags.iter().any(|candidate| candidate == tag))
+            .filter(move |slot| slot.tags.contains_key(tag))
     }
 
     /// Whether `bank` is one of the memories the platform reaches through
@@ -521,12 +518,23 @@ impl Device {
         (!self.noc_memory.contains(&tag)).then_some(tag)
     }
 
+    /// Terminal tags with a physical location within their slot.
+    pub fn anchors(&self) -> impl Iterator<Item = (&str, &DeviceAnchor)> {
+        self.slots
+            .iter()
+            .flat_map(|slot| &slot.tags)
+            .filter_map(|(name, anchor)| Some((name.as_str(), anchor.as_ref()?)))
+    }
+
     /// Physical anchor location in quarter units of the centroid metric.
     /// Returns `None` when the tag has no explicit site anchor.
     #[must_use]
     pub fn anchor_position_quarters(&self, tag: &str) -> Option<(i64, i64)> {
-        let anchor = self.anchors.iter().find(|anchor| anchor.tag == tag)?;
-        let (x, y) = centroid_quarters(self.slots_with_tag(tag).next()?.coor());
+        let (slot, anchor) = self
+            .slots
+            .iter()
+            .find_map(|slot| Some((slot, slot.tags.get(tag)?.as_ref()?)))?;
+        let (x, y) = centroid_quarters(slot.coor());
         Some((x + anchor.x_offset_quarters, y + anchor.y_offset_quarters))
     }
 
@@ -627,7 +635,7 @@ pub(crate) fn test_grid(key: &str, rows: u32, cols: u32) -> Device {
                 area: Area::default(),
                 pblock_ranges: Vec::new(),
                 wire_cap: DirCaps::default(),
-                tags: Vec::new(),
+                tags: BTreeMap::new(),
                 nmus: 0,
             });
         }
@@ -643,7 +651,6 @@ pub(crate) fn test_grid(key: &str, rows: u32, cols: u32) -> Device {
         usage_ceiling: None,
         noc_memory: Vec::new(),
         user_pblock_name: None,
-        anchors: Vec::new(),
         slots,
     }
 }
@@ -794,13 +801,14 @@ mod tests {
     #[test]
     fn device_validation_rejects_anchor_offsets_outside_the_slot() {
         let mut device = grid_2x2();
-        device.slots[0].tags.push("PORT".to_string());
-        device.anchors.push(DeviceAnchor {
-            tag: "PORT".to_string(),
-            site: "NOC_NMU512_X0Y0".to_string(),
-            x_offset_quarters: i64::MIN,
-            y_offset_quarters: 0,
-        });
+        device.slots[0].tags.insert(
+            "PORT".to_string(),
+            Some(DeviceAnchor {
+                site: "NOC_NMU512_X0Y0".to_string(),
+                x_offset_quarters: i64::MIN,
+                y_offset_quarters: 0,
+            }),
+        );
 
         assert_eq!(
             device.validate(),
@@ -813,7 +821,7 @@ mod tests {
     #[test]
     fn device_validation_requires_a_platform_for_bank_tags() {
         let mut device = grid_2x2();
-        device.slots[0].tags.push("DDR[0]".to_string());
+        device.slots[0].tags.insert("DDR[0]".to_string(), None);
         assert_eq!(
             device.validate(),
             Err(DeviceValidationError::BankTagWithoutPlatform {
@@ -830,8 +838,8 @@ mod tests {
 
         // Non-bank tags never require a platform.
         let mut device = grid_2x2();
-        device.slots[0].tags.push("CLK_RST".to_string());
-        device.slots[0].tags.push("HBM".to_string());
+        device.slots[0].tags.insert("CLK_RST".to_string(), None);
+        device.slots[0].tags.insert("HBM".to_string(), None);
         device
             .validate()
             .expect("SLR markers and control tags are not banks");
@@ -846,7 +854,9 @@ mod tests {
         let mut device = grid_2x2();
         device.platform_name = Some("shell".to_string());
         device.slots[0].area = tapa_ir::Area::default();
-        device.slots[0].tags.push("S_AXI_CONTROL".to_string());
+        device.slots[0]
+            .tags
+            .insert("S_AXI_CONTROL".to_string(), None);
         assert_eq!(
             device.validate(),
             Err(DeviceValidationError::AnchorTagWithoutCapacity {

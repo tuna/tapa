@@ -6641,6 +6641,7 @@ pub const fn tapa_ir::floorplanned_fifo_storage_depth(u32) -> u32
 pub fn tapa_ir::frame_channel_half_instance_names(&str) -> [alloc::string::String; 2]
 pub const fn tapa_ir::global_controller_instance_name() -> &'static str
 pub fn tapa_ir::local_controller_instance_name(&str) -> alloc::string::String
+pub fn tapa_ir::named_map<'de, D: serde_core::de::Deserializer<'de>, V: serde_core::de::Deserialize<'de>>(D) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, V>, <D as serde_core::de::Deserializer>::Error>
 pub fn tapa_ir::ring_count_plio(&str) -> alloc::string::String
 pub fn tapa_ir::ring_plio(&str) -> alloc::string::String
 pub fn tapa_ir::ring_registers(&str) -> [tapa_ir::graph::RingRegister; 3]

@@ -33,11 +33,11 @@
             "pblock_ranges": [
                 "CLOCKREGION_X0Y4:CLOCKREGION_X3Y7"
             ],
-            "tags": [
-                "DDR[1]",
-                "S_AXI_CONTROL",
-                "CLK_RST"
-            ],
+            "tags": {
+                "CLK_RST": null,
+                "DDR[1]": null,
+                "S_AXI_CONTROL": null
+            },
             "wire_cap": {
                 "north": 11520,
                 "south": 11520
@@ -91,9 +91,9 @@
             "pblock_ranges": [
                 "CLOCKREGION_X4Y0:CLOCKREGION_X7Y3"
             ],
-            "tags": [
-                "DDR[0]"
-            ],
+            "tags": {
+                "DDR[0]": null
+            },
             "wire_cap": {
                 "north": 11520
             },
@@ -129,9 +129,9 @@
             "pblock_ranges": [
                 "CLOCKREGION_X4Y8:CLOCKREGION_X7Y11"
             ],
-            "tags": [
-                "DDR[2]"
-            ],
+            "tags": {
+                "DDR[2]": null
+            },
             "wire_cap": {
                 "north": 11520,
                 "south": 11520
@@ -150,9 +150,9 @@
             "pblock_ranges": [
                 "CLOCKREGION_X4Y12:CLOCKREGION_X7Y15"
             ],
-            "tags": [
-                "DDR[3]"
-            ],
+            "tags": {
+                "DDR[3]": null
+            },
             "wire_cap": {
                 "south": 11520
             },

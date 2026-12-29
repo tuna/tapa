@@ -1,420 +1,4 @@
 {
-    "anchors": [
-        {
-            "site": "NOC_NMU_HBM2E_X2Y0",
-            "tag": "HBM[0]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X3Y0",
-            "tag": "HBM[1]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X1Y0",
-            "tag": "HBM[2]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X0Y0",
-            "tag": "HBM[3]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X4Y0",
-            "tag": "HBM[4]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X5Y0",
-            "tag": "HBM[5]",
-            "x_offset_quarters": -180,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X6Y0",
-            "tag": "HBM[6]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X7Y0",
-            "tag": "HBM[7]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X10Y0",
-            "tag": "HBM[8]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X11Y0",
-            "tag": "HBM[9]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X8Y0",
-            "tag": "HBM[10]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X9Y0",
-            "tag": "HBM[11]",
-            "x_offset_quarters": -140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X12Y0",
-            "tag": "HBM[12]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X13Y0",
-            "tag": "HBM[13]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X15Y0",
-            "tag": "HBM[14]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X14Y0",
-            "tag": "HBM[15]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X19Y0",
-            "tag": "HBM[16]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X18Y0",
-            "tag": "HBM[17]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X17Y0",
-            "tag": "HBM[18]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X16Y0",
-            "tag": "HBM[19]",
-            "x_offset_quarters": -100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X20Y0",
-            "tag": "HBM[20]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X21Y0",
-            "tag": "HBM[21]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X22Y0",
-            "tag": "HBM[22]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X23Y0",
-            "tag": "HBM[23]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X27Y0",
-            "tag": "HBM[24]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X26Y0",
-            "tag": "HBM[25]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X24Y0",
-            "tag": "HBM[26]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X25Y0",
-            "tag": "HBM[27]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X29Y0",
-            "tag": "HBM[28]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X28Y0",
-            "tag": "HBM[29]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X31Y0",
-            "tag": "HBM[30]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X30Y0",
-            "tag": "HBM[31]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X35Y0",
-            "tag": "HBM[32]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X34Y0",
-            "tag": "HBM[33]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X33Y0",
-            "tag": "HBM[34]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X32Y0",
-            "tag": "HBM[35]",
-            "x_offset_quarters": -20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X37Y0",
-            "tag": "HBM[36]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X36Y0",
-            "tag": "HBM[37]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X39Y0",
-            "tag": "HBM[38]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X38Y0",
-            "tag": "HBM[39]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X43Y0",
-            "tag": "HBM[40]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X42Y0",
-            "tag": "HBM[41]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X41Y0",
-            "tag": "HBM[42]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X40Y0",
-            "tag": "HBM[43]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X44Y0",
-            "tag": "HBM[44]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X45Y0",
-            "tag": "HBM[45]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X47Y0",
-            "tag": "HBM[46]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X46Y0",
-            "tag": "HBM[47]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X51Y0",
-            "tag": "HBM[48]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X50Y0",
-            "tag": "HBM[49]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X48Y0",
-            "tag": "HBM[50]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X49Y0",
-            "tag": "HBM[51]",
-            "x_offset_quarters": 60,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X52Y0",
-            "tag": "HBM[52]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X53Y0",
-            "tag": "HBM[53]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X55Y0",
-            "tag": "HBM[54]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X54Y0",
-            "tag": "HBM[55]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X58Y0",
-            "tag": "HBM[56]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X59Y0",
-            "tag": "HBM[57]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X57Y0",
-            "tag": "HBM[58]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X56Y0",
-            "tag": "HBM[59]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X61Y0",
-            "tag": "HBM[60]",
-            "x_offset_quarters": 140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X60Y0",
-            "tag": "HBM[61]",
-            "x_offset_quarters": 140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X63Y0",
-            "tag": "HBM[62]",
-            "x_offset_quarters": 140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU_HBM2E_X62Y0",
-            "tag": "HBM[63]",
-            "x_offset_quarters": 140,
-            "y_offset_quarters": 225
-        },
-        {
-            "site": "NOC_NMU512_X3Y15",
-            "tag": "DDR[0]",
-            "x_offset_quarters": 100,
-            "y_offset_quarters": -75
-        },
-        {
-            "site": "NOC_NMU512_X2Y12",
-            "tag": "DDR[1]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 200
-        },
-        {
-            "site": "NOC_NMU512_X2Y17",
-            "tag": "DDR[2]",
-            "x_offset_quarters": 20,
-            "y_offset_quarters": 75
-        },
-        {
-            "site": "NOC_NMU512_X1Y17",
-            "tag": "DDR[3]",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": 75
-        },
-        {
-            "site": "NOC_NSU512_X1Y15",
-            "tag": "S_AXI_CONTROL",
-            "x_offset_quarters": -60,
-            "y_offset_quarters": -75
-        }
-    ],
     "cols": 1,
     "key": "v80_service",
     "part_num": "xcv80-lsva4737-2MHP-e-S",
@@ -433,7 +17,7 @@
             "pblock_ranges": [
                 "CLOCKREGION_X0Y0:CLOCKREGION_X0Y0"
             ],
-            "tags": [],
+            "tags": {},
             "wire_cap": {
                 "north": 18870
             },
@@ -451,9 +35,13 @@
             "pblock_ranges": [
                 "CLOCKREGION_X0Y5:CLOCKREGION_X9Y7"
             ],
-            "tags": [
-                "DDR[1]"
-            ],
+            "tags": {
+                "DDR[1]": {
+                    "site": "NOC_NMU512_X2Y12",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 200
+                }
+            },
             "wire_cap": {
                 "north": 18870,
                 "south": 18870
@@ -473,77 +61,349 @@
                 "CLOCKREGION_X0Y8:CLOCKREGION_X9Y10",
                 "CLOCKREGION_X0Y11:CLOCKREGION_X8Y11"
             ],
-            "tags": [
-                "DDR[0]",
-                "DDR[2]",
-                "DDR[3]",
-                "HBM",
-                "HBM[0]",
-                "HBM[1]",
-                "HBM[2]",
-                "HBM[3]",
-                "HBM[4]",
-                "HBM[5]",
-                "HBM[6]",
-                "HBM[7]",
-                "HBM[8]",
-                "HBM[9]",
-                "HBM[10]",
-                "HBM[11]",
-                "HBM[12]",
-                "HBM[13]",
-                "HBM[14]",
-                "HBM[15]",
-                "HBM[16]",
-                "HBM[17]",
-                "HBM[18]",
-                "HBM[19]",
-                "HBM[20]",
-                "HBM[21]",
-                "HBM[22]",
-                "HBM[23]",
-                "HBM[24]",
-                "HBM[25]",
-                "HBM[26]",
-                "HBM[27]",
-                "HBM[28]",
-                "HBM[29]",
-                "HBM[30]",
-                "HBM[31]",
-                "HBM[32]",
-                "HBM[33]",
-                "HBM[34]",
-                "HBM[35]",
-                "HBM[36]",
-                "HBM[37]",
-                "HBM[38]",
-                "HBM[39]",
-                "HBM[40]",
-                "HBM[41]",
-                "HBM[42]",
-                "HBM[43]",
-                "HBM[44]",
-                "HBM[45]",
-                "HBM[46]",
-                "HBM[47]",
-                "HBM[48]",
-                "HBM[49]",
-                "HBM[50]",
-                "HBM[51]",
-                "HBM[52]",
-                "HBM[53]",
-                "HBM[54]",
-                "HBM[55]",
-                "HBM[56]",
-                "HBM[57]",
-                "HBM[58]",
-                "HBM[59]",
-                "HBM[60]",
-                "HBM[61]",
-                "HBM[62]",
-                "HBM[63]",
-                "S_AXI_CONTROL"
-            ],
+            "tags": {
+                "DDR[0]": {
+                    "site": "NOC_NMU512_X3Y15",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": -75
+                },
+                "DDR[2]": {
+                    "site": "NOC_NMU512_X2Y17",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 75
+                },
+                "DDR[3]": {
+                    "site": "NOC_NMU512_X1Y17",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 75
+                },
+                "HBM": null,
+                "HBM[0]": {
+                    "site": "NOC_NMU_HBM2E_X2Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[10]": {
+                    "site": "NOC_NMU_HBM2E_X8Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[11]": {
+                    "site": "NOC_NMU_HBM2E_X9Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[12]": {
+                    "site": "NOC_NMU_HBM2E_X12Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[13]": {
+                    "site": "NOC_NMU_HBM2E_X13Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[14]": {
+                    "site": "NOC_NMU_HBM2E_X15Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[15]": {
+                    "site": "NOC_NMU_HBM2E_X14Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[16]": {
+                    "site": "NOC_NMU_HBM2E_X19Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[17]": {
+                    "site": "NOC_NMU_HBM2E_X18Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[18]": {
+                    "site": "NOC_NMU_HBM2E_X17Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[19]": {
+                    "site": "NOC_NMU_HBM2E_X16Y0",
+                    "x_offset_quarters": -100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[1]": {
+                    "site": "NOC_NMU_HBM2E_X3Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[20]": {
+                    "site": "NOC_NMU_HBM2E_X20Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[21]": {
+                    "site": "NOC_NMU_HBM2E_X21Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[22]": {
+                    "site": "NOC_NMU_HBM2E_X22Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[23]": {
+                    "site": "NOC_NMU_HBM2E_X23Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[24]": {
+                    "site": "NOC_NMU_HBM2E_X27Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[25]": {
+                    "site": "NOC_NMU_HBM2E_X26Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[26]": {
+                    "site": "NOC_NMU_HBM2E_X24Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[27]": {
+                    "site": "NOC_NMU_HBM2E_X25Y0",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[28]": {
+                    "site": "NOC_NMU_HBM2E_X29Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[29]": {
+                    "site": "NOC_NMU_HBM2E_X28Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[2]": {
+                    "site": "NOC_NMU_HBM2E_X1Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[30]": {
+                    "site": "NOC_NMU_HBM2E_X31Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[31]": {
+                    "site": "NOC_NMU_HBM2E_X30Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[32]": {
+                    "site": "NOC_NMU_HBM2E_X35Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[33]": {
+                    "site": "NOC_NMU_HBM2E_X34Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[34]": {
+                    "site": "NOC_NMU_HBM2E_X33Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[35]": {
+                    "site": "NOC_NMU_HBM2E_X32Y0",
+                    "x_offset_quarters": -20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[36]": {
+                    "site": "NOC_NMU_HBM2E_X37Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[37]": {
+                    "site": "NOC_NMU_HBM2E_X36Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[38]": {
+                    "site": "NOC_NMU_HBM2E_X39Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[39]": {
+                    "site": "NOC_NMU_HBM2E_X38Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[3]": {
+                    "site": "NOC_NMU_HBM2E_X0Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[40]": {
+                    "site": "NOC_NMU_HBM2E_X43Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[41]": {
+                    "site": "NOC_NMU_HBM2E_X42Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[42]": {
+                    "site": "NOC_NMU_HBM2E_X41Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[43]": {
+                    "site": "NOC_NMU_HBM2E_X40Y0",
+                    "x_offset_quarters": 20,
+                    "y_offset_quarters": 225
+                },
+                "HBM[44]": {
+                    "site": "NOC_NMU_HBM2E_X44Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[45]": {
+                    "site": "NOC_NMU_HBM2E_X45Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[46]": {
+                    "site": "NOC_NMU_HBM2E_X47Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[47]": {
+                    "site": "NOC_NMU_HBM2E_X46Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[48]": {
+                    "site": "NOC_NMU_HBM2E_X51Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[49]": {
+                    "site": "NOC_NMU_HBM2E_X50Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[4]": {
+                    "site": "NOC_NMU_HBM2E_X4Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[50]": {
+                    "site": "NOC_NMU_HBM2E_X48Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[51]": {
+                    "site": "NOC_NMU_HBM2E_X49Y0",
+                    "x_offset_quarters": 60,
+                    "y_offset_quarters": 225
+                },
+                "HBM[52]": {
+                    "site": "NOC_NMU_HBM2E_X52Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[53]": {
+                    "site": "NOC_NMU_HBM2E_X53Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[54]": {
+                    "site": "NOC_NMU_HBM2E_X55Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[55]": {
+                    "site": "NOC_NMU_HBM2E_X54Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[56]": {
+                    "site": "NOC_NMU_HBM2E_X58Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[57]": {
+                    "site": "NOC_NMU_HBM2E_X59Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[58]": {
+                    "site": "NOC_NMU_HBM2E_X57Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[59]": {
+                    "site": "NOC_NMU_HBM2E_X56Y0",
+                    "x_offset_quarters": 100,
+                    "y_offset_quarters": 225
+                },
+                "HBM[5]": {
+                    "site": "NOC_NMU_HBM2E_X5Y0",
+                    "x_offset_quarters": -180,
+                    "y_offset_quarters": 225
+                },
+                "HBM[60]": {
+                    "site": "NOC_NMU_HBM2E_X61Y0",
+                    "x_offset_quarters": 140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[61]": {
+                    "site": "NOC_NMU_HBM2E_X60Y0",
+                    "x_offset_quarters": 140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[62]": {
+                    "site": "NOC_NMU_HBM2E_X63Y0",
+                    "x_offset_quarters": 140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[63]": {
+                    "site": "NOC_NMU_HBM2E_X62Y0",
+                    "x_offset_quarters": 140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[6]": {
+                    "site": "NOC_NMU_HBM2E_X6Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[7]": {
+                    "site": "NOC_NMU_HBM2E_X7Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[8]": {
+                    "site": "NOC_NMU_HBM2E_X10Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "HBM[9]": {
+                    "site": "NOC_NMU_HBM2E_X11Y0",
+                    "x_offset_quarters": -140,
+                    "y_offset_quarters": 225
+                },
+                "S_AXI_CONTROL": {
+                    "site": "NOC_NSU512_X1Y15",
+                    "x_offset_quarters": -60,
+                    "y_offset_quarters": -75
+                }
+            },
             "wire_cap": {
                 "south": 18870
             },

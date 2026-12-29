@@ -157,11 +157,17 @@ constrain placement. The planner checks the selected classes in solver
 order, regardless of their order in the table. Omitting the field selects
 all five classes (`lut`, `ff`, `dsp`, `bram_18k` and `uram`).
 
-Device tables give each slot a grid column and row. The planner derives
-a region's center from its opposite corners using 100 units per column
-and 150 per row. `device::model::centroid_quarters` returns the center in
-quarter units so site offsets and region centers share a scale. The
-objective doubles the vertical distance before weighting by wire count.
+Device tables give each slot a grid column and row. Each slot's `tags`
+map associates a terminal with its physical site and offsets, or with
+`null` for the slot center. A tag with a site must identify one slot.
+Repeated keys in a slot are invalid. A family tag such as `HBM` can
+appear without a site on multiple slots.
+
+The planner derives a region's center from its opposite corners using
+100 units per column and 150 per row. The `centroid_quarters` function
+in `device::model` returns the center in quarter units so site offsets and
+region centers share a scale. The objective doubles the vertical distance
+before weighting by wire count.
 
 Floorplanning borrows the checkpoint graph or the PL part of a mixed
 design and shares one flat projection and one set of parsed HLS modules
