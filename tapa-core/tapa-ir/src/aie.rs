@@ -143,7 +143,7 @@ impl AiePortKind {
             Self::Memory(memory) => (&[][..], Some(memory)),
         };
         let pins = memory.into_iter().flat_map(AieMemoryPort::pins).flatten();
-        channels.iter().copied().chain(pins.map(|(_, i)| i))
+        channels.iter().copied().chain(pins.map(|(.., i)| i))
     }
 }
 
@@ -201,17 +201,17 @@ impl AieMemoryPort {
     #[must_use]
     pub fn channels(&self) -> [Option<(usize, bool)>; 4] {
         self.pins()
-            .map(|pin| pin.map(|(pin, i)| (i, pin.cat.is_output_stream())))
+            .map(|pin| pin.map(|(_, pin, i)| (i, pin.cat.is_output_stream())))
     }
 
-    fn pins(&self) -> [Option<(MoverPort, usize)>; 4] {
+    fn pins(&self) -> [Option<(&String, MoverPort, usize)>; 4] {
         let reads = self.reads.as_ref();
         let writes = self.writes.as_ref();
         [
-            reads.map(|r| (REQUESTS, r.requests)),
-            reads.map(|r| (DATA, r.data)),
-            writes.map(|w| (REQUESTS, w.requests)),
-            writes.and_then(|w| w.responses).map(|i| (RESPONSES, i)),
+            reads.map(|r| (&r.mover, REQUESTS, r.requests)),
+            reads.map(|r| (&r.mover, DATA, r.data)),
+            writes.map(|w| (&w.mover, REQUESTS, w.requests)),
+            writes.and_then(|w| w.responses.map(|i| (&w.mover, RESPONSES, i))),
         ]
     }
 }
@@ -630,7 +630,7 @@ impl AiePartition {
             let [read_requests, read_data, write_requests, write_responses] =
                 memory.pins().map(|channel| {
                     channel
-                        .map(|(pin, i)| self.memory_plio(pin, i).map(|(s, _)| s.name.clone()))
+                        .map(|(_, pin, i)| self.memory_plio(pin, i).map(|(s, _)| s.name.clone()))
                         .transpose()
                 });
             memories.entry(kernel).or_default().push(MemoryCrossing {
@@ -964,15 +964,10 @@ impl AiePartition {
         memory: &AieMemoryPort,
     ) -> Result<(), AieError> {
         let [read, data, write, responses] = memory.pins();
-        let reads = memory
-            .reads
-            .as_ref()
-            .map(|r| ("reads", &r.mover, [read, data]));
-        let writes = memory
-            .writes
-            .as_ref()
-            .map(|w| ("writes", &w.mover, [write, responses]));
-        for (direction, mover_name, pins) in reads.into_iter().chain(writes) {
+        for (direction, requests, reply) in [("reads", read, data), ("writes", write, responses)] {
+            let Some((mover_name, ..)) = requests else {
+                continue;
+            };
             let calls = top.tasks.entry(mover_name.clone()).or_default();
             let endpoint = EndpointRef(
                 mover_name.clone(),
@@ -980,10 +975,10 @@ impl AiePartition {
             );
             let mut args =
                 BTreeMap::from([(MEM.name.to_string(), Arg::named(&memory.memory, MEM.cat))]);
-            for (pin, index) in pins.into_iter().flatten() {
+            for (_, pin, index) in [requests, reply].into_iter().flatten() {
                 let (stream, width) = self.memory_plio(pin, index)?;
                 let pl_port = pin.resolve(graph, mover_name, stream.words * u32::BITS)?;
-                let input = pin.cat.is_output_stream();
+                let input = pl_port.cat.is_output_stream();
                 let name = &stream.name;
                 top.ports.push(plio_port(
                     name.to_owned(),
@@ -992,7 +987,7 @@ impl AiePartition {
                     pl_port.width,
                     width,
                 ));
-                args.insert(pin.name.to_string(), Arg::named(name, pl_port.cat));
+                args.insert(pl_port.name.clone(), Arg::named(name, pl_port.cat));
                 // Codegen gives the port its AXIS interface through an
                 // external FIFO, as for any PLIO of the projection.
                 top.fifos.insert(
