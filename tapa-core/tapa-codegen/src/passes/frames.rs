@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use tapa_ir::port::rtl_array_name;
-use tapa_ir::{frame_channel_half_instance_names, FifoBindings};
+use tapa_ir::{frame_channel_half_instance_names, FifoBindings, FrameChannel};
 use tapa_protocol::{
     frame_address_width, frame_signals, stream_ports, PortDir, StreamPort, FRAME_BANK_BITS,
     ISTREAM_PORTS, OSTREAM_PORTS,
@@ -28,20 +28,11 @@ use tapa_rtl::BuilderError;
 use crate::error::CodegenError;
 use crate::state::{Interfaces, ModulePorts};
 
-/// One frame channel: its shape, and the widths of its memory.
-pub(super) struct FrameChannel {
-    shape: tapa_ir::FrameChannel,
-    pub(super) data_width: u32,
-    addr_width: u32,
-    /// Element side of the channel, including the end-of-transmission bit.
-    pub(super) copy_width: u32,
-}
-
 /// Only the writer owns the frame data input and only the reader
 /// owns the data output. The other spelling can belong to a scalar.
 pub(super) fn frame_views<'g>(
     fifo: &FifoBindings<'g>,
-    shape: tapa_ir::FrameChannel,
+    shape: FrameChannel,
 ) -> [Option<tapa_ir::PortBinding<'g>>; 2] {
     [
         fifo.producer.filter(|_| shape.producer_view),
@@ -53,18 +44,16 @@ pub(super) fn frame_pin(module: &ModulePorts<'_>, formal: &str, suffix: &str) ->
     module.pin_width(&[rtl_array_name(formal).as_ref(), suffix].concat())
 }
 
-/// The copy stream and both memory ports share a single payload width.
-pub(super) fn frame_channel(
+/// Validate the banks and address width of local and forwarded views.
+pub(super) fn frame_layout(
     modules: &Interfaces<'_>,
     views: &tapa_ir::graph::ForwardedPorts<'_, '_>,
-    wires: &super::WireNames<'_>,
     fifo_name: &str,
     fifo: &FifoBindings<'_>,
-) -> Result<Option<FrameChannel>, CodegenError> {
+) -> Result<Option<(FrameChannel, u32)>, CodegenError> {
     let Some(shape) = fifo.frame else {
         return Ok(None);
     };
-    let copy_width = wires.streams[fifo_name].width;
     let invalid = |problem| CodegenError::FrameChannel {
         fifo: fifo_name.to_owned(),
         problem,
@@ -101,12 +90,8 @@ pub(super) fn frame_channel(
             }
         }
     }
-    Ok(Some(FrameChannel {
-        shape,
-        data_width: copy_width - 1,
-        addr_width: address.unwrap_or_else(|| frame_address_width(shape.frame)),
-        copy_width,
-    }))
+    let width = address.unwrap_or_else(|| frame_address_width(shape.frame));
+    Ok(Some((shape, width)))
 }
 
 fn side(writes: bool) -> &'static str {
@@ -125,8 +110,8 @@ pub(super) fn frame_wire<'a>(base: &'a str, writes: bool, suffix: &'a str) -> [&
 /// The two views describe the producer and consumer sides of this
 /// instance, whether it holds the whole channel or a single half.
 fn frame_instance(
-    base: &str,
-    channel: &FrameChannel,
+    private: &super::PrivateStream,
+    (shape, addr_width): (FrameChannel, u32),
     instance: &str,
     views: [bool; 2],
     elements: &str,
@@ -147,22 +132,22 @@ fn frame_instance(
     for (view, writes) in views.into_iter().zip([true, false]) {
         for &(suffix, dir, signal) in frame_signals(writes) {
             if suffix != "_release_din" {
-                let wire = view.then(|| frame_wire(base, writes, suffix).concat());
-                let width = signal.width(channel.data_width, channel.addr_width);
+                let wire = view.then(|| frame_wire(&private.stream, writes, suffix).concat());
+                let width = signal.width(private.payload_width(), addr_width);
                 connect(side(writes), wire, suffix, dir, width);
             }
         }
         for pin in stream_ports(writes) {
             let wire = (!view).then(|| [elements, pin.suffix].concat());
-            let width = pin.width(channel.copy_width);
+            let width = pin.width(private.width);
             connect("if", wire, pin.suffix, pin.direction, width);
         }
     }
     storage.with_params(vec![
-        ParamArg::int("DATA_WIDTH", channel.data_width),
-        ParamArg::int("FRAME", channel.shape.frame),
-        ParamArg::int("BANKS", channel.shape.banks),
-        ParamArg::int("ADDR_WIDTH", channel.addr_width),
+        ParamArg::int("DATA_WIDTH", private.payload_width()),
+        ParamArg::int("FRAME", shape.frame),
+        ParamArg::int("BANKS", shape.banks),
+        ParamArg::int("ADDR_WIDTH", addr_width),
         ParamArg::int("BANK_WIDTH", FRAME_BANK_BITS),
         ParamArg::int("W_VIEW", views[0]),
         ParamArg::int("R_VIEW", views[1]),
@@ -175,47 +160,46 @@ fn frame_instance(
 pub(super) fn instantiate_frame_channel(
     mm: &mut Declarations<'_>,
     wires: &mut Vec<(String, u32)>,
-    (name, private): (&str, Option<&str>),
-    channel: &FrameChannel,
+    (name, private): (&str, &super::PrivateStream),
+    layout @ (shape, addr_width): (FrameChannel, u32),
     split: bool,
 ) {
-    let base = rtl_array_name(private.unwrap_or(name));
+    let base = private.stream.as_str();
     let elements = |wires: &mut Vec<_>, base: &str, pins: &[StreamPort]| {
-        wires.extend(super::fifos::stream_wires(base, channel.copy_width, pins));
+        wires.extend(super::fifos::stream_wires(base, private.width, pins));
     };
-    let views = [channel.shape.producer_view, channel.shape.consumer_view];
+    let views = [shape.producer_view, shape.consumer_view];
     for (view, writes) in views.into_iter().zip([true, false]) {
         if !view {
             if !split {
-                elements(wires, &base, stream_ports(writes));
+                elements(wires, base, stream_ports(writes));
             }
             continue;
         }
         for &(suffix, _, signal) in frame_signals(writes) {
-            let width = signal.width(channel.data_width, channel.addr_width);
-            wires.push((frame_wire(&base, writes, suffix).concat(), width));
+            let width = signal.width(private.payload_width(), addr_width);
+            wires.push((frame_wire(base, writes, suffix).concat(), width));
         }
     }
-    let instance = |instance, views, wires| frame_instance(&base, channel, instance, views, wires);
+    let instance = |instance, views, wires| frame_instance(private, layout, instance, views, wires);
     if !split {
         let storage = format!("{}_fifo", rtl_array_name(name));
-        mm.add_instance(instance(&storage, views, &base));
+        mm.add_instance(instance(&storage, views, base));
         return;
     }
-    elements(wires, &base, OSTREAM_PORTS);
-    elements(wires, &base, ISTREAM_PORTS);
+    elements(wires, base, OSTREAM_PORTS);
+    elements(wires, base, ISTREAM_PORTS);
     let owners = frame_channel_half_instance_names(name);
-    let renamed = private.map(frame_channel_half_instance_names);
-    let [send, recv] = renamed.as_ref().unwrap_or(&owners);
+    let [send, recv] = &frame_channel_half_instance_names(base);
     if views[0] {
         mm.add_instance(instance(&owners[0], [true, false], send));
         elements(wires, send, ISTREAM_PORTS);
-        join_streams(mm, send, &base);
+        join_streams(mm, send, base);
     }
     if views[1] {
         mm.add_instance(instance(&owners[1], [false, true], recv));
         elements(wires, recv, OSTREAM_PORTS);
-        join_streams(mm, &base, recv);
+        join_streams(mm, base, recv);
     }
 }
 

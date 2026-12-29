@@ -60,7 +60,7 @@ pub(super) fn instantiate_rings(
         let key = ring.port.as_str();
         let channel = wires.bindings.get(key).zip(wires.streams.get(key));
         let width = match channel {
-            Some((_, private)) => private.width - 1,
+            Some((_, private)) => private.payload_width(),
             None if graph.tasks[&graph.top].fifos.contains_key(&ring.port) => {
                 return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
             }

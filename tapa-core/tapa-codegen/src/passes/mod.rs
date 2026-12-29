@@ -141,6 +141,12 @@ struct PrivateStream {
     rename_storage: bool,
 }
 
+impl PrivateStream {
+    fn payload_width(&self) -> u32 {
+        self.width - 1
+    }
+}
+
 /// Children and queues have independent, deterministic ordinals within
 /// the private namespace. Neither depends on the length or spelling of
 /// identifiers in the source.

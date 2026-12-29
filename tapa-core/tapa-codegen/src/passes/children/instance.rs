@@ -15,7 +15,9 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, child_memory_interface, m_axi, passthrough, WireNames};
+use crate::passes::{
+    async_mmap, child_memory_interface, m_axi, passthrough, PrivateStream, WireNames,
+};
 use crate::rtl_state::{child_memory_channels, Connections};
 use crate::state::ModulePorts;
 
@@ -89,7 +91,7 @@ impl ChildInstance<'_, '_> {
                 Some(_) => sanitize_array_name(parent),
             };
             let width = fifo
-                .map(|f| f.width - 1)
+                .map(PrivateStream::payload_width)
                 .or_else(|| Some(binding?.port?.width));
             // A relay replaces its old FIFO pins. Only the leaf's
             // declarations describe the physical memory interface.
