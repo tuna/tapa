@@ -38,8 +38,8 @@ pub struct KernelXmlPort {
     /// emitting the AXIS dataWidth attribute.
     pub width: u32,
     /// Optional interface name override, excluding the `m_axi_` prefix.
-    /// Streams and memory default to `name`, scalars to the control interface.
-    /// Explicit registers always use the control interface. Memory arguments
+    /// Streams and memory default to `name`. Scalars accept an empty override
+    /// or `s_axi_control`. Explicit registers use that control port. Memory arguments
     /// can share one bundle by naming the same interface with the same data
     /// width. Each AXI stream has one binding. Names that collide only
     /// after sanitization are rejected.
@@ -56,39 +56,25 @@ pub struct KernelXmlArgs {
 
 impl KernelXmlPort {
     fn interface(&self) -> &str {
-        if !self.port.is_empty() {
-            &self.port
-        } else if self.category == PortCategory::Scalar {
-            S_AXI_NAME
-        } else {
+        if self.port.is_empty() {
             &self.name
+        } else {
+            &self.port
         }
     }
 
-    fn compiled_port(&self) -> Cow<'_, str> {
-        match self.category {
-            PortCategory::Register { .. } => S_AXI_NAME.into(),
-            PortCategory::MAxi => {
-                let base = tapa_ir::port::rtl_array_name(self.interface());
-                format!("{M_AXI_PREFIX}{base}").into()
-            }
-            _ => self.interface().into(),
-        }
-    }
-
-    fn check_alias(&self, alias: &Self) -> Result<()> {
+    fn check_alias(&self, alias: &Self, port: &str) -> Result<()> {
         if self.interface() != alias.interface() {
             return Err(XilinxError::KernelXml(format!(
-                "M-AXI interfaces `{}` and `{}` both compile to `{}`",
+                "M-AXI interfaces `{}` and `{}` both compile to `{port}`",
                 self.interface(),
-                alias.interface(),
-                self.compiled_port()
+                alias.interface()
             )));
         }
         if self.width != alias.width {
             return Err(XilinxError::KernelXml(format!(
-                "M-AXI interface `{}` has conflicting data widths: `{}` uses {} bits, `{}` uses {} bits",
-                self.compiled_port(), self.name, self.width, alias.name, alias.width
+                "M-AXI interface `{port}` has conflicting data widths: `{}` uses {} bits, `{}` uses {} bits",
+                self.name, self.width, alias.name, alias.width
             )));
         }
         Ok(())
@@ -152,42 +138,53 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     let mut args = Vec::with_capacity(kernel.ports.len());
     // HLS starts after four control registers. Each host argument takes
     // its data words followed by one reserved word, including the last.
-    let register_span = |size: u64| size + 4;
     let mut next = 0x10;
-    let mut allocate = |size: u64| {
-        let offset = next;
-        next += register_span(size);
-        offset
-    };
     for source in &kernel.ports {
-        let width = u64::from(source.width);
-        let (size_bytes, host_size_bytes, offset_bytes, interface_width) = match source.category {
-            PortCategory::Scalar => {
-                // HLS gives an 80-bit scalar three data words, but its host
-                // object occupies a power of two bytes (16 for tapa::u<80>).
-                let host_size = width.div_ceil(8).max(1).next_power_of_two();
-                let size = width.div_ceil(32).max(1) * 4;
-                (size, host_size, allocate(size), None)
+        use PortCategory::{IStream, MAxi, OStream, Register, Scalar};
+        let (port, interface_width) = match source.category {
+            Scalar if !source.port.is_empty() && source.port != S_AXI_NAME => {
+                return Err(XilinxError::KernelXml(format!(
+                    "scalar `{}` selects `{}` but the control port is `{S_AXI_NAME}`",
+                    source.name, source.port
+                )));
             }
-            PortCategory::MAxi => (8, 8, allocate(8), Some(source.width)),
-            PortCategory::Register { offset } => {
-                let host_size = width / 8;
-                let size = host_size.max(4);
-                (size, host_size, offset, None)
+            Scalar | Register { .. } => (S_AXI_NAME.into(), None),
+            MAxi => {
+                let base = tapa_ir::port::rtl_array_name(source.interface());
+                (format!("{M_AXI_PREFIX}{base}").into(), Some(source.width))
             }
-            PortCategory::IStream | PortCategory::OStream => {
+            IStream | OStream => {
                 let data_width = axis_data_width(source.width).ok_or_else(|| {
                     XilinxError::KernelXml(format!(
                         "byte-aligned AXI4-Stream width for `{}` ({} bits) exceeds u32",
                         source.name, source.width
                     ))
                 })?;
-                (8, 8, 0, Some(data_width))
+                (source.interface().into(), Some(data_width))
+            }
+        };
+        let (size_bytes, host_size_bytes) = if interface_width.is_some() {
+            (8, 8)
+        } else {
+            // HLS allocates words, while the host passes a power-of-two object.
+            let width = u64::from(source.width);
+            (
+                width.div_ceil(32).max(1) * 4,
+                width.div_ceil(8).max(1).next_power_of_two(),
+            )
+        };
+        let offset_bytes = match source.category {
+            Register { offset } => offset,
+            IStream | OStream => 0,
+            Scalar | MAxi => {
+                let offset = next;
+                next += size_bytes + 4;
+                offset
             }
         };
         args.push(XmlArg {
             source,
-            port: source.compiled_port(),
+            port,
             interface_width,
             size_bytes,
             offset_bytes,
@@ -230,7 +227,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
                 arg.port, previous, kernel.ports[*previous].name, id, arg.source.name
             )));
         }
-        first.check_alias(arg.source)?;
+        first.check_alias(arg.source, &arg.port)?;
         *previous = id;
         arg.interface_width = None;
     }
@@ -554,6 +551,17 @@ mod tests {
                 arg.source.name
             );
         }
+        // Fixing the HLS offsets must not change either register or host sizes.
+        let mut explicit = args.clone();
+        for source in &mut explicit.ports[1..] {
+            source.category = PortCategory::Register {
+                offset: u64::from(offsets[&source.name]),
+            };
+        }
+        assert_eq!(
+            emit_kernel_xml(&explicit).unwrap(),
+            emit_kernel_xml(&args).unwrap()
+        );
         let host_sizes: Vec<u64> = xml_args.iter().map(|arg| arg.host_size_bytes).collect();
         assert_eq!(host_sizes, [8, 16, 4, 2, 8, 2, 16]);
 
@@ -574,7 +582,7 @@ mod tests {
 
     #[test]
     fn scalar_port_generates_s_axi_control_and_offset() {
-        let args = kernel("k", [port("n", Scalar, 32, "int")]);
+        let mut args = kernel("k", [port("n", Scalar, 32, "int")]);
         let xml = emit_kernel_xml(&args).unwrap();
         assert!(xml.contains("<port name=\"s_axi_control\""));
         assert!(xml.contains("addressQualifier=\"0\""));
@@ -582,6 +590,11 @@ mod tests {
         assert!(xml.contains("hwControlProtocol=\"ap_ctrl_hs\""));
         assert!(xml.contains("size=\"0x4\""));
         assert!(xml.contains("offset=\"0x10\""));
+        args.ports[0].port = "s_axi_control".into();
+        assert_eq!(emit_kernel_xml(&args).unwrap(), xml);
+        args.ports[0].port = "absent".into();
+        let error = emit_kernel_xml(&args).expect_err("undeclared scalar port");
+        assert!(error.to_string().contains("`absent`"), "{error}");
     }
 
     #[test]

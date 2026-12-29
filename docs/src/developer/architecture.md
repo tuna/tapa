@@ -1384,7 +1384,11 @@ source order.
 In `kernel.xml`, the AXI-Lite control port spans at least 4 KiB. Larger
 register maps extend through the word HLS reserves after the final
 argument, including any ring counters at explicit offsets. AXI stream
-arguments take no space in this map.
+arguments take no space in this map. In `KernelXmlPort`, leave the
+scalar interface empty or name `s_axi_control`. The packager declares
+only that control port. An explicit register offset changes the address
+alone. Automatic and explicit scalars both reserve whole 32-bit words
+and use the host object's power-of-two size.
 
 The XML reader shared by fast cosimulation and XRT orders kernel arguments
 by numeric ID. IDs may have gaps. Two arguments with the same ID would
