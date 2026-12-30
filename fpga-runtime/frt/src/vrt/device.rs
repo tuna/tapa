@@ -129,6 +129,9 @@ fn normalize_bdf(bdf: &str) -> String {
 
 impl VrtDevice {
     pub fn open(vbin: Vbin) -> Result<Control<Self>> {
+        let recorded_hz = u32::try_from(vbin.metadata.clock_hz).map_err(|error| {
+            FrtError::Vrt(format!("recorded VBIN clock cannot be programmed: {error}"))
+        })?;
         if vbin.pdi_paths.is_empty() {
             return Err(FrtError::Vrt(
                 "hardware VBIN contains no PDI to program".into(),
@@ -179,17 +182,14 @@ impl VrtDevice {
             check(rc, format_args!("program PDI `{}`", pdi.display()))?;
         }
         std::thread::sleep(PROGRAM_SETTLE);
-        this.program_clock(vbin.metadata.clock_hz)?;
+        this.program_clock(recorded_hz)?;
         let bar = this.bar.insert(this.open_bar()?);
         let kernel = vbin.metadata.kernel;
         kernel.validate_registers(|addr| bar.register_ptr(addr))?;
         Ok(Control::new(kernel, this))
     }
 
-    fn program_clock(&self, recorded_hz: u64) -> Result<()> {
-        let recorded_hz = u32::try_from(recorded_hz).map_err(|error| {
-            FrtError::Vrt(format!("recorded VBIN clock cannot be programmed: {error}"))
-        })?;
+    fn program_clock(&self, recorded_hz: u32) -> Result<()> {
         let mut set_achieved_hz = 0;
         // SAFETY: live socket and writable output pointer.
         let rc = unsafe {

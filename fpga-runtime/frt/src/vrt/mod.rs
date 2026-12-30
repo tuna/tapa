@@ -29,7 +29,6 @@ pub fn open(path: &Path) -> Result<Box<dyn Device>> {
 #[cfg(test)]
 mod tests {
     use super::{open, Platform};
-    use std::path::Path;
     use tar::{Builder, Header};
 
     pub(super) fn vbin_bytes(xml: &str, members: &[(&str, &[u8], u32)]) -> Vec<u8> {
@@ -50,28 +49,26 @@ mod tests {
         archive.into_inner().expect("finish fixture tar")
     }
 
-    fn vbin(path: &Path, platform: Platform) {
-        let xml = format!(
-            "<SystemMap><Platform>{platform}</Platform><ClockFrequency>300000000</ClockFrequency><Kernel><Name>k</Name><BaseAddress>0x20200000000</BaseAddress><Range>0x1000</Range></Kernel></SystemMap>"
-        );
-        std::fs::write(path, vbin_bytes(&xml, &[])).expect("write VBIN");
-    }
-
     #[test]
-    fn simulation_dispatches_without_loading_libvrtd_and_emulation_is_rejected() {
+    fn dispatch_rejects_invalid_packages_before_loading_libvrtd() {
         let temp = tempfile::tempdir().expect("temp dir");
         let path = temp.path().join("design.vbin");
-        vbin(&path, Platform::Simulation);
-        let Err(error) = open(&path) else {
-            panic!("simulation VBIN without vpp_sim unexpectedly opened");
-        };
-        assert!(error.to_string().contains("vpp_sim"), "{error}");
-        assert!(!error.to_string().contains("libvrtd"), "{error}");
-
-        vbin(&path, Platform::Emulation);
-        let Err(error) = open(&path) else {
-            panic!("emulation VBIN unexpectedly opened");
-        };
-        assert!(error.to_string().contains("unsupported"), "{error}");
+        let max_hz = u64::from(u32::MAX);
+        for (platform, hz, reason) in [
+            (Platform::Simulation, max_hz + 1, "vpp_sim"),
+            (Platform::Emulation, 300_000_000, "unsupported"),
+            (Platform::Hardware, max_hz, "no PDI"),
+            (Platform::Hardware, max_hz + 1, "clock cannot be programmed"),
+        ] {
+            let xml = format!(
+                "<SystemMap><Platform>{platform}</Platform><ClockFrequency>{hz}</ClockFrequency><Kernel><Name>k</Name><BaseAddress>0x20200000000</BaseAddress><Range>0x1000</Range></Kernel></SystemMap>"
+            );
+            std::fs::write(&path, vbin_bytes(&xml, &[])).expect("write VBIN");
+            let Err(error) = open(&path) else {
+                panic!("invalid {platform} VBIN unexpectedly opened");
+            };
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(!error.to_string().contains("libvrtd"), "{error}");
+        }
     }
 }
