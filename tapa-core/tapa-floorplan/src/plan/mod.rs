@@ -19,7 +19,7 @@ use crate::device::model::{Boundary, Device, Resource};
 use crate::device::select_device;
 use crate::error::{PlanError, RenderXdcError};
 use crate::graph::{BankPlacement, ControlInterface, FloorGraph, MemoryInterface};
-use crate::partition::ilp::{select_strategy, Utilization, MAX_USAGE_LIMIT};
+use crate::partition::ilp::{select_strategy, MAX_USAGE_LIMIT};
 use crate::partition::PartitionStrategy;
 use crate::pipeline::plan::route_assignment;
 use crate::solver::{fingerprint::RecordingSolver, CbcSolver, SolveOpts, Solver};
@@ -149,7 +149,8 @@ impl<'d> PreparedPlan<'d> {
             self.graph.vertices.len(), self.device.key, self.strategy(),
         );
         // The time limit applies to each invocation, including retries.
-        let result = self.place_and_route(Utilization::Retry { base, ceiling }, placement, routing);
+        let caps = ExactDseResourceCaps::new(ceiling, None);
+        let result = self.place_and_route(base, caps, placement, routing);
         log::info!(
             "floorplan issued {} placement and {} routing solves, each capped at {}s",
             placement.calls(),
@@ -169,18 +170,19 @@ impl<'d> PreparedPlan<'d> {
             self.graph.vertices.len(), self.device.key, caps.logic_utilization_cap,
             caps.effective_block_utilization_cap, self.strategy(),
         );
-        self.place_and_route(Utilization::Exact(caps), solver, solver)
+        self.place_and_route(caps.logic_utilization_cap, caps, solver, solver)
     }
 
     fn place_and_route(
         &self,
-        usage: Utilization,
+        base: f64,
+        caps: ExactDseResourceCaps,
         placement: &dyn Solver,
         routing: &dyn Solver,
     ) -> Result<FloorplanResult, PlanError> {
         let graph = &self.graph;
         let device = self.device;
-        let (mut assignment, caps) = self.place(usage, placement)?;
+        let mut assignment = self.place(base, caps, placement)?;
         let routes = route_assignment(
             graph,
             &mut assignment,
@@ -796,19 +798,17 @@ mod tests {
     fn plan_options_fail_before_solver_or_device_lookup() {
         let state = state_for(fixtures::design("T", &[]), Target::XilinxHls);
 
+        for usage_limit in [0.0, -0.1, 1.01, f64::NAN, f64::INFINITY] {
+            let options = PlanOptions {
+                usage_limit,
+                ..PlanOptions::default()
+            };
+            assert!(matches!(
+                plan_with_inputs(&state, &options, &PlanInputs::default()),
+                Err(PlanError::Options(PlanOptionsError::UsageLimit(v))) if v.to_bits() == usage_limit.to_bits()
+            ));
+        }
         for options in [
-            PlanOptions {
-                usage_limit: 0.0,
-                ..PlanOptions::default()
-            },
-            PlanOptions {
-                usage_limit: 1.01,
-                ..PlanOptions::default()
-            },
-            PlanOptions {
-                usage_limit: f64::NAN,
-                ..PlanOptions::default()
-            },
             PlanOptions {
                 max_seconds: 0,
                 ..PlanOptions::default()

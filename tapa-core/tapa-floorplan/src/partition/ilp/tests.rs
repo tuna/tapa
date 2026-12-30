@@ -12,31 +12,20 @@ use crate::solver::{LpSolution, SolveOpts, VarKind};
 use crate::ExactInt;
 use Comparison::{Eq, Le};
 use PartitionStrategy::{Auto, Flat, MultiLevel};
-use Utilization::{Exact, Retry};
 
-const ORDINARY: Utilization = Retry {
-    base: DEFAULT_USAGE_LIMIT,
-    ceiling: MAX_USAGE_LIMIT,
-};
-const WITH_MARGIN: Utilization = Exact(ExactDseResourceCaps {
-    logic_utilization_cap: 0.7,
-    effective_block_utilization_cap: 0.8,
-    multilevel_block_margin_applied: true,
-});
+type Limits = (f64, f64, Option<f64>);
+const ORDINARY: Limits = (DEFAULT_USAGE_LIMIT, MAX_USAGE_LIMIT, None);
+const WITH_MARGIN: Limits = (0.7, 0.7, Some(0.8));
 
-// A uniform cap is the one-rung case of the ordinary retry policy.
-fn fixed(limit: f64) -> Utilization {
-    Retry {
-        base: limit,
-        ceiling: limit,
-    }
+fn fixed(limit: f64) -> Limits {
+    (limit, limit, None)
 }
 
 fn place(
     graph: &FloorGraph,
     device: &Device,
     strategy: PartitionStrategy,
-    usage: Utilization,
+    (base, ceiling, block): Limits,
     solver: &dyn Solver,
 ) -> Result<Assignment, IlpError> {
     PreparedPlan::new(
@@ -47,8 +36,7 @@ fn place(
             ..crate::PlanOptions::default()
         },
     )
-    .place(usage, solver)
-    .map(|(assignment, _)| assignment)
+    .place(base, ExactDseResourceCaps::new(ceiling, block), solver)
 }
 
 fn labels(model: &LpModel) -> Vec<&str> {
@@ -571,7 +559,9 @@ fn retry_caps_use_total_region_capacity() {
     let region = Coor::slot(0, 0);
 
     let mut budgets = region_capacities(device, &[region]).expect("capacities");
-    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
+    derate(&mut budgets, 0.7, Some(0.0));
+    let excluded = FloorplanModel::build(&graph, device, &mut budgets, None, &[]).expect("model");
+    assert_caps(&excluded.lp, device, region, 70, 0);
     derate(&mut budgets, 0.5, None);
     let model = FloorplanModel::build(&graph, device, &mut budgets, None, &[]).expect("model");
     let total_lut = device.island_area(&region).expect("area").lut.as_f64();
@@ -815,28 +805,6 @@ fn multilevel_atomic_placement_starts_where_the_row_pass_landed() {
         "the rows already proved every rung below {required_limit} infeasible, so the atomic \
          pass must not probe one: {atomic:?}",
     );
-}
-
-#[test]
-fn invalid_usage_limit_is_rejected_before_model_building() {
-    let graph = vadd_floor_graph();
-    let device = select_device("u280", None).expect("u280");
-    assert!(matches!(
-        place(
-            &graph,
-            device,
-            Flat,
-            Retry {
-                base: 0.0,
-                ceiling: MAX_USAGE_LIMIT
-            },
-            &first()
-        ),
-        Err(IlpError::InvalidLimit { .. })
-    ));
-
-    validate_limits(DEFAULT_USAGE_LIMIT, MAX_USAGE_LIMIT, Some(0.0))
-        .expect("a zero override can exclude block resources");
 }
 
 #[test]

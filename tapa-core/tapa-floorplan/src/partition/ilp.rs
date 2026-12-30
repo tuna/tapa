@@ -128,14 +128,6 @@ pub enum IlpError {
     /// incumbent. Increasing utilization would hide this failure.
     #[error("floorplan solver returned no usable incumbent ({0:?})")]
     NoIncumbent(LpStatus),
-    /// A utilization fraction was not finite or outside `(0, 1]`.
-    #[error("invalid {kind} utilization limit {value} for {region}: expected {range}")]
-    InvalidLimit {
-        kind: &'static str,
-        region: String,
-        value: f64,
-        range: &'static str,
-    },
     /// Candidate filtering left a vertex with nowhere legal to go.
     #[error("vertex `{vertex}` has no feasible candidate region")]
     NoCandidates { vertex: String },
@@ -166,14 +158,6 @@ pub enum IlpError {
     /// Solver values did not encode exactly one integral assignment.
     #[error("invalid floorplan solver assignment: {0}")]
     InvalidSolution(String),
-}
-
-/// Ordinary placement can raise a uniform limit. An exact DSE candidate
-/// has one logic limit and, on a multilevel solve, a separate block limit.
-#[derive(Clone, Copy)]
-pub(crate) enum Utilization {
-    Retry { base: f64, ceiling: f64 },
-    Exact(ExactDseResourceCaps),
 }
 
 /// Reject NoC-bound memory ports no placement can give NMUs: a task with
@@ -214,31 +198,6 @@ pub(crate) fn select_strategy(device: &Device, edge_count: usize) -> PartitionSt
     } else {
         PartitionStrategy::Flat
     }
-}
-
-fn validate_limits(base: f64, ceiling: f64, block: Option<f64>) -> Result<(), IlpError> {
-    let invalid = |kind, value, range| IlpError::InvalidLimit {
-        kind,
-        region: "all regions".into(),
-        value,
-        range,
-    };
-    for (kind, limit) in [("base", base), ("retry ceiling", ceiling)] {
-        if !crate::PlanOptions::valid_usage_limit(limit) {
-            return Err(invalid(kind, limit, "0 < limit <= 1"));
-        }
-    }
-    if ceiling < base {
-        return Err(invalid(
-            "retry ceiling",
-            ceiling,
-            "base limit <= ceiling <= 1",
-        ));
-    }
-    if let Some(limit) = block.filter(|v| !(0.0..=1.0).contains(v)) {
-        return Err(invalid("maximum", limit, "0 <= limit <= 1"));
-    }
-    Ok(())
 }
 
 /// Resolve every region's capacity once, failing on a region the device model
@@ -297,6 +256,7 @@ impl IlpError {
 /// The utilization ladder from `base` up to `ceiling` inclusive, in steps of
 /// [`USAGE_LIMIT_STEP`] with the ceiling always the last rung.
 fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
+    debug_assert!((base..=1.0).contains(&ceiling), "invalid routing cap");
     // Repeated addition preserves each rung's exact floating-point value.
     std::iter::successors(Some(base), |&limit| {
         (limit < ceiling).then(|| (limit + USAGE_LIMIT_STEP).min(ceiling))
@@ -305,28 +265,19 @@ fn usage_ladder(base: f64, ceiling: f64) -> Vec<f64> {
 }
 
 impl PreparedPlan<'_> {
-    /// Routing may use the full retry ceiling even when placement succeeded
-    /// earlier. An exact DSE candidate retains its requested caps.
+    /// The validated starting limit and routing cap coincide for exact
+    /// candidates. A multilevel block margin survives any flat fallback.
     pub(crate) fn place(
         &self,
-        usage: Utilization,
+        base: f64,
+        caps: ExactDseResourceCaps,
         solver: &dyn Solver,
-    ) -> Result<(Assignment, ExactDseResourceCaps), IlpError> {
-        let multilevel = self.strategy() == PartitionStrategy::MultiLevel;
-        let (base, caps, block_limit) = match usage {
-            Utilization::Retry { base, ceiling } => {
-                (base, ExactDseResourceCaps::new(ceiling, None), None)
-            }
-            Utilization::Exact(caps) => {
-                // Keep the multilevel margin on a flat fallback.
-                let block = multilevel.then_some(caps.effective_block_utilization_cap);
-                (caps.logic_utilization_cap, caps, block)
-            }
-        };
-        let ceiling = caps.logic_utilization_cap;
-        validate_limits(base, ceiling, block_limit)?;
+    ) -> Result<Assignment, IlpError> {
         check_nmu_supply(&self.graph, self.device)?;
-        let ladder = usage_ladder(base, ceiling);
+        let multilevel = self.strategy() == PartitionStrategy::MultiLevel;
+        let block_limit = (multilevel && caps.multilevel_block_margin_applied)
+            .then_some(caps.effective_block_utilization_cap);
+        let ladder = usage_ladder(base, caps.logic_utilization_cap);
         let run = |regions: &[Coor], parents: Option<&[Coor]>, limits: &[f64]| {
             self.iteration(regions, parents, limits, block_limit, solver)
         };
@@ -346,7 +297,7 @@ impl PreparedPlan<'_> {
             Err(error) if rows.is_some() && error.rejects_placement() => run(&slots, None, limits)?,
             result => result?,
         };
-        Ok((complete_assignment(&self.graph, &assignment)?, caps))
+        complete_assignment(&self.graph, &assignment)
     }
 
     /// Return the refined placement and the first feasible rung.

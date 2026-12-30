@@ -276,10 +276,12 @@ exclude the two handshake wires. Each unordered vertex pair in
 width is the difference. Each direction charges Head registers at its
 source.
 
-The planner resolves the partition strategy and whole-channel boundary
-budgets once per sweep. In multilevel placement, column refinement and
-any flat retry reuse the utilization limits still feasible after the
-row search. Placement, Body register budgets and final usage checks
+The planner validates ordinary utilization limits and exact DSE ranges
+before device selection. It resolves the partition strategy and
+whole-channel boundary budgets once per sweep. An exact candidate
+starts placement at its routing cap. In multilevel placement, column
+refinement and any flat retry reuse the utilization limits still feasible
+after the row search. Placement, Body register budgets and final checks
 use `ExactDseResourceCaps` to admit the largest whole count whose
 fraction of available resources fits the cap. For example, the default
 70% cap on a U280 slot with 1,440 DSPs admits 1,008 DSPs. Ordinary
