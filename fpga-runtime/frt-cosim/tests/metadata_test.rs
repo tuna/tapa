@@ -799,7 +799,8 @@ fn control_registers_follow_the_simulated_module() {
                 ("s_axi_control.v", &slave),
                 (
                     other,
-                    "module Helper;\nlocalparam ADDR_N_0 = 8'h20;\nendmodule",
+                    "package Unrelated; localparam ADDR_N_0 = 8'h2c; endpackage
+                     module Helper; localparam ADDR_N_0 = 8'h20; endmodule",
                 ),
             ],
         );

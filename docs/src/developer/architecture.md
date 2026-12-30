@@ -1870,13 +1870,13 @@ maps must agree. With no matching instance, both readers prefer the
 conventional filename. Ring packaging also looks for the named
 `<top>_control_s_axi` module within a shared file.
 
-A low-word address comes from a module-level `localparam`,
-including the shared type of a comma-separated group. A conditional
-generate or a procedural block has its own scope. The reader checks the
-whole initializer and its storage. It accepts decimal arithmetic with
-at most one literal with an explicit base. For example, `8'h1_c`,
-`8'h10 + 1_2` and `8'h10 + 3 * 4` select byte 28. A displacement such as
-`_12` names an identifier and leaves the address unresolved.
+A low-word address comes from a module-level `localparam`, including
+the shared type of a comma-separated group. Declarations outside the
+selected module, in a conditional generate or in a procedural block
+cannot supply the address. The reader checks the full expression and
+its storage with the same arithmetic as a packed range. For example,
+`8'h1_c`, `8'h10 + 8'h0c` and `8'h10 + 3 * 4` select byte 28. An identifier
+such as `_12` leaves the address unresolved.
 
 A conditional declaration needs an unconditional declaration of the same
 physical name, including case and the `_DATA` suffix. An unpacked address
@@ -1884,7 +1884,9 @@ array has no single offset. If a new declaration or the end of the
 module interrupts a low word before its delimiter, the address is
 unresolved. The reader stops before HLS alias recovery for any unresolved
 or conflicting low word on the selected slave. A slave without low-word
-declarations can supply offsets in HLS register comments.
+declarations can supply offsets in HLS register comments, including a
+single module's preamble. For a multiword argument, the lowest byte
+address gives its first word regardless of comment order.
 
 A frame ring can also issue a read during the run. The wrapper samples
 address acceptance after stream signals settle and captures data on the

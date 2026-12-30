@@ -477,6 +477,7 @@ fn register_name(word: &str) -> Option<&str> {
 
 pub(crate) fn declared_registers<'src>(
     text: &'src str,
+    scope: &str,
     comment: impl FnMut(&'src str),
 ) -> Result<BTreeMap<String, u32>, String> {
     let unresolved = |word: &str| format!("cannot resolve address of control register `{word}`");
@@ -484,7 +485,10 @@ pub(crate) fn declared_registers<'src>(
     let mut conditional = Vec::new();
     let mut declared = BTreeSet::new();
     declarations(
-        declaration_tokens(text, comment),
+        // A single module can have a register table in its preamble.
+        // Only declarations inside the module define this slave's registers.
+        declaration_tokens(text, comment)
+            .filter(|(word, _)| scope.as_bytes().subslice_range(word.as_bytes()).is_some()),
         |word, kind, ty, expr| {
             let Some(name) = register_name(word) else {
                 return Ok(());

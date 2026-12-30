@@ -481,8 +481,8 @@ pub fn control_file(path: &Path) -> Option<&str> {
 /// Select the instantiated control slaves of one top from candidate RTL files.
 ///
 /// Supply the selected top body and the candidate files from [`control_file`].
-/// Keep a single module's preamble. Shared files have separate register
-/// namespaces. With no direct instance, use the fallback declaration
+/// Keep register comments in a single module's preamble. Shared files have
+/// separate maps. With no direct instance, use the fallback declaration
 /// when present in a shared file, otherwise the whole file.
 ///
 /// # Errors
@@ -524,21 +524,21 @@ pub fn select_control_registers<'a, E>(
         let shared = declared.len() > 1;
         let active =
             (shared || competing) && declared.iter().any(|(name, _)| instances.contains(name));
-        let mut selected = declared.into_iter().filter(|(name, _)| {
-            if active {
-                instances.contains(name)
-            } else {
-                shared && Some(*name) == fallback
-            }
-        });
+        let mut selected = declared
+            .into_iter()
+            .filter(|(name, _)| match (shared, active) {
+                (false, _) => true,
+                (true, true) => instances.contains(name),
+                (true, false) => Some(*name) == fallback,
+            });
         let first = selected.next();
         for (name, body) in std::iter::once(first.unwrap_or(("", text))).chain(selected) {
-            let (source, scope) = if shared && first.is_some() {
+            let (source, annotated) = if shared && first.is_some() {
                 (Cow::Owned(format!("{file} ({name})")), body)
             } else {
                 (file.clone(), text)
             };
-            let bindings = control_register_bindings(scope, names)
+            let bindings = register_bindings(annotated, body, names)
                 .map_err(|message| format!("{file:?}: {message}"));
             // Helpers without a register table cannot hide an unresolved map.
             let populated = !bindings.as_ref().is_ok_and(BTreeMap::is_empty);
@@ -580,13 +580,23 @@ pub fn control_register_bindings(
     verilog: &str,
     names: &[String],
 ) -> Result<BTreeMap<String, u32>, String> {
+    let scope = unique(verilog::modules(verilog)).map_or(verilog, |(_, body)| body);
+    register_bindings(verilog, scope, names)
+}
+
+fn register_bindings(
+    annotated: &str,
+    scope: &str,
+    names: &[String],
+) -> Result<BTreeMap<String, u32>, String> {
     let mut comments = Vec::new();
-    let mut map = verilog::declared_registers(verilog, |comment| {
+    let mut map = verilog::declared_registers(annotated, scope, |comment| {
         comments.extend(comment.lines().filter_map(register_comment));
     })?;
     if map.is_empty() {
         for &(name, offset) in &comments {
-            map.entry(name.to_lowercase()).or_insert(offset);
+            let first = map.entry(name.to_lowercase()).or_insert(offset);
+            *first = (*first).min(offset);
         }
     }
     if names.is_empty() || map.is_empty() {
@@ -1561,10 +1571,10 @@ mod control_register_tests {
     }
 
     #[test]
-    fn falls_back_to_the_comments() {
-        let v = "`define UNUSED // 0x28 : Data signal of a\n\
-                 // 0x10 : Data signal of a\n// 0x14 : Data signal of a\n\
-                 // 0x18 : Data signal of b\n";
+    fn fallback_comments_identify_the_low_word_even_in_a_preamble() {
+        let v = "`define UNUSED // 0x0c : Data signal of a\n\
+                 // 0x14 : Data signal of a\n// 0x10 : Data signal of a\n\
+                 // 0x18 : Data signal of b\nmodule DUT; endmodule";
         let m = control_register_bindings(v, &[]).unwrap();
         assert_eq!(m.get("a").copied(), Some(0x10));
         assert_eq!(m.get("b").copied(), Some(0x18));
