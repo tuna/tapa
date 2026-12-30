@@ -79,9 +79,8 @@ pub struct Slot {
     pub y: u32,
     /// Resources available in this slot after the platform shell.
     pub area: Area,
-    /// Vivado pblock range operations. A bare range is an implicit `-add` for
-    /// compatibility with simple device tables; shell-shaped slots may use
-    /// explicit `-add` and `-remove` clauses.
+    /// Nonempty Tcl lists of Vivado pblock ranges. Each operation can
+    /// specify `-add` (the default) or `-remove` before the list.
     #[serde(default)]
     pub pblock_ranges: Vec<String>,
     /// Wire-crossing budget on each boundary.
@@ -123,6 +122,23 @@ impl Slot {
     #[must_use]
     pub fn has_fabric(&self) -> bool {
         self.area != Area::default()
+    }
+
+    pub(crate) fn pblock_operations(&self) -> Result<Vec<(&str, &str)>, DeviceValidationError> {
+        let (x, y) = (self.x, self.y);
+        if self.pblock_ranges.is_empty() {
+            return Err(DeviceValidationError::MissingPblockRanges { x, y });
+        }
+        self.pblock_ranges
+            .iter()
+            .map(|range| {
+                pblock_operation(range).ok_or_else(|| DeviceValidationError::InvalidPblockRange {
+                    x,
+                    y,
+                    range: range.clone(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -384,21 +400,12 @@ impl Device {
         }
 
         for slot in &self.slots {
-            let (x, y) = (slot.x, slot.y);
-            if slot.pblock_ranges.is_empty() {
-                return Err(DeviceValidationError::MissingPblockRanges { x, y });
-            }
-            for range in &slot.pblock_ranges {
-                if !valid_pblock_range(range) {
-                    return Err(DeviceValidationError::InvalidPblockRange {
-                        x,
-                        y,
-                        range: range.clone(),
-                    });
-                }
-            }
+            slot.pblock_operations()?;
         }
+        self.validate_parent()
+    }
 
+    pub(crate) fn validate_parent(&self) -> Result<(), DeviceValidationError> {
         if let Some(name) = &self.user_pblock_name {
             if name.starts_with("__") || !is_ascii_identifier(name) {
                 return Err(DeviceValidationError::InvalidUserPblockName(name.clone()));
@@ -568,31 +575,26 @@ impl Device {
     }
 }
 
-/// A bare slot range is an addition. Keep the payload intact because it
-/// can contain several ranges in one Tcl list.
-pub(crate) fn pblock_operation(range: &str) -> (&str, &str) {
-    match range.split_once(' ') {
+/// Return the operation and its list without the optional outer braces.
+fn pblock_operation(range: &str) -> Option<(&str, &str)> {
+    let (operation, payload) = match range.split_once(' ') {
         Some(explicit @ ("-add" | "-remove", _)) => explicit,
         _ => ("-add", range),
-    }
-}
-
-fn valid_pblock_range(range: &str) -> bool {
-    let (_, payload) = pblock_operation(range);
-    let payload = payload
+    };
+    let list = payload
         .strip_prefix('{')
         .and_then(|list| list.strip_suffix('}'))
         .unwrap_or(payload);
-
     // Only spaces can separate sites. The site alphabet excludes control
     // characters, Tcl substitutions and any remaining braces.
     let valid_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':');
-    range.trim() == range
-        && !payload.is_empty()
-        && payload.split(' ').all(|item| {
+    (range.trim() == range
+        && !list.trim().is_empty()
+        && list.split(' ').all(|item| {
             item.is_empty()
                 || (item.contains("_X") && item.contains('Y') && item.bytes().all(valid_byte))
-        })
+        }))
+    .then_some((operation, list))
 }
 
 fn valid_site_name(site: &str) -> bool {

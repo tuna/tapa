@@ -15,7 +15,7 @@ use tapa_ir::{
     PipelineRoute, PipelineScheme, RoutedChannel,
 };
 
-use crate::device::model::{pblock_operation, Coor, Device, PlacementStyle};
+use crate::device::model::{Coor, Device, DeviceValidationError, PlacementStyle};
 use crate::pipeline::plan::channel_label;
 
 macro_rules! line {
@@ -27,6 +27,9 @@ macro_rules! line {
 /// Why a [`FloorplanResult`] could not be rendered as XDC constraints.
 #[derive(Debug, thiserror::Error)]
 pub enum XdcError {
+    /// A custom device carries invalid Tcl constraints.
+    #[error(transparent)]
+    InvalidDevice(#[from] DeviceValidationError),
     /// The result was produced for a different device than the one selected
     /// for rendering.
     #[error("floorplan device `{result}` does not match render device `{device}`")]
@@ -257,7 +260,8 @@ fn region_matches(
 /// control crossings and disambiguate hierarchy names. In either mode the result
 /// must match `device`, every region and stage must lie within the grid,
 /// crossing registers must lie on their paths, and cell selections must be
-/// disjoint. Without a graph the `_fifo` suffix can be ambiguous.
+/// disjoint. Pblock placement requires valid range lists and parent names
+/// even for a custom table. Without a graph the `_fifo` suffix can be ambiguous.
 pub fn emit_xdc(
     result: &FloorplanResult,
     device: &Device,
@@ -269,6 +273,7 @@ pub fn emit_xdc(
     let nests_in_platform =
         device.placement == PlacementStyle::Pblock && device.user_pblock_name.is_some();
     if nests_in_platform {
+        device.validate_parent()?;
         // Vivado can reparent platform pblocks when a growing slot covers them.
         // On U250, clipping the slot then leaves the shell outside its new
         // parent (HDPR-23). Save the parents before creating any slots.
@@ -286,7 +291,7 @@ foreach pblock [get_pblocks -quiet] {
             PlacementStyle::SlrAssignment => {
                 matches.apply(&mut xdc, CellQuery::Slr(region.dl_y));
             }
-            PlacementStyle::Pblock => add_region_pblock(&mut xdc, region, &matches, device),
+            PlacementStyle::Pblock => add_region_pblock(&mut xdc, region, &matches, device)?,
         }
     }
     if nests_in_platform {
@@ -436,7 +441,12 @@ set cell_names [dict keys $sll_reg_parent_set]
     }
 }
 
-fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &RegionCells, device: &Device) {
+fn add_region_pblock(
+    xdc: &mut String,
+    coor: Coor,
+    matches: &RegionCells,
+    device: &Device,
+) -> Result<(), XdcError> {
     let region = &coor.to_string();
     // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
     line!(
@@ -449,7 +459,28 @@ set_property IS_SOFT 1 [get_pblocks {region}]"
     if let Some(parent) = &device.user_pblock_name {
         line!(xdc, "set_property PARENT {parent} [get_pblocks {region}]");
     }
-    add_slot_ranges(xdc, region, coor, device);
+    let mut slots = Vec::new();
+    for (x, y) in coor.slot_coors() {
+        let slot = device.slot(x, y).expect("validated slot");
+        slots.push(slot.pblock_operations()?);
+    }
+    // A removal must not subtract a neighboring slot. In this case only,
+    // build each slot independently before unioning its derived ranges.
+    let isolate = slots.len() > 1 && slots.iter().flatten().any(|&(op, _)| op == "-remove");
+    for (index, ranges) in slots.into_iter().enumerate() {
+        let slot = isolate.then(|| format!("TAPA_SLOT_UNION_{region}_{index}"));
+        let pblock = slot.as_deref().unwrap_or(region);
+        if isolate {
+            line!(xdc, "create_pblock {pblock}");
+        }
+        for (operation, payload) in ranges {
+            line!(xdc, "resize_pblock {pblock} {operation} {{{payload}}}");
+        }
+        if isolate {
+            transfer_ranges(xdc, pblock, region, "-add", "slot_ranges");
+            line!(xdc, "delete_pblock -quiet {pblock}");
+        }
+    }
     matches.apply(xdc, CellQuery::Pblock(region));
     if let Some(parent) = &device.user_pblock_name {
         // Remove the part of this region outside its platform parent.
@@ -460,6 +491,7 @@ set_property IS_SOFT 1 [get_pblocks {region}]"
         transfer_ranges(xdc, &clip, region, "-remove", "derived_ranges");
         line!(xdc, "delete_pblock -quiet {clip}");
     }
+    Ok(())
 }
 
 /// Reuse the escaped stem and diagnostic across all stages of a pipeline.
@@ -498,44 +530,6 @@ impl CellName {
             }
         }
         (&self.path, &self.label)
-    }
-}
-
-fn add_slot_ranges(xdc: &mut String, region: &str, coor: Coor, device: &Device) {
-    let slots = coor
-        .slot_coors()
-        .map(|(x, y)| &device.slot(x, y).expect("validated slot").pblock_ranges)
-        .collect::<Vec<_>>();
-    // A removal must not subtract a neighboring slot. In this case only,
-    // build each slot independently before unioning its derived ranges.
-    let isolate = slots.len() > 1
-        && slots.iter().any(|ranges| {
-            ranges
-                .iter()
-                .any(|range| pblock_operation(range).0 == "-remove")
-        });
-    for (index, ranges) in slots.into_iter().enumerate() {
-        if isolate {
-            let slot = format!("TAPA_SLOT_UNION_{region}_{index}");
-            line!(xdc, "create_pblock {slot}");
-            add_resize_operations(xdc, &slot, ranges);
-            transfer_ranges(xdc, &slot, region, "-add", "slot_ranges");
-            line!(xdc, "delete_pblock -quiet {slot}");
-        } else {
-            add_resize_operations(xdc, region, ranges);
-        }
-    }
-}
-
-fn add_resize_operations(xdc: &mut String, pblock: &str, ranges: &[String]) {
-    for range in ranges {
-        let (operation, payload) = pblock_operation(range);
-        // Multiple ranges are still one Tcl list argument.
-        if payload.starts_with('{') {
-            line!(xdc, "resize_pblock {pblock} {operation} {payload}");
-        } else {
-            line!(xdc, "resize_pblock {pblock} {operation} {{{payload}}}");
-        }
     }
 }
 
@@ -1111,26 +1105,33 @@ if {[llength $tapa_reset_nets]} {
         reason = "the expected XDC contains literal Tcl braces, not format args"
     )]
     fn multi_range_operations_emit_one_braced_tcl_argument() {
-        let mut lines = String::new();
-        add_resize_operations(
-            &mut lines,
-            "PB",
-            &[
-                "-add CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3"
-                    .to_string(),
-                "-remove CLOCKREGION_X0Y0:CLOCKREGION_X0Y0".to_string(),
-                "-add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}"
-                    .to_string(),
-            ],
-        );
+        let mut device = crate::device::model::test_grid("custom", 1, 1);
+        device.slots[0].pblock_ranges = vec![
+            "-add CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3".to_string(),
+            "-remove CLOCKREGION_X0Y0:CLOCKREGION_X0Y0".to_string(),
+            "-add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}"
+                .to_string(),
+        ];
+        let region = device.slots[0].coor();
+        let plan = placement(&device, &[("T", region)], Vec::new());
+        let xdc = emit_xdc(&plan, &device, None).unwrap();
+        let prefix = format!("resize_pblock {region} ");
         assert_eq!(
-            lines.lines().collect::<Vec<_>>(),
+            xdc.lines()
+                .filter_map(|s| s.strip_prefix(&prefix))
+                .collect::<Vec<_>>(),
             [
-                "resize_pblock PB -add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}",
-                "resize_pblock PB -remove {CLOCKREGION_X0Y0:CLOCKREGION_X0Y0}",
-                "resize_pblock PB -add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}",
+                "-add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}",
+                "-remove {CLOCKREGION_X0Y0:CLOCKREGION_X0Y0}",
+                "-add {CLOCKREGION_X0Y0:CLOCKREGION_X1Y1 CLOCKREGION_X2Y0:CLOCKREGION_X3Y3}",
             ],
             "every payload is exactly one Tcl list argument",
+        );
+
+        device.slots[0].pblock_ranges = vec!["-add {  }".into()];
+        let error = device.validate().unwrap_err();
+        assert!(
+            matches!(emit_xdc(&plan, &device, None), Err(XdcError::InvalidDevice(e)) if e == error)
         );
     }
 
