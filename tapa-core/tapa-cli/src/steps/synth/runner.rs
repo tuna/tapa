@@ -16,7 +16,7 @@ use super::device_resolve::resolve_device_info;
 use super::hls_run::{hls_cflags, prune_inactive_hls_outputs, run_hls_for_tasks};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
-use super::report::{build_aie_section, write_top_report, AieSection};
+use super::report::{build_aie_section, write_top_report};
 use super::rtl_codegen::{publish_rtl_tree, stage_rtl_tree, write_templates_info, TaskHdlInputs};
 use super::SynthArgs;
 
@@ -208,7 +208,7 @@ fn build_aie(
     kernel: &Graph,
     partition: &tapa_ir::AiePartition,
     clock_period: ClockPeriod,
-) -> Result<AieSection> {
+) -> Result<tapa_xilinx::tools::aie::report::AieReport> {
     use crate::aie::{compile_job, device, dir, kernel_args, prepare};
     use tapa_xilinx::tools::aie::{pl_control, AieTarget};
 

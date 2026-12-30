@@ -16,7 +16,7 @@ use tapa_ir::{AieKernel, AiePartition};
 use crate::error::{Result, XilinxError};
 
 /// The AI Engine resources assigned to a compiled graph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AieReport {
     /// Number of distinct core tiles used by AIE kernels.
     pub tiles_used: usize,
@@ -28,11 +28,30 @@ pub struct AieReport {
 }
 
 /// A PLIO's interface placement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AiePlioReport {
+    pub direction: PlioDirection,
     /// Interface column (`IO(column)`).
     pub column: u32,
-    pub direction: PlioDirection,
+    /// Physical width in bits. Synthesis supplies the partition width
+    /// when a compiler omits `dataWidth`.
+    #[serde(flatten, serialize_with = "serialize_width")]
+    pub width_bits: Option<u32>,
+}
+
+/// Number of 64-bit channels occupied by a PLIO of this width on AIE1.
+pub fn plio_channels(width: u32) -> u32 {
+    width.div_ceil(64)
+}
+
+fn serialize_width<'a, S: serde::Serializer>(
+    bits: impl IntoIterator<Item = &'a u32>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_map(
+        bits.into_iter()
+            .flat_map(|&width| [("width_bits", width), ("channels", plio_channels(width))]),
+    )
 }
 
 /// PLIO direction from the graph's perspective.
@@ -162,16 +181,25 @@ struct CompilerReport {
 #[derive(Deserialize)]
 struct BlockType {
     #[serde(rename = "type")]
-    kind: String,
-    function: Option<String>,
+    kind: Box<str>,
+    function: Option<Box<str>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlockInstance {
-    block_type: String,
-    logical_name: Option<String>,
-    fabric: Option<String>,
+    block_type: Box<str>,
+    logical_name: Option<Box<str>>,
+    // The block type determines whether this describes a PLIO.
+    #[serde(default, deserialize_with = "read_width")]
+    data_width: Option<serde_json::Result<u32>>,
+    fabric: Option<Box<str>>,
+}
+
+fn read_width<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<serde_json::Result<u32>>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(de)?.map(serde_json::from_value))
 }
 
 #[derive(Deserialize)]
@@ -191,7 +219,7 @@ struct BlockMapping {
 #[derive(Deserialize)]
 struct PlioInfo {
     column: u32,
-    direction: String,
+    direction: Box<str>,
 }
 
 type CompilerPieces = (BTreeMap<String, AiePlioReport>, BTreeMap<String, AieTile>);
@@ -206,7 +234,7 @@ fn parse_compiler(
     for (id, instance) in report.block_instances {
         let block_type = report
             .block_types
-            .get(&instance.block_type)
+            .get(instance.block_type.as_ref())
             .ok_or_else(|| {
                 format!(
                     "block instance `{id}` refers to missing block type `{}`",
@@ -220,7 +248,7 @@ fn parse_compiler(
                 .get(&id)
                 .ok_or_else(|| format!("no blockInstanceMapping for {kind} instance `{id}`"))
         };
-        match block_type.kind.as_str() {
+        match block_type.kind.as_ref() {
             "function" => {
                 match instance.fabric.as_deref() {
                     Some("me") => {}
@@ -260,7 +288,7 @@ fn parse_compiler(
                     .plio_info
                     .as_ref()
                     .ok_or_else(|| format!("no plioInfo for PLIO instance `{id}` (`{name}`)"))?;
-                let direction = match info.direction.as_str() {
+                let direction = match info.direction.as_ref() {
                     "pl2aie" => PlioDirection::Input,
                     "aie2pl" => PlioDirection::Output,
                     direction => {
@@ -270,6 +298,10 @@ fn parse_compiler(
                 let plio = AiePlioReport {
                     column: info.column,
                     direction,
+                    width_bits: instance
+                        .data_width
+                        .transpose()
+                        .map_err(|_| format!("PLIO `{name}` has an invalid dataWidth"))?,
                 };
                 if plios.insert(name.to_owned(), plio).is_some() {
                     return Err(format!("duplicate logical PLIO name `{name}`"));
@@ -353,7 +385,7 @@ pub(crate) mod tests {
         "i9": {"blockType": "z", "fabric": "me"},
         "i8": {"blockType": "out", "logicalName": "c_q"},
         "i0": {"blockType": "a", "fabric": "me"},
-        "i7": {"blockType": "in", "logicalName": "a_q"},
+        "i7": {"blockType": "in", "logicalName": "a_q", "dataWidth": 128},
         "ps_i10": {"blockType": "ps", "fabric": "fpga"}
       },
       "mapping": {"blockInstanceMapping": {
@@ -412,6 +444,7 @@ pub(crate) mod tests {
             AiePlioReport {
                 column: 26,
                 direction: PlioDirection::Input,
+                width_bits: Some(128),
             }
         );
         assert_eq!(
@@ -419,6 +452,7 @@ pub(crate) mod tests {
             AiePlioReport {
                 column: 24,
                 direction: PlioDirection::Output,
+                width_bits: None,
             }
         );
         assert_eq!(

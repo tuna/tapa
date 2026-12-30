@@ -40,7 +40,7 @@ use serde::Serialize;
 use tapa_ir::aie::PLIO_WIDTHS;
 use tapa_ir::{AiePartition, AieStreamKind, Area, ClockPeriod, Design, Resource, TaskLevel};
 use tapa_xilinx::tools::aie::pl_control::{INPUT_PLIO, OUTPUT_PLIO};
-use tapa_xilinx::tools::aie::report::{AieReport, PlioDirection};
+use tapa_xilinx::tools::aie::report::{plio_channels, AieReport, PlioDirection};
 
 use crate::error::{CliError, Result};
 use crate::steps::version::VERSION as TAPA_VERSION;
@@ -53,23 +53,7 @@ struct Report<'a> {
     performance: &'a Performance<'a>,
     area: &'a AreaSection<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    aie: Option<&'a AieSection>,
-}
-
-/// The hardware AI Engine mapping, enriched with the partition's PLIO widths.
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct AieSection {
-    tiles_used: usize,
-    plio_map: BTreeMap<String, AiePlioSection>,
-    per_kernel: BTreeMap<String, tapa_xilinx::tools::aie::report::AieKernelReport>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct AiePlioSection {
-    direction: PlioDirection,
-    column: u32,
-    width_bits: u32,
-    channels: u64,
+    aie: Option<&'a AieReport>,
 }
 
 /// Where a published number came from. Serializes as the wire strings the
@@ -126,7 +110,7 @@ pub(super) fn write_top_report(
     work_dir: &Path,
     design: &Design,
     override_schema: &str,
-    aie: Option<&AieSection>,
+    aie: Option<&AieReport>,
 ) -> Result<Option<(ClockPeriod, String)>> {
     let schema = if override_schema.is_empty() {
         TAPA_VERSION
@@ -243,10 +227,10 @@ fn task_report<'a>(
 /// Join the compiler's logical PLIO placements to the typed partition's
 /// widths and directions. Neither side is allowed to have unmatched PLIOs.
 pub(super) fn build_aie_section(
-    report: AieReport,
+    mut report: AieReport,
     partition: &AiePartition,
     pl_control: bool,
-) -> Result<AieSection> {
+) -> Result<AieReport> {
     use PlioDirection::{Input, Output};
 
     let mut partition_plios = BTreeMap::new();
@@ -274,8 +258,7 @@ pub(super) fn build_aie_section(
     }
 
     let mut columns = BTreeMap::new();
-    let mut plio_map = BTreeMap::new();
-    for (name, plio) in report.plio_map {
+    for (name, plio) in &mut report.plio_map {
         let Some(&(input, width_bits)) = partition_plios.get(name.as_str()) else {
             return Err(CliError::Report(format!(
                 "AI Engine mapping report has logical PLIO `{name}`, but the partition does not"
@@ -298,33 +281,24 @@ pub(super) fn build_aie_section(
                 "logical PLIO `{name}` has unsupported width {width_bits} bits; expected 32, 64, or 128"
             )));
         }
+        let actual = *plio.width_bits.get_or_insert(width_bits);
+        if actual != width_bits {
+            return Err(CliError::Report(format!(
+                "logical PLIO `{name}` width mismatch: partition has {width_bits} bits, mapping report has {actual}"
+            )));
+        }
         // Include both controller ports in the physical budget, but
         // publish only the application's logical streams.
-        let channels = u64::from(width_bits.div_ceil(64));
         let (inputs, outputs) = columns.entry(plio.column).or_default();
-        match direction {
-            Input => *inputs += channels,
-            Output => *outputs += channels,
-        }
-        if pl_control && matches!(name.as_str(), INPUT_PLIO | OUTPUT_PLIO) {
-            continue;
-        }
-        plio_map.insert(
-            name,
-            AiePlioSection {
-                direction,
-                column: plio.column,
-                width_bits,
-                channels,
-            },
-        );
+        let total = if input { inputs } else { outputs };
+        *total += u64::from(plio_channels(actual));
     }
     check_aie1_channel_limits(columns)?;
-    Ok(AieSection {
-        tiles_used: report.tiles_used,
-        plio_map,
-        per_kernel: report.per_kernel,
-    })
+    if pl_control {
+        report.plio_map.remove(INPUT_PLIO);
+        report.plio_map.remove(OUTPUT_PLIO);
+    }
+    Ok(report)
 }
 
 /// AIE1 interface tiles provide 8 PL→AIE and 6 AIE→PL 64-bit channels.
@@ -374,7 +348,11 @@ mod tests {
     use crate::testutil::task;
 
     fn plio(column: u32, direction: PlioDirection) -> AiePlioReport {
-        AiePlioReport { column, direction }
+        AiePlioReport {
+            column,
+            direction,
+            width_bits: None,
+        }
     }
 
     fn plio_stream(name: &str, input: bool, width: u32) -> AieStream {
@@ -499,6 +477,13 @@ mod tests {
         let error =
             build_aie_section(report, &partition, false).expect_err("duplicate partition PLIO");
         assert!(error.to_string().contains("duplicate logical PLIO `a_q`"));
+
+        let (mut report, partition) = aie_fixture();
+        report.plio_map.get_mut("a_q").expect("a_q").width_bits = Some(128);
+        let error = build_aie_section(report, &partition, false).expect_err("width mismatch");
+        assert!(error
+            .to_string()
+            .contains("logical PLIO `a_q` width mismatch"));
 
         let (mut report, partition) = aie_fixture();
         report.plio_map.get_mut("a_q").expect("a_q").direction = PlioDirection::Output;

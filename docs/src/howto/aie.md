@@ -802,9 +802,12 @@ For example, a graph with a detached task uses
 different wrapper. Before publishing the graph, TAPA checks that every
 emitted wrapper name has a placement. In `compiler_report.json`, each
 of `blockTypes`, `blockInstances` and `blockInstanceMapping` must use
-unique IDs within that table. Each tile's linker map must give
-one `Used` count in its single `PM` memory map and declare 8-bit units.
-The report records that count as `program_bytes`.
+unique IDs within that table. A PLIO's `dataWidth` must match its width
+in the graph, including for the 32-bit controller PLIOs. If the report
+omits this field or records `null`, TAPA uses the graph width instead.
+Each tile's linker map must give one `Used` count in its single `PM`
+memory map and declare 8-bit units. The report records that count as
+`program_bytes`.
 
 AIE1 columns allow eight 64-bit channels into the array and six out.
 Each 128-bit PLIO occupies two channels. Check the synthesis log for the
@@ -975,8 +978,8 @@ tapa --work-dir work.out synth --aie-only --aie-place \
 combined. It requires an AI Engine partition and does not stage or run HLS,
 generate RTL, run post-synthesis utilization, or print a PL timing summary. A
 successful build publishes `work.out/aie/hw/libadf.a` after checking
-kernel placements, PLIO names and directions, and interface channel limits.
-These checks run even when there is no top report to refresh.
+kernel placements, PLIO names, directions and widths, and interface
+channel limits. These checks run even when there is no top report to refresh.
 Once compilation begins, the old graph is gone. If the
 build fails, `tapa pack` cannot pick up the rejected archive. A work
 directory last built with `--skip-aie` can still supply a hybrid package.
