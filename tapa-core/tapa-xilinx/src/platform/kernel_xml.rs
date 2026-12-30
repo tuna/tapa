@@ -238,11 +238,32 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     })
 }
 
+/// Vivado bus parameters for the physical AXI masters.
+#[derive(Debug, Clone)]
+pub enum AxiParameters {
+    /// Apply TAPA's burst attributes once to every master.
+    Tapa,
+    /// Request parameters by argument name. Shared masters merge the lists
+    /// in argument order. Conflicting values for a key are rejected.
+    ByArgument(HashMap<String, Vec<(String, String)>>),
+}
+
+type BusParams<'a> = HashMap<&'a str, Vec<(&'a str, &'a str)>>;
+
 #[derive(Debug, askama::Template)]
 #[template(path = "bus_ifaces.tcl.j2", escape = "none")]
 pub(crate) struct BusIfaces<'a> {
     abi: &'a KernelAbi<'a>,
-    params: HashMap<&'a str, Vec<&'a (String, String)>>,
+    params: Option<BusParams<'a>>,
+}
+
+impl BusIfaces<'_> {
+    fn parameters(&self, port: &str) -> &[(&str, &str)] {
+        match &self.params {
+            None => &[("HAS_BURST", "0"), ("SUPPORTS_NARROW_BURST", "0")],
+            Some(params) => params.get(port).map_or(&[], Vec::as_slice),
+        }
+    }
 }
 
 impl KernelAbi<'_> {
@@ -259,35 +280,36 @@ impl KernelAbi<'_> {
     /// Associate each physical interface in the XML with `ap_clk` so `v++`
     /// can wire stream peers. Bus parameters follow the argument name even
     /// after a port override.
-    pub(crate) fn bus_ifaces<'a>(
-        &'a self,
-        blocks: &'a [(String, Vec<(String, String)>)],
-    ) -> Result<BusIfaces<'a>> {
-        let mut requested = HashMap::<_, Vec<_>>::new();
-        for (name, pairs) in blocks {
-            requested.entry(name).or_default().extend(pairs);
-        }
-        let mut params = HashMap::<_, Vec<&(String, String)>>::new();
+    pub(crate) fn bus_ifaces<'a>(&'a self, blocks: &'a AxiParameters) -> Result<BusIfaces<'a>> {
+        let AxiParameters::ByArgument(requested) = blocks else {
+            return Ok(BusIfaces {
+                abi: self,
+                params: None,
+            });
+        };
+        let mut params = BusParams::new();
         for arg in self.args.iter().filter(|arg| arg.is_mmap()) {
             let Some(values) = requested.get(&arg.source.name) else {
                 continue;
             };
             let port = arg.port.as_ref();
             let merged = params.entry(port).or_default();
-            for &pair in values {
-                let (key, value) = pair;
-                if let Some((_, previous)) = merged.iter().find(|(k, _)| k == key) {
-                    if previous != value {
+            for (key, value) in values {
+                if let Some((_, previous)) = merged.iter().find(|(k, _)| *k == key) {
+                    if *previous != value {
                         return Err(XilinxError::KernelXml(format!(
                             "M-AXI interface `{port}` has conflicting `{key}` values `{previous}` and `{value}`"
                         )));
                     }
                 } else {
-                    merged.push(pair);
+                    merged.push((key, value));
                 }
             }
         }
-        Ok(BusIfaces { abi: self, params })
+        Ok(BusIfaces {
+            abi: self,
+            params: Some(params),
+        })
     }
 
     /// SLASH uses argument names as both JSON keys and register prefixes.
@@ -459,7 +481,7 @@ mod tests {
         assert!(xml.contains("<port name=\"input_bus\" mode=\"read_only\""));
         assert!(xml.contains("id=\"0\" port=\"input_bus\""));
         let abi = project_kernel_xml(&args).unwrap();
-        let tcl = abi.bus_ifaces(&[]).unwrap().to_string();
+        let tcl = abi.bus_ifaces(&AxiParameters::Tapa).unwrap().to_string();
         assert!(tcl.contains("-busif input_bus -clock ap_clk"));
         assert!(tcl.contains("-busif o0 -clock ap_clk"));
         assert!(!tcl.contains("s_axi_control"));

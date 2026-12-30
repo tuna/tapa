@@ -58,8 +58,8 @@ pub use platform::device::{
     parse_hpfm_xml, parse_platform_info, parse_xpfm, platform_is_versal, DeviceInfo,
 };
 pub use platform::kernel_xml::{
-    emit_kernel_xml, emit_slash_hls_data, render_slash_registers, KernelXmlArgs, KernelXmlPort,
-    PortCategory,
+    emit_kernel_xml, emit_slash_hls_data, render_slash_registers, AxiParameters, KernelXmlArgs,
+    KernelXmlPort, PortCategory,
 };
 pub use platform::slash::{find_slash_platform, SlashPlatform, SLASH_PLATFORMS};
 pub use runtime::config::RemoteConfig;

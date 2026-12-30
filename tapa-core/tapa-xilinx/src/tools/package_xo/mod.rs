@@ -11,7 +11,9 @@ use typed_builder::TypedBuilder;
 
 use crate::error::{Result, XilinxError};
 use crate::platform::device::DeviceInfo;
-use crate::platform::kernel_xml::{project_kernel_xml, BusIfaces, KernelXmlArgs, SlashAbi};
+use crate::platform::kernel_xml::{
+    project_kernel_xml, AxiParameters, BusIfaces, KernelXmlArgs, SlashAbi,
+};
 use crate::runtime::process::{ToolInvocation, ToolRunner};
 use crate::tools::vivado::run_vivado;
 
@@ -26,11 +28,9 @@ pub struct PackageXoInputs {
     pub device_info: DeviceInfo,
     /// Vivado and kernel.xml use the same top name and port declarations.
     pub kernel_xml: KernelXmlArgs,
-    /// Optional bus parameters keyed by the M-AXI argument name, without a
-    /// prefix. Merge all blocks for each physical interface in argument
-    /// order. Conflicting values for the same parameter are rejected.
-    #[builder(default)]
-    pub m_axi_params: Vec<(String, Vec<(String, String)>)>,
+    /// The low-level builder leaves bus attributes unchanged unless requested.
+    #[builder(default = AxiParameters::ByArgument(Default::default()))]
+    pub m_axi_params: AxiParameters,
     /// Extra HLS report files to append under the packaged `.xo`'s
     /// `report/` tree before redaction. Each entry is `(source_path,
     /// archive_name)` — the archive name is taken verbatim, so the
@@ -344,7 +344,7 @@ mod tests {
         let abi = project_kernel_xml(&inputs.kernel_xml).unwrap();
         let tcl = PackageScript {
             inputs: &inputs,
-            bus_ifaces: abi.bus_ifaces(&[]).unwrap(),
+            bus_ifaces: abi.bus_ifaces(&inputs.m_axi_params).unwrap(),
             registers: None,
         }
         .render()
@@ -353,6 +353,7 @@ mod tests {
         assert!(tcl.contains("set_property top my_kernel"));
         assert!(tcl.contains("-part xcu250-figd2104-2L-e"));
         assert!(tcl.contains("-busif m_axi_gmem0 -clock ap_clk"));
+        assert!(!tcl.contains("add_bus_parameter"));
         // Nothing left unsubstituted.
         assert!(!tcl.contains("{top_name}"));
         assert!(!tcl.contains("{bus_ifaces}"));
@@ -371,20 +372,23 @@ mod tests {
             ..kernel.ports[0].clone()
         });
         let abi = project_kernel_xml(&kernel).unwrap();
-        let params = |value: &str| {
-            vec![
-                ("gmem0".into(), vec![("OFFSET".into(), "SLAVE".into())]),
-                (
-                    "other".into(),
-                    vec![
-                        ("OFFSET".into(), value.into()),
-                        ("HAS_BURST".into(), "0".into()),
-                    ],
-                ),
-            ]
+        let defaults = abi.bus_ifaces(&AxiParameters::Tapa).unwrap().to_string();
+        assert_eq!(defaults.matches("ipx::add_bus_parameter").count(), 2);
+        for key in ["HAS_BURST", "SUPPORTS_NARROW_BURST"] {
+            assert!(defaults.contains(&format!(
+                "value 0 [ipx::add_bus_parameter {key} [ipx::get_bus_interfaces m_axi_bank_2]]"
+            )));
+        }
+        let params = |offset: &str, burst: &str| {
+            let first = vec![("OFFSET".into(), "SLAVE".into())];
+            let second = vec![
+                ("OFFSET".into(), offset.into()),
+                ("HAS_BURST".into(), "0".into()),
+                ("HAS_BURST".into(), burst.into()),
+            ];
+            AxiParameters::ByArgument([("gmem0".into(), first), ("other".into(), second)].into())
         };
-        let tcl = abi.bus_ifaces(&params("SLAVE")).unwrap().to_string();
-        assert!(tcl.contains("-busif s_axi_control -clock ap_clk"));
+        let tcl = abi.bus_ifaces(&params("SLAVE", "0")).unwrap().to_string();
         assert!(tcl.contains("-busif a -clock ap_clk"));
         assert_eq!(tcl.matches("-busif m_axi_bank_2 -clock ap_clk").count(), 1);
         assert_eq!(tcl.matches("value SLAVE [ipx::add_bus_parameter OFFSET [ipx::get_bus_interfaces m_axi_bank_2]]").count(), 1);
@@ -396,12 +400,13 @@ mod tests {
                 "id=\"{id}\" port=\"m_axi_bank_2\" size=\"0x8\" offset=\"{offset}\""
             )));
         }
-        let conflict = abi.bus_ifaces(&params("DIRECT")).unwrap_err().to_string();
-        assert!(conflict.contains("m_axi_bank_2") && conflict.contains("OFFSET"));
-        let mut repeated = params("SLAVE");
-        repeated.push(("other".into(), vec![("HAS_BURST".into(), "1".into())]));
-        let conflict = abi.bus_ifaces(&repeated).unwrap_err().to_string();
-        assert!(conflict.contains("m_axi_bank_2") && conflict.contains("HAS_BURST"));
+        for (blocks, name) in [
+            (params("DIRECT", "0"), "OFFSET"),
+            (params("SLAVE", "1"), "HAS_BURST"),
+        ] {
+            let conflict = abi.bus_ifaces(&blocks).unwrap_err().to_string();
+            assert!(conflict.contains("m_axi_bank_2") && conflict.contains(name));
+        }
         kernel.ports[2].width = 64;
         assert!(emit_kernel_xml(&kernel)
             .unwrap_err()

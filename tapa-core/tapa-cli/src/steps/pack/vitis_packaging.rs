@@ -18,7 +18,7 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::work::FlowSettings;
 
-use super::kernel_xml_ports::{build_kernel_xml_ports, m_axi_param_block, ring_register_ports};
+use super::kernel_xml_ports::{build_kernel_xml_ports, ring_register_ports};
 use super::PackArgs;
 
 pub(super) fn pack(args: &PackArgs, ctx: &CliContext, mut state: WorkState) -> Result<()> {
@@ -140,7 +140,7 @@ fn prepare_package_inputs(
     let inputs = PackageXoInputs::builder()
         .hdl_dir(crate::util::utf8(hdl_dir))
         .device_info(device)
-        .m_axi_params(m_axi_param_block(&kernel_ports))
+        .m_axi_params(tapa_xilinx::AxiParameters::Tapa)
         .kernel_xml(KernelXmlArgs {
             top_name: design.top.clone(),
             ports: kernel_ports,

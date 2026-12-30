@@ -153,19 +153,6 @@ fn hmap_buses<'a>(
     (buses.into_iter().map(|(_, bus)| bus).collect(), overrides)
 }
 
-/// Add `HAS_BURST=0` and `SUPPORTS_NARROW_BURST=0` to each `m_axi` port.
-pub(super) fn m_axi_param_block(ports: &[KernelXmlPort]) -> Vec<(String, Vec<(String, String)>)> {
-    let params = vec![
-        ("HAS_BURST".to_string(), "0".to_string()),
-        ("SUPPORTS_NARROW_BURST".to_string(), "0".to_string()),
-    ];
-    ports
-        .iter()
-        .filter(|port| port.category == PortCategory::MAxi)
-        .map(|port| (port.name.clone(), params.clone()))
-        .collect()
-}
-
 /// The registers of the top's rings, after every argument, at the offsets
 /// HLS gave them in the control slave `control_s_axi` (its Verilog).
 pub(super) fn ring_register_ports<'a>(
@@ -389,8 +376,6 @@ mod tests {
         let ports = vec![port("chan[0]", ArgCategory::Mmap, "int*", 64)];
         let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
         assert_eq!(out[0].name, "chan_0");
-        let block = m_axi_param_block(&out);
-        assert_eq!(block[0].0, "chan_0");
     }
 
     #[test]
@@ -450,10 +435,6 @@ mod tests {
         assert_eq!(xml_ports.len(), 1);
         assert_eq!(xml_ports[0].name, "mat_a");
 
-        let block = m_axi_param_block(&xml_ports);
-        assert_eq!(block.len(), 1);
-        assert_eq!(block[0].0, "mat_a");
-
         // Without a collapsed bus, keep live channels in argument order.
         m_axi_bases.remove("mat_a");
         let sparse = project(Target::XilinxVitis, &ports, &m_axi_bases);
@@ -479,21 +460,5 @@ mod tests {
             xml.iter().map(|p| p.width).collect::<Vec<_>>(),
             [128, 16, 32, 128]
         );
-    }
-
-    #[test]
-    fn m_axi_param_block_emits_default_burst_params_for_mmap_only() {
-        let ports = vec![
-            port("n", ArgCategory::Scalar, "int", 32),
-            port("gmem", ArgCategory::Mmap, "int*", 512),
-        ];
-        let block = m_axi_param_block(&project(Target::XilinxVitis, &ports, &BTreeMap::new()));
-        assert_eq!(block.len(), 1);
-        assert_eq!(block[0].0, "gmem");
-        assert!(block[0].1.iter().any(|(k, v)| k == "HAS_BURST" && v == "0"));
-        assert!(block[0]
-            .1
-            .iter()
-            .any(|(k, v)| k == "SUPPORTS_NARROW_BURST" && v == "0"));
     }
 }

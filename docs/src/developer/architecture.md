@@ -1509,6 +1509,13 @@ have a name such as `m_axi_queue`.
 Its `TDATA`, `TVALID`, `TREADY`, `TKEEP` and `TLAST` pins stay on that
 stream, including when the packer renames a memory master.
 
+For XO and SLASH packaging, `AxiParameters::Tapa` sets `HAS_BURST`
+and `SUPPORTS_NARROW_BURST` to zero once per physical M-AXI master.
+The Rust `PackageXoInputs` builder leaves attributes unchanged by default.
+With `AxiParameters::ByArgument`, supply an ordered list of parameters
+under each logical argument name. Shared masters merge those lists in
+argument order and reject conflicting values for the same key.
+
 Vivado infers IP interfaces without regard to case. When two distinct
 M-AXI masters differ only in case, the packer gives the later one a
 `_tapa` suffix, repeating it until the name is free. A master that would
