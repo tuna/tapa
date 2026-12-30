@@ -991,16 +991,16 @@ void Top(tapa::istream<int>& a, tapa::istream<int>& b,
 }
 )tapa");
   ASSERT_TRUE(run.ok);
-  const auto& children = run.Upper("Top").instances;
-  ASSERT_EQ(children.size(), 1u);
-  const auto& [leaf, calls] = *children.begin();
+  const auto& calls = run.Upper("Top").calls;
   ASSERT_EQ(calls.size(), 1u);
+  const auto& call = calls.front();
+  ASSERT_EQ(call.count, 1u);
   const auto tasks = run.GraphTasks();
   const auto& args =
-      tasks.at("Top").at("tasks").at(leaf->name).at(0).at("args");
-  const auto& ports = leaf->ports;
+      tasks.at("Top").at("tasks").at(call.child.name).at(0).at("args");
+  const auto& ports = call.child.ports;
   ASSERT_EQ(ports.size(), 7u);
-  ASSERT_EQ(calls.front().args.size(), ports.size());
+  ASSERT_EQ(call.At(0).ports.size(), ports.size());
   ASSERT_EQ(args.size(), ports.size());
   EXPECT_EQ(args.at(ports[1].name).at("arg"), "a");
   EXPECT_EQ(args.at(ports[2].name).at("arg"), "b");

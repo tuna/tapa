@@ -89,8 +89,8 @@ TEST(Merge, CrossTuInvokeTakesBodyFromOwningTu) {
   // By-value top-level qualifiers need not match across TUs. Calls are
   // positional, so declarations may also rename or omit parameters' names.
   // Preserve both unnamed scalar arguments before creating the name-keyed map.
-  ASSERT_EQ(workers[0].args.size(), 5u);
-  ASSERT_EQ(workers[1].args.size(), 5u);
+  ASSERT_EQ(workers[0].ports.size(), 5u);
+  ASSERT_EQ(workers[1].ports.size(), 5u);
   EXPECT_EQ(BoundArg(workers[0], "in"), "x");
   EXPECT_EQ(BoundArg(workers[0], "out"), "q");
   EXPECT_EQ(BoundArg(workers[0], "count"), "n");

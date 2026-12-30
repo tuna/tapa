@@ -9,13 +9,11 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/Basic/SourceLocation.h"
-#include "llvm/ADT/STLExtras.h"
 
 #include "classify.h"
 #include "codegen/conventions.h"
@@ -33,6 +31,7 @@ using SynthTarget = clang::TapaTargetAttr::TargetType;
 
 struct TaskModel;
 struct InvokeArguments;
+struct Instance;
 struct AieMemory;
 
 // One port per C++ parameter, indexed by position even across declarations
@@ -98,42 +97,6 @@ struct Endpoint {
   const Port& Formal() const;
 };
 
-// A child port binds to a named source in the parent or to the bits
-// of an integer constant converted to the child port type.
-struct ConstantArg {
-  uint64_t value;
-  uint32_t width;
-};
-struct NamedArg {
-  // The port or graph owns the spelling. A scalar has no lane,
-  // a subscript selects one, and a slice wraps through the source array.
-  const std::string& base;
-  uint32_t first = 0, channels = 0;
-  std::optional<uint32_t> IndexAt(uint32_t lane) const {
-    if (!channels) return std::nullopt;
-    if (channels == 1) return first;
-    return (uint64_t{first} + lane) % channels;
-  }
-  std::string NameAt(uint32_t lane = 0) const {
-    if (const auto index = IndexAt(lane)) return ArrayNameAt(base, *index);
-    return base;
-  }
-};
-// An invalid operand leaves its slot empty in a partial graph.
-using Arg = std::variant<std::monostate, NamedArg, ConstantArg>;
-
-// All replicas share the child's ordered formal ports. Both the lane
-// and the global position fit the checked 32-bit invocation space.
-struct Instance {
-  const InvokeArguments& invoke;
-  const std::vector<Port>& ports;
-  uint32_t lane, position;
-  std::vector<Arg> args;
-  auto Bindings() const { return llvm::zip(ports, args); }
-  int64_t Step() const;  // join=0, detach=-1, sequential>=1
-  std::optional<std::string> Name() const;
-};
-
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
 // or a top-level stream port with one endpoint at the kernel boundary.
 struct StreamDecl {
@@ -148,8 +111,17 @@ struct TaskBody {
   // A middle task hands each stream port on to a single child.
   std::map<PortIndex, Endpoint> forwarded;
 
-  // One group per canonical child. JSON orders the groups by hardware name.
-  std::map<const TaskModel*, std::vector<Instance>> instances;
+  // A call borrows the indexed bindings. Count only the checked replicas.
+  // A fatal error can leave a prefix of the last replica's ports.
+  struct Invocation {
+    const TaskModel& child;
+    const InvokeArguments& args;
+    uint64_t count;
+    unsigned last_ports;
+    uint32_t position;
+    Instance At(uint64_t lane) const;
+  };
+  std::vector<Invocation> calls;
   std::map<std::string, StreamDecl> streams;
 };
 

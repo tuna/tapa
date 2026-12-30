@@ -330,7 +330,7 @@ TEST(BuildProgram, UpperStreamsAndInstances) {
   EXPECT_EQ(b.Instances("VecAdd", "Add").size(), 1u);
   EXPECT_EQ(b.Instances("VecAdd", "Stream2Mmap").size(), 1u);
 
-  const Instance& add = b.Instances("VecAdd", "Add")[0];
+  const Instance add = b.Instances("VecAdd", "Add")[0];
   EXPECT_EQ(BoundArg(add, "a"), "a_q");
   EXPECT_EQ(BoundArg(add, "b"), "b_q");
   EXPECT_EQ(BoundArg(add, "c"), "c_q");

@@ -1125,18 +1125,11 @@ static void to_json(json& j, const Instance& inst) {
   j["position"] = inst.position;
   if (auto name = inst.Name()) j["name"] = std::move(*name);
   auto& args = j["args"] = json::object();
-  for (const auto& [formal, source] : inst.Bindings()) {
-    if (std::holds_alternative<std::monostate>(source)) continue;
-    const auto* category = TapaKindCat(ChannelKind(formal.kind));
-    for (uint32_t lane = 0; lane < formal.ArgumentCount(); ++lane) {
-      auto& arg = args[formal.NameAt(lane)];
-      arg["cat"] = category;
-      if (const auto* bits = std::get_if<ConstantArg>(&source))
-        arg["arg"] = *bits;
-      else
-        arg["arg"] = std::get<NamedArg>(source).NameAt(lane);
-    }
-  }
+  inst.Bindings([&](std::string name, TapaKind kind, auto source) {
+    auto& arg = args[std::move(name)];
+    arg["cat"] = TapaKindCat(kind);
+    arg["arg"] = std::move(source);
+  });
 }
 
 static void to_json(json& j, const Endpoint& endpoint) {
@@ -1199,8 +1192,11 @@ std::string ProgramBuilder::EmitJson() const {
     }
     if (model.body) {
       auto& children = t["tasks"] = json::object();
-      for (const auto& [child, instances] : model.body->instances)
-        children[child->name] = instances;
+      for (const auto& call : model.body->calls) {
+        auto& instances = children[call.child.name];
+        for (uint64_t i = 0; i < call.count; ++i)
+          instances.push_back(call.At(i));
+      }
       t["fifos"] = model.body->streams;
     }
   }

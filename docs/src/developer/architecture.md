@@ -1248,9 +1248,11 @@ order.
 
 #### Emit formal port bindings
 
-An instance stores each source name or converted constant with its
-child's formal port and optional lane, in parameter order. The task
-index owns the ports and the rewrite fills them in place. JSON emission
+A call reuses its indexed arguments in formal port order. The owner
+checks every replica, sharing source names and literals across replicas.
+Only a sequence needs a converted value for each replica. The task index
+owns the ports and the rewrite fills them in place. JSON emission expands
+each call, computes source lanes from the first index and stride, and
 derives each argument's name and category from its formal port. The
 AI Engine end-of-transmission check follows FIFO endpoints through
 forwarding tasks by parameter position and lane. In a PL leaf or a helper,

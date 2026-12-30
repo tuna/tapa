@@ -2,11 +2,11 @@
 #define TAPA_CODEGEN_TREE_PIPELINE_H_
 
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -32,15 +32,12 @@ struct VirtualTu {
 // Inspect typed bindings even when a diagnostic prevented JSON emission.
 template <typename T = std::string>
 T BoundArg(const Instance& instance, const std::string& name) {
-  for (const auto& [formal, source] : instance.Bindings())
-    if (!std::holds_alternative<std::monostate>(source))
-      for (uint32_t lane = 0; lane < formal.ArgumentCount(); ++lane)
-        if (formal.NameAt(lane) == name) {
-          if constexpr (std::is_same_v<T, std::string>)
-            return std::get<NamedArg>(source).NameAt(lane);
-          else
-            return std::get<T>(source);
-        }
+  std::optional<T> result;
+  instance.Bindings([&](const std::string& port, TapaKind, auto source) {
+    if constexpr (std::is_same_v<T, decltype(source)>)
+      if (port == name) result = std::move(source);
+  });
+  if (result) return std::move(*result);
   throw std::out_of_range("missing argument for '" + name + "'");
 }
 
@@ -65,9 +62,14 @@ struct TreePipelineRun {
   explicit TreePipelineRun(ProgramBuilder built) : builder(std::move(built)) {}
   const TaskModel& Task(const std::string& name) const;
   const TaskBody& Upper(const std::string& name) const;
-  const auto& Instances(const std::string& parent,
-                        const std::string& child) const {
-    return Upper(parent).instances.at(&Task(child));
+  auto Instances(const std::string& parent, const std::string& child) const {
+    const auto& task = Task(child);
+    std::vector<Instance> rows;
+    for (const auto& call : Upper(parent).calls)
+      if (&call.child == &task)
+        for (uint64_t i = 0; i < call.count; ++i) rows.push_back(call.At(i));
+    if (rows.empty()) throw std::out_of_range(child);
+    return rows;
   }
   nlohmann::json GraphTasks() const;
 };

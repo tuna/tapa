@@ -183,7 +183,7 @@ TEST(InvokeParser, NonpositiveReplicationCountCreatesNoInstances) {
     void Worker(int value) {}
     void Top() { tapa::task().invoke<-1, -1>(Worker, 1).invoke<-1, 0>(Worker, 2); }
   )cpp");
-  EXPECT_TRUE(p.Upper("Top").instances.empty());
+  EXPECT_TRUE(p.Upper("Top").calls.empty());
   EXPECT_NE(p.builder.FindTask("Worker"), nullptr);
   EXPECT_TRUE(p.warnings.empty());
 }
@@ -313,11 +313,11 @@ TEST(InvokeParser, ParenthesesDoNotChangeInvokeBindings) {
           .invoke((Sink), (q[0]), (mem), (n));
     }
   )cpp");
-  const Instance& source = p.Instances("Top", "Source").at(0);
+  const Instance source = p.Instances("Top", "Source").at(0);
   EXPECT_EQ(source.Name(), "source");
   EXPECT_EQ(BoundArg(source, "out"), "q[0]");
   EXPECT_EQ(BoundArg(source, "n"), "n");
-  const Instance& sink = p.Instances("Top", "Sink").at(0);
+  const Instance sink = p.Instances("Top", "Sink").at(0);
   EXPECT_EQ(BoundArg(sink, "in"), "q[0]");
   EXPECT_EQ(BoundArg(sink, "mem"), "mem");
   EXPECT_EQ(BoundArg(sink, "n"), "n");
@@ -460,7 +460,7 @@ TEST(InvokeParser, BooleanScalarsUseOneControlBitAcrossTargets) {
     ASSERT_TRUE(run.ok);
     for (const auto& port : run.Task("Top").ports) EXPECT_EQ(port.width, 1u);
     for (const auto& port : run.Task("Leaf").ports) EXPECT_EQ(port.width, 1u);
-    const auto& instance = run.Instances("Top", "Leaf").at(0);
+    const auto instance = run.Instances("Top", "Leaf").at(0);
     for (const auto* name : {"low", "high"})
       EXPECT_EQ(BoundArg<ConstantArg>(instance, name).width, 1u);
     EXPECT_EQ(BoundArg<ConstantArg>(instance, "low").value, 0u);
@@ -628,7 +628,7 @@ TEST(InvokeParser, InstancesAndArgs) {
   EXPECT_EQ(BoundArg(p.Instances("Top", "Producer")[1], "out"), "q2");
 
   ASSERT_EQ(p.Instances("Top", "Adder").size(), 1u);
-  const Instance& adder = p.Instances("Top", "Adder")[0];
+  const Instance adder = p.Instances("Top", "Adder")[0];
   EXPECT_EQ(adder.Step(), 0);  // join
   EXPECT_EQ(BoundArg(adder, "a"), "q1");
   EXPECT_EQ(BoundArg(adder, "b"), "q2");
@@ -998,7 +998,7 @@ TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {
   // the entire invalid expansion in memory.
   const auto& rows = run.Instances("Top", "Worker");
   ASSERT_EQ(rows.size(), 1u);
-  EXPECT_TRUE(rows.front().args.empty());
+  EXPECT_TRUE(rows.front().ports.empty());
 }
 
 TEST(InvokeParser, AnEmptyArrayCanOnlySupplyZeroChannels) {
@@ -1343,8 +1343,8 @@ TEST(InvokeParser, AnUpperTaskHandsItsMmapsAndHmapToAnother) {
           tapa::task().invoke(Fill, a));
     }
   )cpp");
-  const Instance& mid = p.Instances("Top", "Mid").at(0);
-  ASSERT_EQ(mid.args.size(), 2u);
+  const Instance mid = p.Instances("Top", "Mid").at(0);
+  ASSERT_EQ(mid.ports.size(), 2u);
   const auto tasks = p.GraphTasks();
   const auto& ports = tasks.at("Mid").at("ports");
   const auto& args = tasks.at("Top").at("tasks").at("Mid").at(0).at("args");
