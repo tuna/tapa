@@ -88,8 +88,3 @@ pub fn stream_output(name: &str, msb: u32, write: WritePin) -> String {
         WritePin::WireBeforeFull => format!("{data},\noutput wire {name}_write,\n{full}"),
     }
 }
-
-/// A clock/reset-only HLS interface.
-pub fn stub(name: &str) -> String {
-    module_src(name, &[])
-}

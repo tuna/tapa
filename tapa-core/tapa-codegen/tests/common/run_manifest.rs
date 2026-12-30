@@ -2,16 +2,28 @@
 
 use tapa_codegen::rtl_state::TopologyWithRtl;
 use tapa_codegen::{render_rtl, ArtifactManifest};
-use tapa_ir::{Design, FloorplanResult};
+use tapa_ir::{Design, FloorplanResult, SynthTarget};
 
-use super::{parse_module, rtl::RtlAssertions};
+use super::{module_src, parse_module, rtl::RtlAssertions};
 
-/// Generate a fixture directly, or use [`prepare`] to adjust it first.
+/// Generate a fixture directly, or use [`with_stubs`] to adjust it first.
 pub fn run_manifest(design: Design, modules: &[&str]) -> ArtifactManifest {
-    generate_manifest(&prepare(design, modules))
+    generate_manifest(&with_stubs(design, modules))
 }
 
-/// Stage clock/reset-only interfaces and explicit HLS sources together.
+/// Supply clock/reset-only headers for the remaining HLS tasks.
+pub fn with_stubs(design: Design, modules: &[&str]) -> TopologyWithRtl {
+    let mut state = prepare(design, modules);
+    for (name, task) in &state.design.tasks {
+        if task.synth == SynthTarget::Hls && !state.module_map.contains_key(name) {
+            let stub = parse_module(&module_src(name, &[]));
+            state.module_map.insert(name.clone(), stub.into());
+        }
+    }
+    state
+}
+
+/// Attach only the supplied sources, including for partial-header tests.
 pub fn prepare(design: Design, modules: &[&str]) -> TopologyWithRtl {
     let mut state = TopologyWithRtl::from(design);
     for source in modules {
