@@ -13,7 +13,7 @@ use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::BuilderError;
 
-use super::{child_memory_interface, packed, ModulePorts, WireNames};
+use super::{memory_channel, packed, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
 
@@ -41,7 +41,7 @@ pub fn add_m_axi_ports_with_id_width(
     id_width: u32,
 ) -> Result<(), BuilderError> {
     let mut pins = module.declarations();
-    build_m_axi_ports(name, data_width, addr_width, id_width)
+    build_m_axi_ports(&rtl_array_name(name), data_width, addr_width, id_width)
         .try_for_each(|port| pins.require_port(port))
 }
 
@@ -68,30 +68,25 @@ pub(crate) fn master_pin(interface: &str, suffix: &str) -> String {
     [M_AXI_PREFIX, interface, suffix].concat()
 }
 
-/// The ordered AXI declarations shared by generated fabric and custom RTL shells.
+/// Ordered AXI declarations for an already resolved physical bus.
 pub(crate) fn build_m_axi_ports(
     name: &str,
     data_width: u32,
     addr_width: u32,
     id_width: u32,
 ) -> impl Iterator<Item = Port> + '_ {
-    let interface = rtl_array_name(name);
     m_axi_ports().map(move |entry| {
         Port::new(
-            master_pin(&interface, entry.suffix),
+            master_pin(name, entry.suffix),
             entry.direction.into(),
             Width::bits(entry.width(data_width, addr_width, id_width)),
         )
     })
 }
 
-pub(crate) fn wire_prefix(name: &str) -> String {
-    master_pin(&rtl_array_name(name), "")
-}
-
 impl WireNames<'_> {
-    pub(super) fn slave(&self, arg: &str, idx: u32) -> String {
-        format!("{}bus_slave_{}_s{idx}", self.prefix, rtl_array_name(arg))
+    pub(super) fn slave(&self, bus: &str, idx: u32) -> String {
+        [&self.prefix, "bus_slave_", bus, "_s", &idx.to_string()].concat()
     }
 }
 
@@ -147,11 +142,12 @@ pub(super) fn add_m_axi(
     conn: &MMapConnection,
     wires: &WireNames,
 ) -> Result<(), BuilderError> {
-    let bus = source.controls.memory(name);
+    let alias = source.controls.memory(name);
+    let bus = rtl_array_name(&alias);
     let count = conn.geometry.channels().map(|(count, _)| count);
     let mut masters = Vec::with_capacity(count.unwrap_or(0) as usize);
     for channel in crate::rtl_state::child_memory_channels(count) {
-        let port = child_memory_interface(None, &bus, channel);
+        let port = memory_channel(&bus, channel);
         declare_master(module, source, &port, conn.bus_width, conn.id_width)?;
         for pin in m_axi_ports() {
             if let Some(value) = pin.tie_off {
@@ -164,7 +160,7 @@ pub(super) fn add_m_axi(
         }
         masters.push(port);
     }
-    let name = format!("axi_crossbar__{}", rtl_array_name(&bus));
+    let name = format!("axi_crossbar__{bus}");
     let mut core =
         super::clocked("axi_crossbar", name, "rst").with_params(crossbar_parameters(conn));
     // Translate only hmap addresses from their zero-based regions.

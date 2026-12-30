@@ -502,21 +502,23 @@ impl ControlSource<'_, '_> {
                 .channel_addr_width(),
                 _ => None,
             };
+            let formal = ModulePorts::memory(pins, port);
             for channel in crate::rtl_state::child_memory_channels(count) {
                 let base = match (self, channel, width) {
                     // A plain mmap indexes the entire hmap from zero.
                     (_, None, _) if source.is_some_and(|p| p.chan_count.is_some()) => {
                         Expr::lit("64'd0")
                     }
-                    (Self::Scope(owner, task), _, _) => Expr::ident(owner.offset(
-                        &child_memory_interface(interfaces.get(task), parent, channel),
-                    )),
+                    (Self::Scope(owner, task), _, _) => {
+                        let bus = ModulePorts::memory(interfaces.get(task), parent);
+                        Expr::ident(owner.offset(&memory_channel(&bus, channel)))
+                    }
                     (_, Some(i), Some(bits)) => m_axi::channel_base(i, bits),
-                    (Self::Parent(ports, wires), _, _) => Expr::ident(
-                        wires.offset(ports, &child_memory_interface(ports, parent, None)),
-                    ),
+                    (Self::Parent(ports, wires), _, _) => {
+                        Expr::ident(wires.offset(ports, &ModulePorts::memory(ports, parent)))
+                    }
                 };
-                let name = instance.offset(&child_memory_interface(pins, port, channel));
+                let name = instance.offset(&memory_channel(&formal, channel));
                 let address = ControlWidth {
                     name: port,
                     declared: Some(tapa_protocol::AXI_ADDR_WIDTH),
@@ -590,19 +592,11 @@ impl<'a> ModulePorts<'a> {
     }
 }
 
-/// The child's M-AXI interface through which its port `port` reaches
-/// memory, or channel `channel` of it for an upper task's hmap port
-/// (`rtl_state::child_memory_channels`): an `mmaps` region's port is an
-/// array element (`m[0]`), which Verilog spells `m_0`, and channel `i` of
-/// the hmap port `g` is `g_i`.
-fn child_memory_interface<'a>(
-    module: Option<&'a ModulePorts<'_>>,
-    port: &'a str,
-    channel: Option<u32>,
-) -> Cow<'a, str> {
-    let port = ModulePorts::memory(module, port);
+/// A plain mmap has one unindexed master. Each hmap channel adds its
+/// index to the physical bus name, including a single channel.
+fn memory_channel(bus: &str, channel: Option<u32>) -> Cow<'_, str> {
     match channel {
-        Some(channel) => Cow::Owned(format!("{port}_{channel}")),
-        None => port,
+        Some(i) => Cow::Owned(format!("{bus}_{i}")),
+        None => Cow::Borrowed(bus),
     }
 }

@@ -15,9 +15,7 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::async_mmap::MmapPins;
 use crate::passes::frames::frame_wire;
-use crate::passes::{
-    async_mmap, child_memory_interface, m_axi, passthrough, PrivateStream, WireNames,
-};
+use crate::passes::{async_mmap, m_axi, memory_channel, passthrough, PrivateStream, WireNames};
 use crate::rtl_state::{child_memory_channels, Connections};
 use crate::state::ModulePorts;
 
@@ -175,17 +173,19 @@ impl ChildInstance<'_, '_> {
     ) -> Result<(), tapa_rtl::BuilderError> {
         let conn = &self.connections[wire];
         let slave = conn.slave(self.call, port);
-        let bus: &str = &ModulePorts::memory(self.parent, wire);
+        let alias = ModulePorts::memory(self.parent, wire);
+        let bus: &str = &rtl_array_name(&alias);
         let pipelined = self.pipelines.get(wire).copied();
+        let formal = ModulePorts::memory(self.ports, port);
         let channels = child_memory_channels(slave.channels());
         for (channel, index) in channels.zip(slave.first..) {
             let direct = if conn.needs_crossbar() {
                 self.wires.slave(bus, index)
             } else {
-                m_axi::wire_prefix(bus)
+                m_axi::master_pin(bus, "")
             };
             let prefix = pipelined.unwrap_or(&direct);
-            let interface = child_memory_interface(self.ports, port, channel);
+            let interface = memory_channel(&formal, channel);
             let offset = self.sig.offset(&interface);
             let (child_port, pins) =
                 MmapPins::resolve(self.ports, &interface, slave.binding.argument.cat);

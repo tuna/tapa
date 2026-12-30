@@ -79,7 +79,8 @@ pub(super) fn instantiate_rings(
         };
         let controls = &source.controls;
         let name = rtl_array_name(&ring.port);
-        let memory = controls.memory(&ring.port);
+        let alias = controls.memory(&ring.port);
+        let memory = rtl_array_name(&alias);
         super::m_axi::declare_master(mm, source, &memory, width, AXI_ID_WIDTH)?;
         let mut mover = super::clocked("frame_ring", format!("{name}_ring"), "rst");
         let bridge = format!("{}bus_ring_{name}", wires.prefix);
@@ -87,7 +88,7 @@ pub(super) fn instantiate_rings(
         interface.instantiate(
             mm,
             &bridge,
-            &super::m_axi::wire_prefix(&memory),
+            &super::m_axi::master_pin(&memory, ""),
             None,
             format!("{}_mmap", mover.instance_name),
             Expr::ident(HANDSHAKE_RST),
@@ -104,7 +105,7 @@ pub(super) fn instantiate_rings(
             super::fifos::add_plio_adapter(mm, source, &plio, wires)?
         };
         let ports = &mut mover.ports;
-        let base = wires.offset(Some(source), &memory);
+        let base = wires.offset(Some(source), &alias);
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
         ports.push(PortArg::signal("base", base));
         let registers = controls.ring_registers(&ring.port).map(|mut register| {
