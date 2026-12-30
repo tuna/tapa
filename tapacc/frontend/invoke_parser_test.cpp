@@ -376,6 +376,7 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
       }
     }
     void Quit(int n) {
+      (void)__builtin_constant_p((Stop(), 0));
       for (;;) {
         if (n == 0) return;
       }

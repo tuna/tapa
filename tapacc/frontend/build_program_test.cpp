@@ -210,7 +210,7 @@ TEST(BuildProgram, LambdaCallsConsumeStreamLanesInExecutionOrder) {
             (
                 [&] {
                   auto p = [&] { t.invoke(P, q); };
-                  (void) noexcept(p());
+                  (void) noexcept((p(), stop()));
                   t.invoke(R, q);
                   auto copy = p;
                   if constexpr (true) copy();

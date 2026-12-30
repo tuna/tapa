@@ -82,11 +82,13 @@ control-flow path stays in the task.
 The analyzer recognizes loops with no condition or a constant true
 condition when no `break`, `return` or `goto` leaves them. It follows
 visible helper bodies, including mutually recursive calls, and recognizes
-`[[noreturn]]`. Recursion alone is insufficient evidence. A call with no
-visible body may return unless it is marked `[[noreturn]]`. A helper
-visible in only some sources can therefore trigger a warning. If a shared
-PL leaf can return in one translation unit and its own body has no exit
-path in another, analysis rejects the conflicting definitions.
+`[[noreturn]]`. Only evaluated calls affect the path. For example,
+`noexcept(stop())` does not call `stop`. Recursion alone is insufficient
+evidence. A call with no visible body may return unless it is marked
+`[[noreturn]]`. A helper visible in only some sources can therefore trigger
+a warning. If a shared PL leaf can return in one translation unit and its
+own body has no exit path in another, analysis rejects the conflicting
+definitions.
 
 ## Rules
 

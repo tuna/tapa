@@ -246,6 +246,7 @@ EOF
         "//bazel:patches/tapa-llvm-project/0002-Add-TAPA-pragmas-to-Clang.patch",
         "//bazel:patches/tapa-llvm-project/0003-Wno-error.patch",
         "//bazel:patches/tapa-llvm-project/0004-Unconditional-backtrace-and-mallinfo-defines.patch",
+        "//bazel:patches/tapa-llvm-project/0005-Skip-unevaluated-operands-in-Clang-control-flow.patch",
     ],
     sha256 = LLVM_SHA256,
     strip_prefix = "llvm-project-{}.src".format(LLVM_VERSION),

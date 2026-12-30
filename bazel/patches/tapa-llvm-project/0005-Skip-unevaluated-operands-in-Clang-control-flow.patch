@@ -1,0 +1,19 @@
+Clang 23.1 follows operands of noexcept and some unevaluated builtins
+when constructing the control-flow graph. A noreturn call there can
+hide a later task invocation or suppress a detached-task warning.
+diff --git a/clang/lib/Analysis/CFG.cpp b/clang/lib/Analysis/CFG.cpp
+--- a/clang/lib/Analysis/CFG.cpp
++++ b/clang/lib/Analysis/CFG.cpp
+@@ -2568,2 +2568,4 @@ CFGBlock *CFGBuilder::VisitStmt(Stmt *S, AddStmtChoice asc) {
++  if (isa<CXXNoexceptExpr, CXXUuidofExpr, ExpressionTraitExpr>(S))
++    return Block;
+   return VisitChildren(S);
+ }
+@@ -2913,5 +2915,6 @@
+     if (FD->hasAttr<NoThrowAttr>())
+       AddEHEdge = false;
+-    if (isBuiltinAssumeWithSideEffects(FD->getASTContext(), C) ||
++    if ((!NoReturn && !AddEHEdge && C->isUnevaluatedBuiltinCall(*Context)) ||
++        isBuiltinAssumeWithSideEffects(FD->getASTContext(), C) ||
+         FD->getBuiltinID() == Builtin::BI__builtin_object_size ||
+         FD->getBuiltinID() == Builtin::BI__builtin_dynamic_object_size)
