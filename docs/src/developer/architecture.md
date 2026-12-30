@@ -1291,9 +1291,12 @@ An upper PL task keeps scalars and single non-ring streams by name.
 `Task::control_names` resolves a memory or ring from its source
 name before flattening brackets. A numbered lane such as `a[0]` or channel
 zero of an `hmap` named `a` owns `a_0`. A direct address named `a_0`
-appends `_tapa` until the base is free of declared parameters. The order
-of declarations does not matter. The frontend, RTL, placement, packer,
-linker and simulator use this same base.
+appends `_tapa` until the base is free of declared parameters. Compare
+these names as they will appear in RTL. For example, channel zero of
+`c[1]_bank` in a saved graph owns `c_1_bank_0`. Alongside a parameter
+`c[1]_bank_0_tapa`, a direct address named `c_1_bank_0` therefore takes
+`c_1_bank_0_tapa_tapa` in either declaration order. The frontend, RTL,
+placement, packer, linker and simulator use this same base.
 
 Each lane contributes a `<base>_offset` control. A ring also contributes `<base>_host_frames`,
 `<base>_kernel_frames` and `<base>_ring_shape` after the last argument.

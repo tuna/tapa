@@ -488,17 +488,17 @@ pub fn kernel_ports(ports: &[Port]) -> impl Iterator<Item = &Port> + Clone {
 pub struct ControlNames<'a> {
     // True when only AXIS names must avoid this base. The HLS shell
     // sees no lifted PLIOs, array bases expanded to AXIS lanes or addresses.
-    declared: BTreeMap<&'a str, bool>,
+    declared: BTreeMap<Cow<'a, str>, bool>,
     aliases: BTreeMap<&'a str, String>,
-    // Physical buses whose HLS alias became occupied by a lifted PLIO.
-    shell_bases: BTreeMap<String, &'a str>,
+    // Final bus to HLS prefix length when a lifted PLIO displaces that alias.
+    shell_bases: BTreeMap<String, usize>,
 }
 
 impl<'a> ControlNames<'a> {
     /// Names of scalar and stream parameters left in the shell.
     pub fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            declared: names.into_iter().map(|n| (n, false)).collect(),
+            declared: names.into_iter().map(|n| (n.into(), false)).collect(),
             ..Self::default()
         }
     }
@@ -511,36 +511,43 @@ impl<'a> ControlNames<'a> {
     pub fn of_ports(ports: &'a [Port], target: crate::Target) -> Self {
         let mut names = Self::default();
         let plio = |p: &Port| target == crate::Target::XilinxVitis && p.aie_plio.is_some();
+        // A counted port contributes lanes below its whole declared name.
+        let group = |p: &'a Port| match array_channel(&p.name) {
+            Some((base, i, "")) if p.chan_count.is_none() => (base, Some(i)),
+            _ => (p.name.as_str(), None),
+        };
         // Only a direct name ending in _<index> can conflict. Index the
         // declarations on demand, without expanding even a single hmap.
         let declarations = std::cell::LazyCell::new(|| {
             let mut stems = BTreeMap::new();
             let mut lanes = BTreeSet::new();
             for p in kernel_ports(ports) {
-                if let Some((base, i, "")) = array_channel(&p.name) {
-                    stems.entry(base).or_insert_with(|| (0, plio(p)));
-                    if p.has_base_address() {
-                        lanes.insert((base, i));
-                    }
-                } else {
-                    let count = p.chan_count.filter(|_| p.has_base_address());
-                    stems.insert(p.name.as_str(), (count.unwrap_or(0), plio(p)));
+                let count = p.chan_count.filter(|_| p.has_base_address()).unwrap_or(0);
+                let (stem, lane) = group(p);
+                if let Some(i) = lane.filter(|_| p.has_base_address()) {
+                    lanes.insert((stem, i));
+                }
+                if count > 0 || stem.ends_with("_tapa") {
+                    let (channels, lifted) = stems.entry(rtl_array_name(stem)).or_insert((0, true));
+                    *channels = count.max(*channels);
+                    *lifted &= plio(p);
                 }
             }
             (stems, lanes)
         });
         let mut axis = false;
         for p in kernel_ports(ports) {
-            let name = p.name.as_str();
             if !p.has_base_address() {
                 let expanded = target != crate::Target::XilinxHls && p.chan_count.is_some();
-                names.declared.insert(name, expanded || plio(p));
+                let declared = names.declared.entry(rtl_array_name(&p.name));
+                *declared.or_insert(true) &= expanded || plio(p);
                 axis |= expanded;
                 continue;
             }
             if p.chan_count.is_some() {
                 continue;
             }
+            let name = p.name.as_str();
             let Some((base, i)) = name.rsplit_once('_') else {
                 continue;
             };
@@ -548,16 +555,17 @@ impl<'a> ControlNames<'a> {
                 continue;
             };
             let (stems, lanes) = &*declarations;
+            let base: &str = &rtl_array_name(base);
             if !lanes.contains(&(base, i))
                 && index >= stems.get(base).map_or(0, |&(count, _)| count)
             {
                 continue;
             }
-            let mut alias = format!("{name}_tapa");
+            let mut alias = format!("{base}_{i}_tapa");
             let mut shell = None;
-            while let Some((&candidate, &(_, lifted))) = stems.get_key_value(alias.as_str()) {
+            while let Some(&(_, lifted)) = stems.get(alias.as_str()) {
                 if lifted {
-                    shell.get_or_insert(candidate);
+                    shell.get_or_insert(alias.len());
                 }
                 alias.push_str("_tapa");
             }
@@ -568,9 +576,8 @@ impl<'a> ControlNames<'a> {
         }
         if axis {
             for port in kernel_ports(ports).filter(|p| p.has_base_address()) {
-                let name = port.name.as_str();
-                let base = array_channel(name).map_or(name, |(base, _, _)| base);
-                names.declared.insert(base, true);
+                let (stem, _) = group(port);
+                names.declared.entry(rtl_array_name(stem)).or_insert(true);
             }
         }
         names
@@ -641,7 +648,7 @@ impl<'a> ControlNames<'a> {
     }
 
     fn shell_base<'b>(&'b self, bus: &'b str) -> &'b str {
-        self.shell_bases.get(bus).copied().unwrap_or(bus)
+        self.shell_bases.get(bus).map_or(bus, |&n| &bus[..n])
     }
 
     /// Address of one memory or ring lane, given its RTL base name.

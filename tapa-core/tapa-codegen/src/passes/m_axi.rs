@@ -142,8 +142,7 @@ pub(super) fn add_m_axi(
     conn: &MMapConnection,
     wires: &WireNames,
 ) -> Result<(), BuilderError> {
-    let alias = source.controls.memory(name);
-    let bus = rtl_array_name(&alias);
+    let bus = source.controls.memory(name);
     let count = conn.geometry.channels().map(|(count, _)| count);
     let mut masters = Vec::with_capacity(count.unwrap_or(0) as usize);
     for channel in crate::rtl_state::child_memory_channels(count) {

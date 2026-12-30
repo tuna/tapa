@@ -406,18 +406,20 @@ mod tests {
             port("b[0]", ArgCategory::Mmap, "int*", 32),
             hmap("b_0", 2),
             port("b_0_1", ArgCategory::Mmap, "int*", 32),
+            hmap("c[1]_bank", 2),
+            port("c_1_bank_0", ArgCategory::Mmap, "int*", 32),
+            port("c[1]_bank_0_tapa", ArgCategory::Mmap, "int*", 32),
             port("scale", ArgCategory::Scalar, "int", 32),
         ];
         let memories = ports.len() - 1;
         let names = |p: &Port| {
-            let direct = p.name == "b_0_1";
-            p.kernel_arg_names(Target::XilinxVitis).map(move |name| {
-                if direct {
-                    "b_0_1_tapa".into()
-                } else {
-                    name
-                }
-            })
+            let direct = match p.name.as_str() {
+                "b_0_1" => Some("b_0_1_tapa"),
+                "c_1_bank_0" => Some("c_1_bank_0_tapa_tapa"),
+                _ => None,
+            };
+            p.kernel_arg_names(Target::XilinxVitis)
+                .map(move |name| direct.map_or(name, String::from))
         };
         let names_in_rtl = ports[..memories].iter().flat_map(names).collect::<Vec<_>>();
         let buses = names_in_rtl

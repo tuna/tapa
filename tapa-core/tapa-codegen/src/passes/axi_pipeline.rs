@@ -101,7 +101,7 @@ impl<'a> AxiPipeline<'a> {
     }
 
     pub(super) fn instantiate(&self, module: &mut Declarations<'_>) -> Result<(), CodegenError> {
-        let top = super::m_axi::master_pin(&tapa_ir::port::rtl_array_name(&self.bus), "");
+        let top = super::m_axi::master_pin(&self.bus, "");
         for (channel, width) in self.interface.enabled_channels() {
             self.add_channel(module, &top, channel, width)?;
         }
