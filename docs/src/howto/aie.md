@@ -800,7 +800,9 @@ names are taken, TAPA adds one or more `x` characters after `entry`.
 For example, a graph with a detached task uses
 `tapa_aie_forever` in XRT, so an instance called `forever` needs a
 different wrapper. Before publishing the graph, TAPA checks that every
-emitted wrapper name has a placement. Each tile's linker map must give
+emitted wrapper name has a placement. In `compiler_report.json`, each
+of `blockTypes`, `blockInstances` and `blockInstanceMapping` must use
+unique IDs within that table. Each tile's linker map must give
 one `Used` count in its single `PM` memory map and declare 8-bit units.
 The report records that count as `program_bytes`.
 

@@ -152,7 +152,9 @@ fn read_text(path: &Utf8Path) -> Result<String> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CompilerReport {
+    #[serde(deserialize_with = "tapa_ir::named_map")]
     block_types: BTreeMap<String, BlockType>,
+    #[serde(deserialize_with = "tapa_ir::named_map")]
     block_instances: BTreeMap<String, BlockInstance>,
     mapping: Mapping,
 }
@@ -175,6 +177,7 @@ struct BlockInstance {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Mapping {
+    #[serde(deserialize_with = "tapa_ir::named_map")]
     block_instance_mapping: BTreeMap<String, BlockMapping>,
 }
 
@@ -516,12 +519,19 @@ pub(crate) mod tests {
             other => panic!("unexpected error: {other}"),
         }
 
-        let temp = write_reports("{not JSON", &[]);
-        let error = read_report_with_control(graph_dir(&temp), false).expect_err("malformed JSON");
-        assert!(matches!(
-            error,
-            XilinxError::AieReportJson { path, .. }
-                if path.ends_with("Work/reports/compiler_report.json")
-        ));
+        let duplicate = COMPILER.replace(
+            r#""blockInstanceMapping": {"#,
+            r#""blockInstanceMapping": {"i\u0039": {"coreInfo": {"column": 23, "row": 0}},"#,
+        );
+        for compiler in ["{not JSON", &duplicate] {
+            let temp = write_reports(compiler, &[]);
+            let error = read_report_with_control(graph_dir(&temp), false)
+                .expect_err("invalid compiler report");
+            assert!(matches!(
+                error,
+                XilinxError::AieReportJson { path, .. }
+                    if path.ends_with("Work/reports/compiler_report.json")
+            ));
+        }
     }
 }
