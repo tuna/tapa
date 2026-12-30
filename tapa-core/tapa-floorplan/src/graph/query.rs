@@ -25,20 +25,12 @@ impl FloorGraph {
             }
         }
         for alias in &self.co_located {
-            let host = &self.vertices[alias.host].name;
-            let &(x, y) = slots
-                .get(alias.host)
-                .ok_or_else(|| GraphError::MissingHostRegion {
-                    instance: alias.name.clone(),
-                    host: host.clone(),
-                })?;
-            if alias
-                .apart_from
-                .is_some_and(|other| slots.get(other) == Some(&(x, y)))
-            {
+            let (x, y) = slots[alias.host];
+            if alias.apart_from.is_some_and(|other| slots[other] == (x, y)) {
                 continue; // one channel in one slot: no half
             }
             if let Some(existing) = regions.insert(alias.name.clone(), Coor::slot(x, y)) {
+                let host = &self.vertices[alias.host].name;
                 return Err(GraphError::NameConflict {
                     name: alias.name.clone(),
                     first: format!("the instance already placed in `{existing}`"),

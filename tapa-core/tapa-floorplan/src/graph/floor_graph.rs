@@ -152,9 +152,6 @@ pub enum GraphError {
         first: String,
         second: String,
     },
-    /// An internal FIFO has no placeable task endpoint to own its storage.
-    #[error("internal stream `{0}` has no placeable endpoint")]
-    UnanchoredFifo(String),
     /// A FIFO names a producer/consumer endpoint that is not a flattened
     /// task instance — malformed IR, not a deliberately one-sided stream.
     #[error(
@@ -176,9 +173,6 @@ pub enum GraphError {
     /// Summing parallel stream widths exceeded the supported counter width.
     #[error("physical width overflow while aggregating stream `{0}`")]
     PlacementWidthOverflow(String),
-    /// A solver result omitted the host of a co-located RTL instance.
-    #[error("floorplan result is missing host vertex `{host}` for `{instance}`")]
-    MissingHostRegion { instance: String, host: String },
     /// A direct mmap endpoint has no exact RTL/connectivity planner input.
     #[error("{0} has no memory binding")]
     MissingMemoryInterface(AxiEndpoint),

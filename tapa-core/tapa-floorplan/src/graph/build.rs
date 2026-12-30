@@ -183,10 +183,8 @@ impl FloorGraphBuilder<'_> {
                 };
             let src = vertex("producer", fifo.producer, &fifo.definition.produced_by)?;
             let dst = vertex("consumer", fifo.consumer, &fifo.definition.consumed_by)?;
-            let host = dst
-                .or(src)
-                .ok_or_else(|| GraphError::UnanchoredFifo(fifo_name.to_owned()))?;
-
+            // Resolving the width required at least one bound endpoint.
+            let host = dst.or(src).expect("bound stream");
             if let Some(channel) = fifo.frame {
                 let banks = channel
                     .banks
