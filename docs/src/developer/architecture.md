@@ -1082,7 +1082,10 @@ The hierarchy walk checks bindings
 before flattening, so a missing argument cannot capture a same-named
 kernel port. A kernel argument such as `q[0]` keeps its identity beside
 a local FIFO called `q`, even if the graph omits the argument's depthless
-FIFO entry.
+FIFO entry. If lifting a local queue would reuse a top port's name,
+flattening gives the queue a private key. This also protects an external
+stream identified only by its bindings. Two explicit FIFO declarations
+that lift to the same key still conflict.
 
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.

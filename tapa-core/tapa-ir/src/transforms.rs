@@ -220,7 +220,19 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
         }
     }
     let qualify = |path: &str, name: &str| [name, "_", path].concat();
-    let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
+    let ports = std::cell::LazyCell::new(|| top_def.lift_conflicts(top_name));
+    let prefix = std::cell::LazyCell::new(|| top_def.fifo_prefix());
+    let scoped = |path: &str, name: &str| {
+        let key = qualify(path, name);
+        if ports.binary_search(&key.as_str()).is_ok() {
+            // Every ordinary key ends in _<top>. Extend that last component
+            // to stay disjoint even from queues in unvisited descendants.
+            format!("{}{key}Fifo", *prefix)
+        } else {
+            key
+        }
+    };
+    let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, scoped)?;
     visit_instances(
         top_def.invocations(),
         (None::<OccurrenceId>, resolve, Vec::<(&str, Arg)>::new()),
@@ -249,7 +261,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 let def = counts[child].0;
                 let args = scoped_args(instance, global, bindings);
                 let path = qualify(path, &instance.canonical_name(child, index));
-                let resolve = lift_fifos(def, &mut top.fifos, &path, false, qualify)?;
+                let resolve = lift_fifos(def, &mut top.fifos, &path, false, scoped)?;
                 let id = Some(OccurrenceId(occurrences.len()));
                 (path, None, Some((def.invocations(), (id, resolve, args))))
             };
@@ -334,6 +346,22 @@ impl Task {
         self.local_fifos()
             .map(|(_, name)| name)
             .chain(self.frame_views().map(|(name, _)| name))
+    }
+
+    // Only names ending in the top scope can capture a lifted queue.
+    // Partial graphs can bind an external stream without declaring it.
+    // Two explicit FIFO declarations still conflict in lift_fifos.
+    fn lift_conflicts(&self, top: &str) -> Vec<&str> {
+        let declared = self.ports.iter().map(|p| p.name.as_str()).filter(|name| {
+            name.ends_with(top) && self.fifos.get(*name).is_none_or(|f| f.depth.is_some())
+        });
+        let implicit = self
+            .stream_arguments()
+            .map(|(_, (name, _))| name)
+            .filter(|name| name.ends_with(top) && !self.fifos.contains_key(*name));
+        let mut ports = declared.chain(implicit).collect::<Vec<_>>();
+        ports.sort_unstable();
+        ports
     }
 
     // Every local queue ends in the top scope. Only reserve stems that
@@ -433,6 +461,13 @@ impl Task {
             .map(rtl_array_name)
     }
 
+    fn fifo_prefix(&self) -> String {
+        let calls = self.invocations().map(|(def, i, call)| {
+            Cow::Owned(sanitize_identifier_name(&call.canonical_name(def, i)))
+        });
+        private_prefix("__tapa_fifo_", calls.chain(self.reserved_rtl_names()))
+    }
+
     /// Reserve the whole storage family, including frame halves and
     /// crossing pipelines. Only conflicts need a private prefix.
     pub(crate) fn assign_fifo_names<'a>(
@@ -440,12 +475,7 @@ impl Task {
         aliases: &mut BTreeMap<String, String>,
         renamed: impl Iterator<Item = (usize, &'a str)>,
     ) {
-        let prefix = std::cell::LazyCell::new(|| {
-            let calls = self.invocations().map(|(def, i, call)| {
-                Cow::Owned(sanitize_identifier_name(&call.canonical_name(def, i)))
-            });
-            private_prefix("__tapa_fifo_", calls.chain(self.reserved_rtl_names()))
-        });
+        let prefix = std::cell::LazyCell::new(|| self.fifo_prefix());
         for (i, raw) in renamed {
             aliases.insert(
                 raw.to_owned(),

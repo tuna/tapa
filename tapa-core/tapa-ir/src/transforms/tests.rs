@@ -202,12 +202,17 @@ fn flatten_keeps_a_declared_port_lane_beside_a_local_fifo() {
     assert_ne!(crate::frame_channel_half_instance_names(local)[1], boundary);
 }
 
-/// A boundary port can have the same spelling as another FIFO's global name;
-/// flattening must report the collision before it overwrites either connection.
 #[test]
 fn flatten_rejects_external_internal_fifo_name_collision() {
     let boundary_name = "fifo_VecAdd";
     let mut graph = vadd_with_input(boundary_name);
+    let flat = flatten(&parse(&graph)).unwrap();
+    flat.validate().unwrap();
+    let readers = &flat.tasks["VecAdd"].tasks["B"];
+    assert_ne!(readers[0].args["in"].name(), Some(boundary_name));
+    assert_eq!(readers[1].args["in"].name(), Some(boundary_name));
+
+    // Two explicit FIFO declarations must never merge.
     graph["tasks"]["VecAdd"]["fifos"][boundary_name] = json!({"consumed_by": ["B", 1]});
 
     let error = flatten(&parse(&graph)).expect_err("distinct FIFOs must not merge");
@@ -216,10 +221,18 @@ fn flatten_rejects_external_internal_fifo_name_collision() {
 
 #[test]
 fn flatten_preserves_top_metadata() {
-    let out = flatten(&parse(&vadd_two_level_graph())).expect("flatten ok");
+    let mut graph = vadd_two_level_graph();
+    let owner = &mut graph["tasks"]["VecAdd"];
+    // This scalar would otherwise acquire the lifted FIFO's endpoints.
+    owner["ports"][0]["name"] = json!("fifo_VecAdd");
+    for leaf in ["A", "B"] {
+        owner["tasks"][leaf][0]["args"]["n"] = arg("fifo_VecAdd", "scalar");
+    }
+    let out = flatten(&parse(&graph)).expect("flatten ok");
+    out.validate().unwrap();
     let top = out.tasks.get("VecAdd").expect("top survives");
     assert_eq!(top.ports.len(), 1);
-    assert_eq!(top.ports[0].name, "n");
+    assert_eq!(top.ports[0].name, "fifo_VecAdd");
     assert_eq!(out.cflags, vec!["-std=c++14".to_string()]);
     assert!(
         top.srcs.iter().any(|src| src.contains("VecAdd")),
