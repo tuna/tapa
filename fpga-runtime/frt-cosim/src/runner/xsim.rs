@@ -15,15 +15,23 @@ pub struct XsimRunner {
 
 impl SimRunner for XsimRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        for file in &spec.verilog_files {
-            if crate::has_ext(file, &["v", "sv"]) {
-                reset_nettype(file)?;
-            }
-        }
+        let wrapper = xsim::tb_file(spec);
+        let outputs = [wrapper.as_str(), "run_cosim.tcl", "xsim_init.tcl"];
+        let work = super::staging(spec, &self.dpi_lib, tb_dir, &outputs)?;
         let (code, script) = self.render(spec, ctx, tb_dir)?;
-        std::fs::write(xsim::tb_path(spec, tb_dir), code)?;
-        std::fs::write(tb_dir.join("run_cosim.tcl"), script)?;
-        Ok(())
+        std::fs::write(work.path().join(wrapper), code)?;
+        std::fs::write(work.path().join("run_cosim.tcl"), script)?;
+        let sources = spec
+            .verilog_files
+            .iter()
+            .filter(|file| crate::has_ext(file, &["v", "sv"]));
+        for file in sources.clone() {
+            super::source_info(file)?;
+        }
+        for file in sources {
+            reset_nettype(file)?;
+        }
+        super::publish(work.path(), tb_dir)
     }
 
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
@@ -58,12 +66,36 @@ fn reset_nettype(file: &Path) -> Result<()> {
 
 #[test]
 fn setup_preserves_source_bytes_and_resets_implicit_nets_once() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let rtl = b"// caf\xe9\nmodule extra; endmodule\n";
-    std::fs::write(file.path(), rtl).unwrap();
-    reset_nettype(file.path()).unwrap();
-    reset_nettype(file.path()).unwrap();
-    let bytes = std::fs::read(file.path()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("Top.v");
+    let rtl = b"// caf\xe9\nmodule Top(); endmodule\n";
+    std::fs::write(&top, rtl).unwrap();
+    let wrapper = dir.path().join("tb_Top.sv");
+    let child = dir.path().join("helper.vh");
+    let helper = b"module tb_Top(); endmodule\n";
+    std::fs::write(&wrapper, helper).unwrap();
+    std::os::unix::fs::symlink(&wrapper, &child).unwrap();
+    let mut spec = KernelSpec::new("Top".into(), crate::metadata::Mode::Hls, vec![]);
+    spec.verilog_files = vec![top.clone(), child.clone()];
+    let runner = XsimRunner {
+        dpi_lib: "lib.so".into(),
+        options: XsimOptions::default(),
+        part_num_override: None,
+    };
+    let prepare = || runner.prepare(&spec, &CosimContext::default(), dir.path());
+    let error = prepare().unwrap_err();
+    assert!(error.to_string().contains("helper.vh"), "{error}");
+    assert_eq!(std::fs::read(&top).unwrap(), rtl);
+    assert_eq!(std::fs::read(&wrapper).unwrap(), helper);
+
+    // A stale output link in the other direction is safe to replace.
+    std::fs::remove_file(&child).unwrap();
+    std::fs::rename(&wrapper, &child).unwrap();
+    std::os::unix::fs::symlink(&child, &wrapper).unwrap();
+    prepare().unwrap();
+    prepare().unwrap();
+    assert_eq!(std::fs::read(&child).unwrap(), helper);
+    let bytes = std::fs::read(&top).unwrap();
     assert_eq!(
         bytes.strip_prefix(b"`default_nettype wire\n"),
         Some(rtl.as_slice())

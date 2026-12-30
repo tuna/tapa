@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub mod verilog;
 
@@ -439,6 +439,37 @@ pub fn control_register_end(mut registers: Vec<(&str, u64, u64)>) -> Result<Opti
         previous = name;
     }
     Ok((end >= 0x10).then_some(end))
+}
+
+/// Resolve the directory containing a named file without following the final link.
+/// Atomic replacement of this entry leaves other names for the same file intact.
+pub fn file_entry(path: &Path) -> std::io::Result<PathBuf> {
+    let parent = path.parent().unwrap_or(path).join(".");
+    let name = path.file_name().unwrap_or_default();
+    Ok(parent.canonicalize()?.join(name))
+}
+
+/// Record the symbolic links needed to use an input, even through a chain
+/// of directory links.
+///
+/// `include` selects additional entries for the input and individual targets.
+pub fn protect_links(
+    path: &Path,
+    entries: &mut BTreeSet<PathBuf>,
+    include: impl Fn(&Path) -> bool,
+) -> std::io::Result<()> {
+    let mut pending = vec![std::path::absolute(path)?];
+    while let Some(path) = pending.pop() {
+        for link in path.ancestors().filter(|p| p.is_symlink()) {
+            if entries.insert(file_entry(link)?) {
+                pending.push(link.with_file_name(link.read_link()?));
+            }
+        }
+        if include(&path) {
+            entries.insert(file_entry(&path)?);
+        }
+    }
+    Ok(())
 }
 
 /// Candidate control-slave RTL in a synthesized or packaged design.

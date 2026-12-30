@@ -1734,6 +1734,11 @@ ROM data files are separate from those declarations. XSim setup restores
 the implicit wire default between sources unless a file starts with
 `default_nettype`. It keeps the source bytes after the directive.
 
+Both runners check the testbench output paths before preparing sources.
+An input cannot depend on a generated wrapper, driver, `run_cosim.tcl`
+or `xsim_init.tcl`, even through a symbolic link. The runners replace
+old testbench files without writing through links to other files.
+
 Use `SimRunner::prepare` for setup only. To run a simulation, call
 `SimRunner::spawn` directly with the work directory. It builds the
 current design and returns a `Simulation` containing the child and

@@ -6,7 +6,7 @@ add_files -norecurse -scan_for_includes [list{% for f in files %} {{ self::tcl_w
 {%- let dpi_lib = runner.dpi_lib.as_path() -%}
 {%- let part_num = runner.part_num_override.as_deref().or(spec.part_num.as_deref()).unwrap_or("xc7a100tcsg324-1") -%}
 {%- let options = runner.options -%}
-{%- let tb_sv_file = self::tb_path(spec, tb_dir) -%}
+{%- let tb_sv_file = tb_dir.join(self::tb_file(spec)) -%}
 {%- let tb_dir = self::tcl_word(tb_dir)? -%}
 {%- let dpi_root = self::dpi_root(dpi_lib) -%}
 {%- let dpi_name = dpi_lib.strip_prefix(dpi_root).unwrap_or(dpi_lib).with_extension("") -%}
@@ -29,7 +29,10 @@ set_property -name {xsim.simulate.log_all_signals} -value {true} -objects [get_f
 set_property -name {xsim.simulate.wdb} -value {wave.wdb} -objects [get_filesets sim_1]
 {% endif %}
 set custom_tcl "{{ tb_dir }}/xsim_init.tcl"
-set custom_tcl_fd [open $custom_tcl "w"]
+if {[file isfile $custom_tcl] || ![catch {file readlink $custom_tcl}]} {
+  file delete $custom_tcl
+}
+set custom_tcl_fd [open $custom_tcl {WRONLY CREAT EXCL}]
 puts $custom_tcl_fd "run all"
 {% if !options.start_gui %}
 # XSim can exit successfully on $fatal or an early $finish in the DUT.

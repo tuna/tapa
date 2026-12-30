@@ -1,6 +1,6 @@
 use askama::Template;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 
 use crate::context::CosimContext;
@@ -80,8 +80,8 @@ pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
     super::render(spec, ctx, None, |tb| tb.as_wrapper().render())
 }
 
-pub(crate) fn tb_path(spec: &KernelSpec, tb_dir: &Path) -> PathBuf {
-    tb_dir.join(format!("tb_{}.sv", spec.top_name))
+pub(crate) fn tb_file(spec: &KernelSpec) -> String {
+    format!("tb_{}.sv", spec.top_name)
 }
 
 // xelab passes -sv_root unquoted to the linker as a search directory.

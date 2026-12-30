@@ -13,6 +13,7 @@ use crate::error::{Result, XilinxError};
 use crate::runtime::process::{ToolInvocation, ToolOutput, ToolRunner};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
+use tapa_protocol::file_entry;
 use vitis::timing::KernelTiming;
 
 fn requested_hz(target_mhz: u32) -> u64 {
@@ -139,11 +140,6 @@ fn link_path(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
     crate::try_utf8(crate::absolute_path(path.as_std_path()))
 }
 
-fn entry(path: &Path) -> std::io::Result<PathBuf> {
-    Ok(fs_err::canonicalize(path.parent().unwrap_or(path))?
-        .join(path.file_name().unwrap_or_default()))
-}
-
 impl LinkFiles {
     fn new(error: fn(String) -> XilinxError) -> Self {
         Self {
@@ -165,17 +161,7 @@ impl LinkFiles {
     }
 
     fn protect_links(&mut self, path: &Path) -> Result<()> {
-        // Unlinking any symlink along the way breaks the user's input.
-        // Its target can itself traverse other directory or file symlinks.
-        let mut pending = vec![std::path::absolute(path)?];
-        while let Some(path) = pending.pop() {
-            for link in path.ancestors().filter(|p| p.is_symlink()) {
-                if self.paths.insert(entry(link)?) {
-                    let parent = link.parent().expect("a symlink has a parent");
-                    pending.push(parent.join(fs_err::read_link(link)?));
-                }
-            }
-        }
+        tapa_protocol::protect_links(path, &mut self.paths, |_| false)?;
         Ok(())
     }
 
@@ -184,7 +170,7 @@ impl LinkFiles {
     }
 
     fn reserve(&mut self, path: &Path, label: &str) -> Result<()> {
-        if !self.paths.insert(entry(path)?) {
+        if !self.paths.insert(file_entry(path)?) {
             return Err((self.error)(format!(
                 "{label} `{}` overlaps another input or output",
                 path.display()

@@ -1,4 +1,4 @@
-use super::{simulator, SimRunner, Simulation};
+use super::{copy_file, publish, simulator, SimRunner, Simulation};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 use tapa_protocol::verilog::declaration_words;
+use tempfile::TempDir;
 use which::which;
 
 const IP_LIBRARY: &str = "ip";
@@ -84,46 +85,6 @@ fn verilator_root_from_layout(verilator_bin: &Path) -> Option<PathBuf> {
     installed(&root).then_some(root)
 }
 
-// Use a stream instead of copy_file_range, which can expose zeroed RTL
-// on ZFS. A private copy also isolates inputs from IP replacement.
-fn copy_file(source: &Path, dir: &Path) -> Result<()> {
-    let Some(name) = source.file_name() else {
-        return Ok(());
-    };
-    let info = std::fs::metadata(source)?;
-    if !info.is_file() {
-        return Err(CosimError::Metadata(format!(
-            "expected a regular file at {}",
-            source.display()
-        )));
-    }
-    let mut input = std::fs::File::open(source)?;
-    let mut copy = tempfile::NamedTempFile::new_in(dir)?;
-    std::io::copy(&mut input as &mut dyn std::io::Read, &mut copy)?;
-    copy.as_file().set_permissions(info.permissions())?;
-    copy.persist(dir.join(name)).map_err(std::io::Error::from)?;
-    Ok(())
-}
-
-// Replace inspection and build files without writing through old links.
-fn publish(staging: &Path, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let links = tempfile::tempdir_in(dir)?;
-    for entry in std::fs::read_dir(staging)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            continue;
-        }
-        let link = links.path().join(entry.file_name());
-        if std::fs::hard_link(entry.path(), &link).is_ok() {
-            std::fs::rename(link, dir.join(entry.file_name()))?;
-        } else {
-            copy_file(&entry.path(), dir)?;
-        }
-    }
-    Ok(())
-}
-
 fn write_testbench(work: &Path, dir: &Path, tb: verilator::Testbench) -> Result<String> {
     // Keep the wrapper separate from any packaged tb.sv.
     let driver = work.join("driver");
@@ -134,19 +95,22 @@ fn write_testbench(work: &Path, dir: &Path, tb: verilator::Testbench) -> Result<
     Ok(tb.top)
 }
 
-fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<(tempfile::TempDir, IndexSet<PathBuf>)> {
-    std::fs::create_dir_all(tb_dir)?;
-    let tb_dir = std::fs::canonicalize(tb_dir)?;
-    let staging = tempfile::tempdir_in(&tb_dir)?;
+fn stage(spec: &KernelSpec, tb_dir: &Path, dpi: &Path) -> Result<(TempDir, IndexSet<PathBuf>)> {
+    let staging = super::staging(spec, dpi, tb_dir, &["tb.sv", "tb.cpp"])?;
     let rtl = tb_dir.join("rtl");
     std::fs::create_dir_all(&rtl)?;
     let root = spec.top_file().and_then(Path::parent);
     let mut aliases = HashMap::new();
     let mut files = IndexSet::new();
-    for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
-        let Some(name) = source.file_name() else {
-            continue;
-        };
+    let sources = spec
+        .verilog_files
+        .iter()
+        .chain(&spec.tcl_files)
+        .filter_map(|file| Some((file, file.file_name()?)));
+    for (source, _) in sources.clone() {
+        super::source_info(source)?;
+    }
+    for (source, name) in sources {
         let header = root
             .filter(|_| crate::has_ext(source, &["vh", "svh"]))
             .and_then(|root| source.strip_prefix(root).ok())
@@ -192,12 +156,12 @@ fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<(tempfile::TempDir, IndexSe
 
 impl SimRunner for VerilatorRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        let (staging, _) = stage(spec, tb_dir)?;
+        let (staging, _) = stage(spec, tb_dir, &self.dpi_lib)?;
         write_testbench(staging.path(), tb_dir, verilator::render_tb(spec, ctx)?).map(drop)
     }
 
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
-        let (staging, files) = stage(spec, tb_dir)?;
+        let (staging, files) = stage(spec, tb_dir, &self.dpi_lib)?;
         let work = staging.path();
         let runfiles_root = std::env::var_os("RUNFILES_DIR")
             .or_else(|| std::env::var_os("TEST_SRCDIR"))
@@ -743,7 +707,7 @@ endmodule
         let wrapper = tmp.path().join(name);
         std::fs::write(&wrapper, &compact).unwrap();
         let plain = std::mem::replace(&mut spec.verilog_files[0], wrapper);
-        let (work, _) = stage(&spec, &dir).unwrap();
+        let (work, _) = stage(&spec, &dir, &runner.dpi_lib).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), compact);
         let active = work.path().to_owned();
         assert_eq!(std::fs::read_to_string(active.join(name)).unwrap(), compact);
