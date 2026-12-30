@@ -1763,6 +1763,8 @@ Both runners check the testbench output paths before preparing sources.
 An input cannot depend on a generated wrapper, driver, `run_cosim.tcl`
 or `xsim_init.tcl`, even through a symbolic link. The runners replace
 old testbench files without writing through links to other files.
+A symbolic link can select the work directory. Directories FRT creates
+beneath it for publication or the XSim project must be real directories.
 
 Use `SimRunner::prepare` for setup only. To run a simulation, call
 `SimRunner::spawn` directly with the work directory. It builds the
@@ -1776,13 +1778,16 @@ settings produce a warning naming the model. Elaboration fails if a
 required module has no implementation. Setup includes unused models.
 
 FRT publishes the current inputs in `rtl/` and the generated build files
-in `obj_dir/`. If a supplied `.sv` file has a model’s name, FRT keeps
-the source and publishes the fallback in `rtl/ip/` without an extension
-so library lookup cannot shadow the source or its includes.
-It replaces files by rename, preserving unrelated files
-and the targets of old links. It uses hard links where possible and
-streams a copy otherwise. Verilator handles nonblocking assignments in
-combinational processes without FRT rewriting assignments or comparisons.
+in `obj_dir/`. Automatic and manual builds look up each IP model by
+its extensionless module name in `ip/` under the RTL directory. A file
+of the same stem can implement another module. For explicit includes,
+FRT also writes `<module>.sv` beside the RTL unless a supplied file
+already has that name. It publishes the staged files by rename, preserving
+unrelated files and the targets of old links. It uses hard links where
+possible and streams a copy otherwise.
+
+Verilator handles nonblocking assignments in combinational processes.
+FRT preserves assignments and comparisons in the supplied RTL.
 
 Setup uses the packaged declarations without invoking Verilator.
 A live launch first runs `verilator --cc` on the DUT alone. Its public

@@ -83,6 +83,20 @@ fn source_info(source: &Path) -> Result<std::fs::Metadata> {
     Ok(info)
 }
 
+// The caller chooses the work directory, which can itself be a link.
+// Only descend through real output directories beneath that root.
+fn subdir(root: &Path, relative: impl AsRef<Path>) -> Result<PathBuf> {
+    let dir = root.join(relative);
+    if dir.is_symlink() {
+        return Err(CosimError::Metadata(format!(
+            "simulation output directory {} is a symbolic link",
+            dir.display()
+        )));
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 // Use a stream instead of copy_file_range, which can expose zeroed RTL
 // on ZFS. A private copy also isolates inputs from IP replacement.
 fn copy_file(source: &Path, dir: &Path) -> Result<()> {
@@ -100,18 +114,23 @@ fn copy_file(source: &Path, dir: &Path) -> Result<()> {
 
 // Replace inspection and build files without writing through old links.
 fn publish(staging: &Path, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let links = tempfile::tempdir_in(dir)?;
-    for entry in std::fs::read_dir(staging)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            continue;
-        }
-        let link = links.path().join(entry.file_name());
-        if std::fs::hard_link(entry.path(), &link).is_ok() {
-            std::fs::rename(link, dir.join(entry.file_name()))?;
-        } else {
-            copy_file(&entry.path(), dir)?;
+    let mut pending = vec![(staging.to_owned(), dir.to_owned())];
+    while let Some((source, output)) = pending.pop() {
+        let links = tempfile::tempdir_in(&output)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let file = entry.path();
+            if entry.file_type()?.is_dir() {
+                pending.push((file, subdir(&output, name)?));
+                continue;
+            }
+            let link = links.path().join(&name);
+            if std::fs::hard_link(&file, &link).is_ok() {
+                std::fs::rename(link, output.join(name))?;
+            } else {
+                copy_file(&file, &output)?;
+            }
         }
     }
     Ok(())

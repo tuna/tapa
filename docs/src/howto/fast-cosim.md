@@ -127,6 +127,9 @@ TAPA_DPI_CONFIG="$cosim/dpi_config.json" \
 For step 1, setting `FRT_COSIM_SETUP_ONLY=1` on the host command has the
 same effect as `-cosim_setup_only`. The host exits as soon as it writes
 the simulator inputs, before the application's correctness checks.
+The work directory may be a symbolic link. Keep the generated `run/`,
+`rtl/` and `obj_dir/` directories and their staged subdirectories free of
+directory links.
 For step 2, pass the absolute path in `TAPA_DPI_CONFIG`. You can also
 pass the JSON text directly when it fits in an environment variable.
 If you edit stream paths in `dpi_config.json`, keep each port's `dir`
@@ -158,7 +161,9 @@ dpi=/absolute/path/to/libfrt_dpi_verilator.so
 )
 ```
 
-Run from `rtl/` so relative ROM paths resolve. For other designs,
+Run from `rtl/` so relative ROM paths resolve. Keep `-y ip` so Verilator
+can find generated models even if a packaged file has the same stem.
+For other designs,
 take `--top-module` from the module declaration in `tb.sv` and use
 `V` followed by the kernel name for the prefix, makefile and executable.
 Replace the glob with the packaged source list in archive order if the

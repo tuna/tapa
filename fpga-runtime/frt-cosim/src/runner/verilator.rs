@@ -1,12 +1,12 @@
-use super::{copy_file, publish, simulator, SimRunner, Simulation};
+use super::{copy_file, publish, simulator, subdir, SimRunner, Simulation};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::verilator;
 use askama::Template;
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use regex_lite::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -97,8 +97,7 @@ fn write_testbench(work: &Path, dir: &Path, tb: verilator::Testbench) -> Result<
 
 fn stage(spec: &KernelSpec, tb_dir: &Path, dpi: &Path) -> Result<(TempDir, IndexSet<PathBuf>)> {
     let staging = super::staging(spec, dpi, tb_dir, &["tb.sv", "tb.cpp"])?;
-    let rtl = tb_dir.join("rtl");
-    std::fs::create_dir_all(&rtl)?;
+    let rtl = subdir(tb_dir, "rtl")?;
     let root = spec.top_file().and_then(Path::parent);
     let mut aliases = HashMap::new();
     let mut files = IndexSet::new();
@@ -107,9 +106,6 @@ fn stage(spec: &KernelSpec, tb_dir: &Path, dpi: &Path) -> Result<(TempDir, Index
         .iter()
         .chain(&spec.tcl_files)
         .filter_map(|file| Some((file, file.file_name()?)));
-    for (source, _) in sources.clone() {
-        super::source_info(source)?;
-    }
     for (source, name) in sources {
         let header = root
             .filter(|_| crate::has_ext(source, &["vh", "svh"]))
@@ -122,17 +118,7 @@ fn stage(spec: &KernelSpec, tb_dir: &Path, dpi: &Path) -> Result<(TempDir, Index
                 *slot = None;
             }
             let path = Path::new("include").join(header);
-            for tree in [staging.path(), &rtl] {
-                let mut target = tree.to_owned();
-                for part in path.parent().unwrap() {
-                    target.push(part);
-                    // Nonrecursive creation must fail on existing directory links.
-                    if !target.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                        std::fs::DirBuilder::new().create(&target)?;
-                    }
-                }
-                copy_file(source, &target)?;
-            }
+            copy_file(source, &subdir(staging.path(), path.parent().unwrap())?)?;
             path
         } else {
             copy_file(source, staging.path())?;
@@ -148,9 +134,8 @@ fn stage(spec: &KernelSpec, tb_dir: &Path, dpi: &Path) -> Result<(TempDir, Index
             copy_file(file, staging.path())?;
         }
     }
-    prepare_ip_library(staging.path(), spec, &rtl)?;
+    prepare_ip_library(staging.path(), spec, &mut files)?;
     publish(staging.path(), &rtl)?;
-    files.retain(|name| staging.path().join(name).is_file());
     Ok((staging, files))
 }
 
@@ -242,7 +227,7 @@ impl SimRunner for VerilatorRunner {
                 "Verilator binary in obj_dir".into(),
             ));
         }
-        publish(&output, &tb_dir.join("obj_dir"))?;
+        publish(&output, &subdir(tb_dir, "obj_dir")?)?;
         // HLS loads a ROM's contents with `$readmemh("./<rom>.dat")`, relative
         // to the simulation's working directory; xsim's project copies the
         // `.dat` files, here they stay beside the RTL they belong to.
@@ -286,15 +271,12 @@ fn protected(source: &Path) -> bool {
 
 /// Let Verilator resolve missing modules from the IP library after reading
 /// the supplied RTL. An unused Tcl file must not make elaboration fail.
-fn prepare_ip_library(rtl_dir: &Path, spec: &KernelSpec, inspection: &Path) -> Result<()> {
-    let library = rtl_dir.join(IP_LIBRARY);
-    std::fs::create_dir_all(&library)?;
-    let extensions = spec
-        .verilog_files
-        .iter()
-        .filter(|p| crate::has_ext(p, &["v", "sv"]))
-        .filter_map(|p| p.extension())
-        .collect::<HashSet<_>>();
+fn prepare_ip_library(
+    rtl_dir: &Path,
+    spec: &KernelSpec,
+    files: &mut IndexSet<PathBuf>,
+) -> Result<()> {
+    let mut models = IndexMap::new();
     for (name, script) in spec
         .tcl_files
         .iter()
@@ -304,7 +286,6 @@ fn prepare_ip_library(rtl_dir: &Path, spec: &KernelSpec, inspection: &Path) -> R
         if !name.ends_with("_ip") || !tapa_ir::port::is_ascii_identifier(name) {
             continue;
         }
-        let path = rtl_dir.join(name);
         let tcl = std::fs::read_to_string(rtl_dir.join(script)).unwrap_or_default();
         let model = match parse_xilinx_ip(name, &tcl) {
             Ok(Some(model)) => model.render().map_err(CosimError::metadata)?,
@@ -314,24 +295,25 @@ fn prepare_ip_library(rtl_dir: &Path, spec: &KernelSpec, inspection: &Path) -> R
                 continue;
             }
         };
-        for ext in &extensions {
-            let source = path.with_extension(ext);
-            if protected(&source) {
-                std::fs::remove_file(source)?;
-            }
+        models.insert(std::ffi::OsStr::new(name), model);
+    }
+    for file in files.extract_if(.., |file| {
+        file.file_stem()
+            .is_some_and(|name| models.contains_key(name))
+            && crate::has_ext(file, &["v", "sv"])
+            && protected(&rtl_dir.join(file))
+    }) {
+        std::fs::remove_file(rtl_dir.join(file))?;
+    }
+    for (name, model) in models {
+        // Keep one library name across repeated setups. A supplied .v
+        // may have the right filename but implement another module.
+        std::fs::write(subdir(rtl_dir, IP_LIBRARY)?.join(name), &model)?;
+        // An explicit include can also name the model. Preserve supplied RTL.
+        let include = rtl_dir.join(name).with_extension("sv");
+        if !include.is_file() {
+            std::fs::write(include, model)?;
         }
-        // -y also searches explicit paths and includes. Use the bare
-        // library name if a .sv is supplied so it keeps precedence.
-        let mut file = library.join(name);
-        let mut output = inspection.to_owned();
-        if path.with_extension("sv").is_file() {
-            output.push(IP_LIBRARY);
-        } else {
-            file.set_extension("sv");
-        }
-        std::fs::write(&file, model)?;
-        std::fs::create_dir_all(&output)?;
-        copy_file(&file, &output)?;
     }
     Ok(())
 }
@@ -675,8 +657,13 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
 
         let name = "Add_fadd_32ns_32ns_32_7_full_dsp_1_ip.sv";
         let path = dir.join("rtl").join(name);
+        let module = name.strip_suffix(".sv").unwrap();
+        let fallback = dir.join("rtl/ip").join(module);
         run(&spec);
         let model = std::fs::read_to_string(&path).unwrap();
+        // A .v of the same stem may implement a different module. Manual
+        // -y ip lookup must then find the same fallback as automatic runs.
+        assert_eq!(std::fs::read_to_string(&fallback).unwrap(), model);
         assert!(model.contains("module Add_fadd_32ns_32ns_32_7_full_dsp_1_ip"));
         assert!(model.contains("import \"DPI-C\" function int unsigned fp32_add"));
 
@@ -687,7 +674,6 @@ set_property -dict [list CONFIG.dividend_and_quotient_width 29 \
 
         // A file named for the IP may itself use the IP. Its comments,
         // strings, comparisons and nonblocking assignments stay intact.
-        let module = name.strip_suffix(".sv").unwrap();
         let compact = format!(
             r#"// `pragma protect
 module Add(input wire clk, first, a, b, output reg d, q, ready); {module} \unit.0 [0:0] ();
@@ -712,12 +698,23 @@ endmodule
         let active = work.path().to_owned();
         assert_eq!(std::fs::read_to_string(active.join(name)).unwrap(), compact);
         assert!(active.join(IP_LIBRARY).join(module).is_file());
-        let fallback = dir.join("rtl/ip").join(module);
-        assert_eq!(std::fs::read_to_string(fallback).unwrap(), model);
+        assert_eq!(std::fs::read_to_string(&fallback).unwrap(), model);
         assert!(!active.join("stale.dat").exists());
         drop(work);
         assert!(!active.exists());
         assert!(rom.is_file());
+
+        // A reused directory link must not redirect the next publication.
+        let library = dir.join("rtl/ip");
+        let saved = dir.join("saved");
+        std::fs::rename(&library, &saved).unwrap();
+        std::fs::write(saved.join(module), "unrelated").unwrap();
+        std::os::unix::fs::symlink(&saved, &library).unwrap();
+        assert!(runner
+            .prepare(&spec, &CosimContext::default(), &dir)
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&fallback).unwrap(), "unrelated");
+        std::fs::remove_file(library).unwrap();
 
         // An earlier simulation can leave an alias of a protected input.
         // Replacing the stub must leave the source intact.
@@ -735,5 +732,6 @@ endmodule
         assert!(!dir.join("rtl").join(name).with_extension("sV").exists());
         assert_eq!(std::fs::read_to_string(stub).unwrap(), original);
         assert_eq!(std::fs::read_to_string(path).unwrap(), model);
+        assert_eq!(std::fs::read_to_string(fallback).unwrap(), model);
     }
 }

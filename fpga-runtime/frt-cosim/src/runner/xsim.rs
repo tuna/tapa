@@ -18,6 +18,7 @@ impl SimRunner for XsimRunner {
         let wrapper = xsim::tb_file(spec);
         let outputs = [wrapper.as_str(), "run_cosim.tcl", "xsim_init.tcl"];
         let work = super::staging(spec, &self.dpi_lib, tb_dir, &outputs)?;
+        super::subdir(tb_dir, "run")?;
         let (code, script) = self.render(spec, ctx, tb_dir)?;
         std::fs::write(work.path().join(wrapper), code)?;
         std::fs::write(work.path().join("run_cosim.tcl"), script)?;
@@ -42,7 +43,6 @@ impl SimRunner for XsimRunner {
             "batch"
         };
         let home = tb_dir.join("run");
-        std::fs::create_dir_all(&home)?;
         let vivado_bin = which("vivado").map_err(|_e| CosimError::ToolNotFound("vivado".into()))?;
         let mut cmd = simulator(&vivado_bin, tb_dir);
         cmd.args(["-mode", mode, "-source", "run_cosim.tcl"])
@@ -92,6 +92,11 @@ fn setup_preserves_source_bytes_and_resets_implicit_nets_once() {
     std::fs::remove_file(&child).unwrap();
     std::fs::rename(&wrapper, &child).unwrap();
     std::os::unix::fs::symlink(&child, &wrapper).unwrap();
+    let project = dir.path().join("run");
+    std::os::unix::fs::symlink(dir.path(), &project).unwrap();
+    assert!(prepare().is_err());
+    assert_eq!(std::fs::read(&top).unwrap(), rtl);
+    std::fs::remove_file(project).unwrap();
     prepare().unwrap();
     prepare().unwrap();
     assert_eq!(std::fs::read(&child).unwrap(), helper);
