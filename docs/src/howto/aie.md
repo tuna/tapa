@@ -288,7 +288,8 @@ words and broadcasts one lane in a multiply-accumulate.
 
 Bind `tapa::async_mmap<T>&` to a top memory argument. For each direction
 the kernel uses, TAPA adds a PL task to move data between memory and the
-AI Engine over PLIO. The same C++ can also run in PL.
+AI Engine over PLIO. An unused memory parameter keeps its position and
+needs no PL movers. The same C++ can also run in PL.
 
 An upper task can forward `async_mmap<T>&` to one child. It can also
 forward `tapa::mmap<T>` to children that each take their own `async_mmap`,

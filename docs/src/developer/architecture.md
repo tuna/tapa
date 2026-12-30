@@ -1002,7 +1002,10 @@ template arguments.
 
 The kernel wrapper passes one tuple of ADF ports per stream array, including
 an empty tuple for zero lanes. An `async_mmap` tuple holds the read request,
-read data, write and response ports. Unused ports are `nullptr`. The
+read data, write and response ports. Unused ports are `nullptr`.
+For an unused memory parameter, `tapacc` records `"aie_movers": {}` and
+the wrapper supplies four null pointers. An absent `aie_movers` field on
+an AI Engine kernel's memory parameter means channel analysis is missing. The
 `write_addr` and `write_data` channels share the same ADF output. A GMIO
 or ring output passes the frame buffer by reference together with a pointer
 to its release counter.

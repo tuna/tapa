@@ -1108,6 +1108,8 @@ static void AppendPort(json& ports, const Port& port, uint32_t lane) {
   if (port.chan_size) j["chan_size"] = *port.chan_size;
   if (port.frame) j["frame"] = *port.frame;
   if (port.ring) j["ring"] = *port.ring;
+  // An empty object distinguishes an idle port from missing analysis.
+  if (port.aie_memory) j["aie_movers"] = json::object();
   for (bool writes : {false, true})
     if (auto* mover = port.UsedMover(writes))
       j["aie_movers"][writes ? "writes" : "reads"] = mover->name;

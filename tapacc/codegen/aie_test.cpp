@@ -266,12 +266,13 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
   const TreePipelineRun run = Analyze("memory", R"cpp(
     [[tapa::target("aie")]]
     void Scale(tapa::async_mmap<float>& src, tapa::async_mmap<float>& dst,
-               int n) {
+               int n, tapa::async_mmap<float>& idle) {
       float tile[16];
       (src).read_addr.write({0, n});
       (src).read_data.read(tile, 16);
       if constexpr (false) {
         float scratch[8192] = {};
+        idle.read_addr.write(0);
         src.write_addr.write({0, 16});
         src.write_data.write(scratch, 16);
       }
@@ -279,7 +280,7 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
       (dst).write_data.write(tile, 16);
     }
     void Top(tapa::mmap<float> a, tapa::mmap<float> c, int n) {
-      tapa::task().invoke(Scale, a, c, n);
+      tapa::task().invoke(Scale, a, c, n, a);
     }
   )cpp");
   ASSERT_TRUE(run.ok);
@@ -289,6 +290,8 @@ TEST(AieTest, AnAsyncMmapGetsAMoverPerDirectionItsBodyUses) {
             nlohmann::json({{"reads", "tapa_mover_Scale_src_reads"}}));
   EXPECT_EQ(tasks["Scale"]["ports"][1]["aie_movers"],
             nlohmann::json({{"writes", "tapa_mover_Scale_dst_writes"}}));
+  EXPECT_EQ(tasks["Scale"]["ports"][3].at("aie_movers"),
+            nlohmann::json::object());
   // The retained links still point at the generated tasks after the
   // translation unit and its temporary rewriter view have gone away.
   const auto* scale = run.builder.FindTask("Scale");
