@@ -469,8 +469,7 @@ impl AiePartition {
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
-        // A generated memory PLIO must never claim a private FIFO of the
-        // top. Reserve all source and ADF names before moving those PLIOs.
+        // Reserve all source and ADF names before renaming memory PLIOs.
         if !builder.mover_conflicts.is_empty() {
             let reserved = top
                 .fifos
@@ -1748,7 +1747,7 @@ struct Builder<'g> {
     // prefix ends, so even a deep hierarchy needs one copy of its names.
     path: String,
     source: String,
-    // Generated memory channels that would bind an existing local FIFO.
+    // Memory channels with illegal Vivado names or a private FIFO collision.
     mover_conflicts: Vec<usize>,
     kernels: Vec<(AieKernel, Option<String>)>,
     streams: Vec<(AieStream, Option<String>)>,
@@ -1888,8 +1887,9 @@ impl<'g> Builder<'g> {
             let name = [self.path.as_str(), "_", channel].concat();
             let words = pl.width / u32::BITS;
             let kind = AieStreamKind::plio(pl.cat.is_output_stream(), words);
-            if self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
-                && self.declarations.exact(&graph.top, &name).is_none()
+            if name.contains("__")
+                || (self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
+                    && self.declarations.exact(&graph.top, &name).is_none())
             {
                 self.mover_conflicts.push(index);
             }

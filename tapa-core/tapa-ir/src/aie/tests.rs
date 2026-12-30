@@ -1116,6 +1116,14 @@ fn a_generated_mover_does_not_claim_a_private_pl_fifo() {
     assert_eq!(top.fifos[local].depth, Some(2));
     assert_eq!(top.fifos[name].depth, None);
     assert_eq!(top.tasks["Reads"][0].args["requests"].name(), Some(name));
+
+    // A legal instance label can produce a forbidden Vivado net even
+    // when the generated memory channel would be unique.
+    let mut graph = graph;
+    calls_mut(&mut graph, "Top", "Scale")[0].name = Some("lane_".into());
+    for channel in partition_of(&graph).streams {
+        assert!(!channel.name.contains("__"), "{}", channel.name);
+    }
 }
 
 #[test]
