@@ -371,7 +371,14 @@ impl<'g> crate::state::Interfaces<'g> {
             .ids
             .map(|bits| nested_id_width.max(bits.unwrap_or(1)));
         let width = widths.data_width().map_err(invalid)?;
-        Ok((id_widths, threads, bus_width.or(width), declared))
+        // An idle upper port still presents its generated master to the caller.
+        let width = bus_width.or(width).or_else(|| {
+            upper.filter(|_| declared == 0)?;
+            Some(tapa_ir::port::platform_axi_width(
+                pins.declaration(port)?.width,
+            ))
+        });
+        Ok((id_widths, threads, width, declared))
     }
 }
 

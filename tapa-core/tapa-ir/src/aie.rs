@@ -352,7 +352,7 @@ fn plio_beat(bits: u64, limit: u32) -> Option<u32> {
 }
 
 fn valid_memory_width(bits: u32) -> bool {
-    (u32::BITS..=MAX_AXI_BEAT_BITS).contains(&bits) && bits.is_power_of_two()
+    crate::port::platform_axi_width(bits) == bits
 }
 
 impl AieStreamKind {

@@ -47,6 +47,13 @@ pub struct HlsLeafPorts {
 /// Companion to the top-level Verilog module in an HLS package.
 pub const FIFO_BINDINGS_EXTENSION: &str = "tapa-fifos.json";
 
+/// Round up to a power of two within the platform's 32 to 1024-bit
+/// master widths. An active HLS interface supplies its own beat width.
+#[must_use]
+pub fn platform_axi_width(bits: u32) -> u32 {
+    bits.clamp(u32::BITS, MAX_AXI_BEAT_BITS).next_power_of_two()
+}
+
 // AxSIZE is the base-two logarithm of the byte count in three bits.
 pub(crate) const MAX_AXI_BEAT_BITS: u32 = 128 * u8::BITS;
 

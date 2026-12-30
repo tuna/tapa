@@ -716,8 +716,14 @@ Body stages marked for SLL guidance.
 
 A parent allocates lanes only for bound arguments, in graph order. A leaf
 contributes one thread per lane. An `hmap` port consumes consecutive lanes.
-A memory without a child has no crossbar. Child wiring
-looks up the first lane by task definition, invocation index and formal
+A memory without a child has no crossbar. Each address still has
+a physical master, including when flattening removes the last user.
+The master holds `ARVALID`, `AWVALID` and `WVALID` low. This preserves
+parent connections and host argument order. Idle masters round the
+element width up to a power of two within the platform range of 32 to
+1024 bits. Each parent uses the same bus width as its child.
+
+Child wiring looks up the first lane by task definition, invocation index and formal
 port. Physical bus aliases and the order of RTL emission leave this
 assignment unchanged.
 

@@ -5,7 +5,7 @@ use std::fmt;
 use tapa_ir::port::rtl_array_name;
 use tapa_ir::AxiChannel;
 use tapa_protocol::{
-    m_axi_compact_ports, m_axi_ports, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH,
+    m_axi_compact_ports, m_axi_ports, AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH, AXI_ID_WIDTH,
     M_AXI_MAX_OUTSTANDING, M_AXI_PREFIX,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
@@ -54,6 +54,31 @@ pub(super) fn declare_master(
             return Err(BuilderError::DuplicatePort(pin.name));
         }
         module.require_port(pin)?;
+    }
+    Ok(())
+}
+
+/// Unused upper memories still have addresses in their caller or host.
+/// Preserve a master per address without building a crossbar.
+pub(super) fn idle_masters(
+    module: &mut Declarations<'_>,
+    source: &ModulePorts<'_>,
+    port: &tapa_ir::Port,
+    control_s_axi: bool,
+) -> Result<(), BuilderError> {
+    let bus = source.controls.memory(&port.name);
+    for channel in crate::rtl_state::child_memory_channels(port.chan_count) {
+        let name = memory_channel(&bus, channel);
+        // A partial direct shell can omit even a very large unused hmap.
+        if !control_s_axi && source.address_pin(&name).is_none() {
+            break;
+        }
+        let width = tapa_ir::port::platform_axi_width(port.width);
+        declare_master(module, source, &name, width, AXI_ID_WIDTH)?;
+        for pin in m_axi_ports().filter(|pin| pin.direction == PortDir::Output) {
+            let value = Expr::lit(pin.tie_off.unwrap_or("0"));
+            module.drive(master_pin(&name, pin.suffix), value);
+        }
     }
     Ok(())
 }

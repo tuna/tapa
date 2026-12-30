@@ -337,6 +337,11 @@ pub fn instrument_task<'g>(
     fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), views)?;
     rings::instantiate_rings(interfaces, pins.as_mut().zip(source), &wires)?;
     if let Some((mut pins, source)) = pins.zip(source) {
+        for port in task.ports.iter().filter(|p| p.cat.is_mmap_like()) {
+            if !connections.contains_key(port.name.as_str()) {
+                m_axi::idle_masters(&mut pins, source, port, wires.control_s_axi)?;
+            }
+        }
         for (argument, conn) in connections {
             m_axi::add_m_axi(&mut pins, source, argument, &conn, &wires)?;
         }

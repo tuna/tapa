@@ -1991,6 +1991,15 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             .assert_excludes(&["[95:0]"]);
     }
 
+    // A retained upper task can have a host address and no active child.
+    let port = |name| typed_mmap_port(name, "Triple*", 96);
+    let mid = memory_parent("mid", port("data"), &[]);
+    let top = memory_parent("top", port("mem"), &[("mid", "data")]);
+    let shell = module_src("mid", &["input [63:0] data_offset"]);
+    let rtl = run_manifest(hls([top, mid]), &[&stub("top"), &shell]);
+    rtl_file(&rtl, "mid.v").assert_contains(&["input wire [127:0] m_axi_data_RDATA"]);
+    rtl_file(&rtl, "top.v").assert_contains(&["output wire [15:0] m_axi_mem_WSTRB"]);
+
     // The direct catalog and ordinary wiring must agree on declared pins.
     for (pin, replacement, expected) in [
         (
@@ -2408,14 +2417,18 @@ fn flattened_hmap_offsets_follow_the_original_control_scopes() {
     let mut prog = hls([top, outer, mid, leaf]);
     prog.schema_version = tapa_ir::graph::SCHEMA_VERSION;
     prog.validate().unwrap();
+    let shell = module_src("top", &["input [63:0] spare_0_offset, spare_1_offset"]);
     let state = flattened(prepare(
         prog,
-        &[&stub("top"), &stub("outer"), &stub("mid"), &stub("leaf")],
+        &[&shell, &stub("outer"), &stub("mid"), &stub("leaf")],
     ));
     state.data_design().validate().unwrap();
 
     rtl_file(&generate_manifest(&state), "top.v")
         .assert_contains(&[
+            "assign m_axi_spare_0_ARVALID = 0;",
+            "assign m_axi_spare_1_AWVALID = 0;",
+            "assign m_axi_spare_1_WVALID = 0;",
             "__tapa_i0_s_0_offset <= 64'd0;",
             "__tapa_i0_s_1_offset <= 64'd4096;",
             "__tapa_i0_unused_1_offset <= 64'd4096;",
