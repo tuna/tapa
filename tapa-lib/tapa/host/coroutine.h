@@ -47,6 +47,7 @@ struct invoke_context {
   std::vector<recorded_invoke>* recording = nullptr;
   const invoke_slot* slot = nullptr;
   int param = 0;
+  void select_param(int index) { param = index; }
 };
 invoke_context& current_invoke();
 inline auto* current_recording() { return current_invoke().recording; }

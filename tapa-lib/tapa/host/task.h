@@ -368,7 +368,7 @@ struct invoker {
       const invoke_scope scope({recording, recording ? nullptr : &slot});
       // Braces sequence array slices and seq counters left to right.
       return typename call<Is...>::Values{
-          (static_cast<void>(current.param = Is),
+          (current.select_param(Is),
            accessor<param<Is>, Args>::access(std::forward<Args>(args)))...};
     };
     call<Is...>{bind(), FuncType(f)}.dispatch(detach, slot, recording);
