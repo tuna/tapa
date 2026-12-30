@@ -1,8 +1,12 @@
 #include "scale.h"
 
+// Both request and response channels can be passed to typed stream helpers.
+void RequestTile(tapa::ostream<tapa::burst>& addr, uint64_t offset) {
+  addr.write({offset, kTile});
+}
+
 // Drain each batch before the next one can fill the response FIFO.
-template <typename Responses>
-void WaitForWrites(Responses& responses, uint64_t count) {
+void WaitForWrites(tapa::istream<uint8_t>& responses, uint64_t count) {
   for (uint64_t acked = 0; acked < count;) {
     acked += uint64_t{responses.read()} + 1;
   }
@@ -17,12 +21,12 @@ void WaitForWrites(Responses& responses, uint64_t count) {
   const uint64_t offset = first * (n / 4);
   const uint64_t tiles = count * (n / 4) / kTile;
   float tile[kTile];
-  src.read_addr.write({offset, kTile});
+  RequestTile(src.read_addr, offset);
   for (uint64_t t = 0; t < tiles; ++t) {
-    if (t + 1 < tiles) src.read_addr.write({offset + (t + 1) * kTile, kTile});
+    if (t + 1 < tiles) RequestTile(src.read_addr, offset + (t + 1) * kTile);
     src.read_data.read(tile, kTile);
     for (int i = 0; i < kTile; ++i) tile[i] *= 2;
-    dst.write_addr.write({offset + t * kTile, kTile});
+    RequestTile(dst.write_addr, offset + t * kTile);
     dst.write_data.write(tile, kTile);
     WaitForWrites(dst.write_resp, kTile);
   }

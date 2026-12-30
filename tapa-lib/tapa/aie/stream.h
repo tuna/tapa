@@ -28,6 +28,8 @@ namespace tapa {
 namespace internal {
 namespace aie {
 
+class request_ostream;
+
 template <typename T>
 using element_layout = StreamLayout<std::remove_cv_t<T>>;
 
@@ -175,6 +177,13 @@ class istream {
   [[no_unique_address]] internal::aie::memory_layout<T> memory_{};
 };
 
+// Ordinary AI Engine ports carry whole words. An async_mmap write
+// response carries a single acknowledgement byte in each ADF word.
+template <>
+TAPA_AIE_INLINE uint8_t istream<uint8_t>::read() {
+  return uint8_t(readincr(port_));
+}
+
 template <typename T>
 class ostream {
  public:
@@ -192,6 +201,7 @@ class ostream {
  private:
   template <typename U>
   friend struct async_mmap;
+  friend class internal::aie::request_ostream;
   output_stream<int32>* port_;
   [[no_unique_address]] internal::aie::memory_layout<T> memory_{};
 };

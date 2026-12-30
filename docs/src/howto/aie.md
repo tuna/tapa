@@ -352,6 +352,10 @@ the request for another tile.
 - Request ahead to avoid polling. Reads and writes block. On the AI Engine,
   `read_addr.full()` and `write_addr.full()` always return `false`. The data
   and response streams have no occupancy queries.
+- A helper can take either address channel by `tapa::ostream<tapa::burst>&`
+  and `write_resp` by `tapa::istream<uint8_t>&`. Each acknowledgement
+  occupies one ADF word. The 32-bit minimum still applies to ordinary
+  stream and memory ports.
 - Send all the data for a write before requesting the next write.
   The request and data share a stream port.
 - For a body that also runs in plain software simulation, drain

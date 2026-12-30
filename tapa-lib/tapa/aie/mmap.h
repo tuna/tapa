@@ -22,19 +22,14 @@ namespace internal {
 namespace aie {
 
 // A request channel; its port is null when the body never names it.
-class request_ostream {
+class request_ostream : public ostream<burst> {
   using index_arg = int64_t;
 
  public:
-  explicit request_ostream(output_stream<int32>* port) : port_(port) {}
-
+  using ostream<burst>::ostream;
+  using ostream<burst>::try_write;
+  using ostream<burst>::write;
   bool full() const { return false; }
-  TAPA_AIE_INLINE void write(const burst& value) {
-    tapa::ostream<burst>{port_}.write(value);
-  }
-  TAPA_AIE_INLINE bool try_write(const burst& value) {
-    return tapa::ostream<burst>{port_}.try_write(value);
-  }
 
 #include "tapa/base/request.inc"
 
@@ -42,28 +37,6 @@ class request_ostream {
   void end() {
     if (port_ != nullptr) write(end_of_requests());
   }
-
- private:
-  output_stream<int32>* port_;
-};
-
-// The write response channel: each 32-bit word is one acknowledgement.
-class response_istream {
- public:
-  explicit response_istream(input_stream<int32>* port) : port_(port) {}
-
-  TAPA_AIE_INLINE uint8_t read() { return uint8_t(readincr(port_)); }
-  TAPA_AIE_INLINE bool try_read(uint8_t& value) {
-    value = read();
-    return true;
-  }
-  TAPA_AIE_INLINE response_istream& operator>>(uint8_t& value) {
-    value = read();
-    return *this;
-  }
-
- private:
-  input_stream<int32>* port_;
 };
 
 }  // namespace aie
@@ -91,7 +64,7 @@ struct async_mmap {
   istream<T> read_data;
   internal::aie::request_ostream write_addr;
   ostream<T> write_data;
-  internal::aie::response_istream write_resp;
+  istream<resp_t> write_resp;
 };
 
 namespace aie {
