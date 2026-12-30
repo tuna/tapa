@@ -765,17 +765,16 @@ constexpr radix text_radix(int base) {
   return {0, ""};
 }
 
-// Group the bits from the top digit down. Integers can need zero padding
-// above their top bit, fractions below their last one.
+// Take whole digits from the top of each window. Zeroes pad integers
+// above their top bit and fractions below their last one.
 template <typename Bits>
 inline void append_digits(std::string& text, const Bits& bits, int top,
                           int step, bool uppercase) {
   const auto alphabet = uppercase ? "0123456789ABCDEF" : kDigits;
-  for (; top >= 0; top -= step) {
-    unsigned digit = 0;
-    for (int offset = 0; offset < step; ++offset)
-      digit = 2 * digit + bit_at(bits, top - offset);
-    text += alphabet[digit];
+  while (top >= 0) {
+    const auto word = limbs<64>::read(bits, top - 63)[0];
+    for (int i = step; i <= 64 && top >= 0; i += step, top -= step)
+      text += alphabet[(word >> (64 - i)) & ((1u << step) - 1)];
   }
 }
 
