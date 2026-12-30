@@ -9,7 +9,7 @@ use tapa_ir::task::TaskLevel;
 use tapa_ir::{AxiBus, AxiEndpoint};
 
 use crate::error::CodegenError;
-use crate::passes::async_mmap::{mmap_offset, Bridge};
+use crate::passes::async_mmap::Bridge;
 use crate::state::mmap::{Connections, MMapConnection};
 
 impl crate::state::Interfaces<'_> {
@@ -71,14 +71,16 @@ impl crate::state::Interfaces<'_> {
             ));
         }
         let port = binding.port_name;
-        let category = binding.argument.cat;
         let ports = self
             .get(child)
             .ok_or_else(|| format!("has no RTL module attached for child task `{child}`"))?;
         let data_width = connection.bus_width;
         let child_port = ports.controls.memory(port);
-        let (child_port, offset) =
-            mmap_offset(Some(ports), &child_port, category, slave.declared != 0);
+        let control = task_name == self.graph.top && self.control_s_axi;
+        let source = (self.get(task_name), control);
+        let (child_port, offset) = connection
+            .master(slave, None, Some(ports), &child_port, source)
+            .map_err(|e| format!("is invalid: {e}"))?;
         let endpoint = AxiEndpoint {
             instance: instance.into_owned(),
             port: port.to_owned(),

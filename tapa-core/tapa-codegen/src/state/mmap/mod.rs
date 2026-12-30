@@ -14,7 +14,9 @@ use tapa_ir::task::{Invocation, TaskLevel};
 use tapa_ir::{MemoryGeometry, Port as IrPort, PortBinding};
 use tapa_protocol::{AxiWidth, AXI_ADDR_WIDTH};
 
+use super::ModulePorts;
 use crate::error::CodegenError;
+use crate::passes::async_mmap::mmap_offset;
 use crate::state::rtl_state::routing_id_bits;
 
 /// The memory the parent hands the child, in the host element layout.
@@ -129,6 +131,40 @@ impl<'g> MMapConnection<'g> {
             }
         }
         Ok(geometry)
+    }
+
+    pub(crate) fn master<'a>(
+        &self,
+        slave: &MMapSlave<'_>,
+        channel: Option<u32>,
+        child: Option<&'a ModulePorts<'_>>,
+        port: &'a str,
+        (source, control): (Option<&ModulePorts<'_>>, bool),
+    ) -> Result<(&'a str, Option<String>), tapa_rtl::BuilderError> {
+        let cat = slave.binding.argument.cat;
+        let (bus, address) = mmap_offset(child, port, cat, slave.declared != 0);
+        let required = || {
+            if let Some(bits) = self.geometry.channel_addr_width() {
+                // A plain view starts at zero, each channel at its byte offset.
+                return channel.filter(|&i| i != 0).map(|i| bits + i.bit_width());
+            }
+            if control {
+                return Some(AXI_ADDR_WIDTH);
+            }
+            let source = source?;
+            let base = source.controls.memory(slave.binding.argument.name()?);
+            let (pin, bits) = source.scalar(&source.controls.offset(&base))?;
+            (pin.direction == tapa_rtl::port::Direction::Input).then_some(bits?.min(AXI_ADDR_WIDTH))
+        };
+        if let Some((module, name)) = child.zip(address.as_deref()) {
+            if let Some((pin, bits)) = module.pin_with_width(name) {
+                let width = bits
+                    .filter(|&n| n < AXI_ADDR_WIDTH)
+                    .and_then(|_| required());
+                module.check_pin(pin, tapa_protocol::PortDir::Input, width, true)?;
+            }
+        }
+        Ok((bus, address))
     }
 
     /// Sharing and all hmaps (including single-channel ones) need a crossbar.

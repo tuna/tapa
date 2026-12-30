@@ -104,7 +104,7 @@ impl ChildInstance<'_, '_> {
                         FrameSignal::Data => width,
                         FrameSignal::Bit | FrameSignal::Bank => Some(signal.width(0, 0)),
                     };
-                    module.check_fifo_pin(pin, dir, required, false)?;
+                    module.check_pin(pin, dir, required, false)?;
                 }
                 port_args.push(PortArg::signal(port, [base.as_str(), suffix].concat()));
             }
@@ -135,9 +135,7 @@ impl ChildInstance<'_, '_> {
                 } else {
                     module.required_stream_pin(name, suffix)?
                 };
-                width = module
-                    .check_fifo_pin(p, pin.direction, width, false)?
-                    .or(width);
+                width = module.check_pin(p, pin.direction, width, false)?.or(width);
                 Ok(Some(p.name.clone()))
             };
             let signal = bind(source, parent, false)?
@@ -186,9 +184,9 @@ impl ChildInstance<'_, '_> {
             let prefix = pipelined.unwrap_or(&direct);
             let interface = memory_channel(&formal, channel);
             let offset = self.sig.offset(&interface);
-            let category = slave.binding.argument.cat;
+            let source = (self.parent, self.wires.control_s_axi);
             let (child_port, address) =
-                async_mmap::mmap_offset(self.ports, &interface, category, slave.declared != 0);
+                conn.master(slave, channel, self.ports, &interface, source)?;
             let signal = |pin: &AxiPort| {
                 PortArg::new(
                     m_axi::master_pin(child_port, pin.suffix),

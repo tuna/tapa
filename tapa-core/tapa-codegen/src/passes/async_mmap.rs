@@ -220,7 +220,7 @@ impl Bridge {
             let mut measured = None;
             for (&signal, pins) in stream_ports(writes).iter().zip(group.pins) {
                 for pin in pins.into_iter().flatten() {
-                    let bits = module.check_fifo_pin(
+                    let bits = module.check_pin(
                         pin,
                         signal.direction,
                         Some(signal.width(payload)),
@@ -242,7 +242,7 @@ impl Bridge {
                 module.unused_peek(pin, child.as_mut().map(|(_, _, args)| &mut **args))?;
             }
             if let Some(pin) = group.offset {
-                module.check_fifo_pin(pin, PortDir::Input, Some(AXI_ADDR_WIDTH), true)?;
+                module.check_pin(pin, PortDir::Input, Some(AXI_ADDR_WIDTH), true)?;
                 if let Some((_, offset, args)) = &mut child {
                     args.push(PortArg::signal(&pin.name, *offset));
                 }

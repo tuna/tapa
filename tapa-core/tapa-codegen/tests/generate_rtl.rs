@@ -1931,6 +1931,16 @@ fn test_generate_rtl_m_axi_port_takes_the_leafs_bus_width() {
             &["m_axi_data_ARREADY", "expected Input"][..],
         ),
         (
+            "input wire [63:0] data_offset",
+            "output wire [63:0] data_offset",
+            &["data_offset", "Output", "Input"],
+        ),
+        (
+            "[63:0] data_offset",
+            "[31:0] data_offset",
+            &["data_offset", "width at least 64"],
+        ),
+        (
             "[63:0] m_axi_data_AWADDR",
             "[31:0] m_axi_data_AWADDR",
             &["m_axi_data_AWADDR", "expected 64"],
@@ -2271,7 +2281,12 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
     // HLS widened the reader to sixteen floats per beat. Both
     // crossbars must still split the host buffer every 1024 floats.
     let reader = compact_axi_module("leaf", "data", 512, "data_offset");
-    let manifest = run_manifest(prog, &[&stub("top"), &stub("mid"), &reader]);
+    let shell = module_src(
+        "mid",
+        &[HANDSHAKE, "input g_0_offset, input [12:0] g_1_offset"],
+    );
+    let mut state = prepare(prog, &[&stub("top"), &shell, &reader]);
+    let manifest = generate_manifest(&state);
 
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
@@ -2294,6 +2309,10 @@ fn test_generate_rtl_upper_child_takes_whole_hmap() {
         ".M_COUNT(2)",
         "assign m_axi_g_1_ARADDR = (g_1_offset + __tapa_bus_raw_m_axi_g_1_ARADDR[11:0]);",
     ]);
+
+    // Zero fits in a single bit. The next channel starts at byte 4096.
+    replace_module(&mut state, &shell.replace("[12:0]", "[11:0]"));
+    reject(&state, None, &["g_1_offset", "width at least 13"]);
 }
 
 /// Flattening keeps each upper task's control registers, even for a

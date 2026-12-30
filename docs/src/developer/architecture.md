@@ -422,7 +422,12 @@ FIFO signal. When a master declares both direct address pins, codegen and
 cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
 
 Floorplanning and RTL generation project the same upper address inputs
-before resolving HLS aliases.
+before resolving HLS aliases. A child's direct offset must be an input
+wide enough for the supplied base. An AXI-Lite control register supplies
+64 bits. A direct parent pin supplies up to 64 of its own bits. A plain
+view into an `hmap` starts at zero and each numbered channel receives
+its own constant byte offset.
+Unknown pin widths remain subject to elaboration.
 
 HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering

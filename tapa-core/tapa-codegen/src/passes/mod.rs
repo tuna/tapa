@@ -544,8 +544,8 @@ impl<'a> ModulePorts<'a> {
             })
     }
 
-    /// Only async memory FIFOs can carry padding above the payload.
-    fn check_fifo_pin(
+    /// Async FIFO data pins and memory offsets may carry extra high bits.
+    pub(crate) fn check_pin(
         &self,
         pin: &Port,
         direction: PortDir,
@@ -581,7 +581,7 @@ impl<'a> ModulePorts<'a> {
     // An output stream can retain an unused input-only peek. It need
     // not have the payload width, even on an async memory channel.
     fn unused_peek(&self, pin: &Port, args: Option<&mut Vec<PortArg>>) -> Result<(), BuilderError> {
-        let bits = self.check_fifo_pin(pin, PortDir::Input, None, false)?;
+        let bits = self.check_pin(pin, PortDir::Input, None, false)?;
         if let Some(args) = args {
             let zero = bits.map_or_else(|| "'d0".into(), |n| format!("{n}'d0"));
             args.push(PortArg::new(&pin.name, Expr::lit(zero)));
