@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include <algorithm>
 #include <limits>
@@ -139,15 +140,17 @@ struct StreamWidth<
 
 // Numeric streams omit the padding of each lane. An ordinary record
 // transfers its full object representation, even if it declares a width.
-template <typename T>
+// Scalar registers keep each vector's full object representation.
+template <typename T, bool SplitLanes = true>
 struct StreamLayout {
-  using Lane = typename StreamLanes<T>::Lane;
-  static constexpr size_t kCount = StreamLanes<T>::count;
-  static constexpr size_t kBits = StreamWidth<std::remove_cv_t<Lane>>::value;
+  using Lane =
+      std::conditional_t<SplitLanes,
+                         std::remove_cv_t<typename StreamLanes<T>::Lane>, T>;
+  static constexpr size_t kCount = SplitLanes ? StreamLanes<T>::count : 1;
+  static constexpr size_t kBits = StreamWidth<Lane>::value;
   static constexpr size_t kStride = sizeof(Lane) * 8;
   static constexpr bool kNumeric = kCount && kBits;
   static constexpr bool kLanePadding = kNumeric && kBits < kStride;
-  static constexpr bool kPacked = kLanePadding && !std::is_same_v<T, Lane>;
   static constexpr size_t kPayload = kNumeric ? kBits * kCount : sizeof(T) * 8;
   static constexpr size_t kBytes = (kPayload + 7) / 8;
 
@@ -155,9 +158,15 @@ struct StreamLayout {
   // so host compilers can vectorize the copy at the storage stride.
   template <bool Pack, bool KeepStride = false>
   [[gnu::always_inline]] static void transfer(void* dst, const void* src) {
-    static_assert(sizeof(T) == kCount * sizeof(Lane));
+    static_assert(kBytes <= sizeof(T));
     auto* out = static_cast<unsigned char*>(dst);
     const auto* in = static_cast<const unsigned char*>(src);
+    if constexpr (kCount == 1 || !kLanePadding) {
+      std::memcpy(dst, src, kBytes);
+      if constexpr (kPayload % 8) out[kBytes - 1] &= (1u << (kPayload % 8)) - 1;
+      return;
+    }
+    static_assert(!kLanePadding || sizeof(T) == kCount * sizeof(Lane));
     for (size_t i = 0; i < kCount; ++i) {
       const auto shift = KeepStride ? 0 : i * kBits % 8;
       const auto copy = [&](size_t j, unsigned n) {

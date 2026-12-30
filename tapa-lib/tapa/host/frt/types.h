@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstddef>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,9 +19,7 @@ struct ap_uint;
 template <int W>
 struct ap_int;
 
-namespace tapa {
-
-namespace internal {
+namespace tapa::internal {
 
 template <typename T>
 struct IntegerWidth<
@@ -34,9 +31,6 @@ template <int W>
 struct IntegerWidth<ap_int<W>> : std::integral_constant<int, W> {};
 
 namespace frt {
-
-using ::tapa::internal::IntegerWidth;
-using ::tapa::internal::StreamWidth;
 
 // The wire omits padding. Some ap_int operations, including division,
 // widen the underlying word directly. Reassign the sign bit through the
@@ -56,72 +50,50 @@ void RestoreSign(Storage& value) {
   }
 }
 
-// Scalar registers and stream payloads use the declared bits. Objects in
-// memory, including mmap elements, retain their full C++ layout.
-template <typename T>
+// Scalars carry one contiguous value. A stream token packs numeric
+// lanes from bit zero and appends a separate end flag.
+template <typename T, bool Token = false>
 struct StreamCodec {
-  static constexpr size_t kBits = StreamWidth<T>::value;
-  static constexpr size_t kBytes = kBits == 0 ? sizeof(T) : (kBits + 7) / 8;
-  static_assert(kBytes <= sizeof(T));
+  using Value = std::conditional_t<Token, elem_t<T>, T>;
+  using Layout = StreamLayout<T, Token>;
+  static constexpr size_t kBytes = Layout::kBytes + Token;
 
-  // A contiguous value copies the same low bytes in either direction.
-  template <bool Pack>
-  static void transfer(void* dst, const void* src) {
-    memcpy(dst, src, kBytes);
-    if constexpr (kBits % 8 != 0)
-      static_cast<unsigned char*>(dst)[kBytes - 1] &= (1u << (kBits % 8)) - 1;
-  }
-
-  static std::array<char, kBytes> Encode(const T& val) {
+  static std::array<char, kBytes> Encode(const Value& val) {
     std::array<char, kBytes> bytes;
-    transfer<true>(bytes.data(), std::addressof(val));
-    return bytes;
-  }
-
-  template <typename Bytes>
-  static T Decode(const Bytes& bytes) {
-    CHECK_EQ(bytes.size(), kBytes);
-    T val = internal::initial_slot<T, T>();
-    transfer<false>(std::addressof(val), bytes.data());
-    if constexpr (kBits) frt::RestoreSign<T>(val);
-    return val;
-  }
-};
-
-// A vector stream packs consecutive lanes from bit zero, including across
-// nested vector boundaries. Scalar registers and mmap objects keep their
-// own layouts. A raw record remains opaque even if it has a width member.
-template <typename T>
-struct StreamCodec<elem_t<T>> : StreamLayout<T> {
-  using Layout = StreamLayout<T>;
-  using Payload = std::conditional_t<Layout::kPacked, Layout, StreamCodec<T>>;
-  static constexpr size_t kBytes = Payload::kBytes + 1;
-
-  static std::array<char, kBytes> Encode(const elem_t<T>& val) {
-    std::array<char, kBytes> bytes;
-    Payload::template transfer<true>(bytes.data(), std::addressof(val.val));
-    bytes.back() = val.eot;
-    return bytes;
-  }
-
-  template <typename Bytes>
-  static elem_t<T> Decode(const Bytes& bytes) {
-    CHECK_EQ(bytes.size(), kBytes);
-    const bool eot = bytes[kBytes - 1] != 0;
-    if constexpr (immutable_vector<T>) {
-      auto payload = internal::initial_slot<T>();
-      Payload::template transfer<false>(std::addressof(payload.lanes),
-                                        bytes.data());
-      frt::RestoreSign<T>(payload.lanes);
-      return {payload, eot};
+    if constexpr (Token) {
+      Layout::template transfer<true>(bytes.data(), std::addressof(val.val));
+      bytes.back() = val.eot;
     } else {
-      elem_t<T> val{internal::initial_slot<T>(), eot};
-      Payload::template transfer<false>(std::addressof(val.val), bytes.data());
-      frt::RestoreSign<T>(val.val);
+      Layout::template transfer<true>(bytes.data(), std::addressof(val));
+    }
+    return bytes;
+  }
+
+  template <typename Bytes>
+  static Value Decode(const Bytes& bytes) {
+    CHECK_EQ(bytes.size(), kBytes);
+    auto decode = [&](auto& payload) __attribute__((always_inline)) {
+      Layout::template transfer<false>(std::addressof(payload), bytes.data());
+      if constexpr (Layout::kNumeric) frt::RestoreSign<T>(payload);
+    };
+    if constexpr (!Token) {
+      T val = internal::initial_slot<T, T>();
+      decode(val);
+      return val;
+    } else if constexpr (immutable_vector<T>) {
+      auto val = internal::initial_slot<T>();
+      decode(val.lanes);
+      return {val, bytes[kBytes - 1] != 0};
+    } else {
+      Value val{internal::initial_slot<T>(), bytes[kBytes - 1] != 0};
+      decode(val.val);
       return val;
     }
   }
 };
+
+template <typename T>
+struct StreamCodec<elem_t<T>> : StreamCodec<T, true> {};
 
 template <typename T>
 std::string ToBinaryString(const T& val) {
@@ -135,5 +107,4 @@ T FromBinaryString(std::string_view bytes) {
 }
 
 }  // namespace frt
-}  // namespace internal
-}  // namespace tapa
+}  // namespace tapa::internal
