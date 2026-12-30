@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -974,6 +973,7 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
     }
     void Named(tapa::mmap<int> m, tapa::mmap<int> n) {
       tapa::task t;
+      tapa::seq first{noexcept(t.invoke(Leaf, m)) ? 0 : throw 1};
       t.invoke(Leaf, m);
       t.invoke(Leaf, n);
     }
@@ -984,21 +984,16 @@ TEST(InvokeParser, EveryInvokeSitsInTheFirstTaskStatement) {
       tapa::task().invoke(Leaf, f);
     }
   )cpp");
-  // Each message names the task whose body holds the stray invoke.
-  std::multiset<std::string> strays;
-  for (const std::string& diag : run.diags) {
-    constexpr llvm::StringLiteral kPrefix = "task '";
-    if (diag.find("outside the first tapa::task() statement") ==
-            std::string::npos ||
-        diag.rfind(kPrefix.str(), 0) != 0) {
-      continue;
-    }
-    strays.insert(diag.substr(
-        kPrefix.size(), diag.find('\'', kPrefix.size()) - kPrefix.size()));
-  }
-  EXPECT_EQ(run.diags.size(), strays.size());
-  EXPECT_EQ(strays,
-            (std::multiset<std::string>{"Looped", "Named", "Nested", "Top"}));
+  // A stray invoke must not hide a separate throw in the same initializer.
+  const auto stray = [](std::string task) {
+    return ::testing::StartsWith(
+        "task '" + task +
+        "' invokes a task outside the first tapa::task() statement");
+  };
+  EXPECT_THAT(run.diags,
+              ::testing::UnorderedElementsAre(
+                  stray("Looped"), stray("Named"), stray("Named"),
+                  stray("Nested"), stray("Top"), HasSubstr("skip a child")));
 }
 
 TEST(InvokeParser, FatalErrorStopsChannelAndInstanceExpansion) {

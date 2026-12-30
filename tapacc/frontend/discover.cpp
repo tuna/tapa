@@ -221,6 +221,7 @@ static bool RunsAtRuntime(const clang::Stmt* stmt,
 // Each lambda contributes its invokes when called. Collect the executable
 // sites, then splice nested bodies into their callers in execution order.
 static clang::SourceLocation CheckFlow(SourceFunction& source,
+                                       const clang::Stmt* statement,
                                        bool returned = false) {
   using Site = const clang::Stmt*;
   using Scope = const clang::FunctionDecl*;
@@ -235,10 +236,12 @@ static clang::SourceLocation CheckFlow(SourceFunction& source,
   bool check_flow = false;
   Site subtree = nullptr;
   clang::SourceLocation invalid_chain;
-  VisitStatements(source.chain, [&](Site node, Site parent) {
+  VisitStatements(statement, [&](Site node, Site parent) {
     if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
       scopes[lambda->getCallOperator()].local = true;
     if (const auto* call = TapaInvoke(node)) {
+      // Invokes written outside the first chain have their own diagnostic.
+      if (!source.chain) return;
       const auto* arg =
           call->getNumArgs() ? call->getArg(0)->IgnoreParenImpCasts() : nullptr;
       const auto* ref = llvm::dyn_cast_or_null<clang::DeclRefExpr>(arg);
@@ -287,7 +290,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source,
   }
   if (invalid_chain.isValid() || (!check_flow && lambdas.empty()))
     return invalid_chain;
-  scopes.try_emplace(source.decl);
+  scopes[source.decl].local = true;
 
   using Calls = std::list<SourceFunction::Call>;
   llvm::SmallMapVector<Site, Calls, 8> pending;
@@ -296,7 +299,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source,
   options.setAlwaysAdd(clang::Stmt::LambdaExprClass);
   for (auto& [scope, flow] : scopes) {
     // Analyze just this initializer or task chain. Hardware drops asserts.
-    auto* body = scope == source.decl ? const_cast<clang::Stmt*>(source.chain)
+    auto* body = scope == source.decl ? const_cast<clang::Stmt*>(statement)
                                       : scope->getBody();
     const auto cfg =
         clang::CFG::buildCFG(scope, body, &scope->getASTContext(), options);
@@ -325,7 +328,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source,
             flow.effect = nested;
           auto part = pending.find(closure ? closure->getBody() : node);
           if (part == pending.end()) {
-            if (closure) continue;
+            if (closure || (flow.local && TapaInvoke(node))) continue;
             if (Site target = ComputationSite(node, ctx);
                 target &&
                 (target == node || !IsAssertion(node, ctx) ||
@@ -370,10 +373,7 @@ const clang::Stmt* SourceFunction::Computation(const clang::Stmt* stmt) const {
   const auto inspect = [&](const clang::Stmt* expr) -> const clang::Stmt* {
     SourceFunction local;
     local.decl = decl;
-    local.chain = expr;
-    // Invokes written outside the first chain have their own diagnostic.
-    const auto invalid = CheckFlow(local);
-    return local.calls.empty() && invalid.isValid() ? expr : local.computation;
+    return CheckFlow(local, expr).isValid() ? expr : local.computation;
   };
   if (IsAssertion(stmt, ctx)) return inspect(stmt);
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
@@ -415,7 +415,7 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
     }
   }
 
-  if (chain) invalid_chain = CheckFlow(*this, returned);
+  if (chain) invalid_chain = CheckFlow(*this, chain, returned);
   return true;
 }
 
