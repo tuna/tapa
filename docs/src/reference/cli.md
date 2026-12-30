@@ -282,9 +282,9 @@ the [TAPA floorplanning model](https://doi.org/10.1145/3609335) in section
   both. Each SLR boundary has 18,870 super long lines (SLLs) in the routed
   shell report.
 - **XDC.** `USER_SLR_ASSIGNMENT` applies to task and pipeline roots.
-  Children inherit it, avoiding duplicate RAM accounting. The XDC keeps
-  SLR/NoC and logic/DSP ranges, omits explicit BRAM and URAM site ranges,
-  and clips each slot to `pblock_slash`.
+  Children inherit it, avoiding duplicate RAM accounting. The shell's
+  `pblock_slash` bounds the RM. TAPA leaves this pblock intact and
+  assigns each placed hierarchy to a single SLR.
 - **HBM numbering.** The 64 tags represent `HBM_AXI_00` through
   `HBM_AXI_63`. AVED describes 32 pseudo-channels and places the HBM
   master units across the top of SLR2. The installed shell determines

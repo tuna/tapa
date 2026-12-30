@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
-use std::rc::Rc;
 
 use tapa_ir::floorplan::slot_tag;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
@@ -18,8 +17,6 @@ use tapa_ir::{
 
 use crate::device::model::{pblock_operation, Coor, Device, PlacementStyle};
 use crate::pipeline::plan::channel_label;
-
-const BATCHED_CELL_MATCH_THRESHOLD: usize = 16;
 
 macro_rules! line {
     ($out:expr, $($args:tt)*) => {
@@ -76,59 +73,44 @@ pub enum XdcError {
     },
 }
 
-/// A hierarchy match relative to any platform prefix. All stages
-/// of a pipeline share the same escaped instance path.
-enum CellMatch<'a> {
-    Instance(&'a String, Cow<'a, str>, Option<bool>),
-    Head(&'a RoutedChannel, Rc<str>),
-    Body(&'a PipelineRoute, Rc<str>, usize),
-    Tail(&'a RoutedChannel, Rc<str>),
+/// Tcl dictionary entries pairing a relative path with its diagnostic.
+#[derive(Default)]
+struct RegionCells {
+    placed: String,
+    // Guided registers reuse the same complete path and label pair.
+    guided: Vec<std::ops::Range<usize>>,
 }
 
-impl fmt::Display for CellMatch<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Instance(_, stem, fifo) => write_cell_path(f, stem, *fifo),
-            // The combinational gate may retain its own hierarchy.
-            Self::Head(_, path) => write!(f, "{path}/TAPA_HS_HEAD(_GATE)?"),
-            // Vivado separates a named generate scope with `/` or `.`.
-            Self::Body(_, path, i) => write!(f, r"{path}/TAPA_HS_BODY\[{i}\].*TAPA_HS_BODY_REG"),
-            Self::Tail(_, path) => write!(f, "{path}/TAPA_HS_TAIL"),
+impl RegionCells {
+    fn add(&mut self, path: impl fmt::Display, name: impl fmt::Display, guide: bool) {
+        let start = self.placed.len();
+        write!(self.placed, r#" {{{path}}} "{name}""#).expect("String write is infallible");
+        if guide {
+            self.guided.push(start..self.placed.len());
+        }
+    }
+
+    fn apply(&self, xdc: &mut String, placement: CellQuery<'_>) {
+        if !self.placed.is_empty() {
+            placement.batch(xdc, &self.placed);
+        }
+        if !self.guided.is_empty() {
+            let guided = fmt::from_fn(|f| {
+                for range in &self.guided {
+                    f.write_str(&self.placed[range.clone()])?;
+                }
+                Ok(())
+            });
+            CellQuery::Sequential.batch(xdc, guided);
         }
     }
 }
 
-impl CellMatch<'_> {
-    /// Guide both Body groups around a vertical transition on Double
-    /// and Single-H/Double-V routes. Single intentionally has no guidance.
-    fn user_sll_reg(&self) -> bool {
-        let Self::Body(route, _, index) = *self else {
-            return false;
-        };
-        let regions = &route.reg_regions;
-        let y = regions[index].1;
-        route.scheme != PipelineScheme::Single
-            && ((index > 0 && regions[index - 1].1 != y)
-                || regions.get(index + 1).is_some_and(|&(_, next)| y != next))
-    }
-
-    /// Batch checks only need paths. Format labels for individual queries.
-    fn diagnostic_name(&self) -> String {
-        let (channel, stage) = match self {
-            Self::Instance(name, ..) => return tcl_double_quote_escape(name),
-            Self::Head(channel, _) => (*channel, format_args!("Head")),
-            Self::Body(route, _, index) => (&route.channel, format_args!("Body {}", *index)),
-            Self::Tail(channel, _) => (*channel, format_args!("Tail")),
-        };
-        tcl_double_quote_escape(&format!("{} {stage}", channel_label(channel)))
-    }
-}
-
-fn placement_cells<'a>(
-    result: &'a FloorplanResult,
+fn placement_cells(
+    result: &FloorplanResult,
     flat_top: Option<&tapa_ir::Task>,
     routed_streams: &BTreeMap<&str, &PipelineRoute>,
-) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
+) -> Result<BTreeMap<Coor, RegionCells>, XdcError> {
     // Only a task and a FIFO can share a stem. Split FIFOs are known
     // even when the flattened top is unavailable.
     let streams = std::cell::LazyCell::new(|| {
@@ -203,58 +185,83 @@ fn placement_cells<'a>(
         }
     }
     drop(owners);
-    let mut groups = BTreeMap::<Coor, Vec<_>>::new();
+    let mut groups = BTreeMap::<Coor, RegionCells>::new();
+    let mut cell = CellName::default();
     let names = stems.into_iter().zip(exact).skip(placed_start);
     for (((key, stem), fifo), &region) in names.zip(result.regions.values()) {
         if !routed_streams.contains_key(key.as_str()) {
-            let cell = CellMatch::Instance(key, stem, fifo);
-            groups.entry(region).or_default().push(cell);
+            let (path, label) = cell.escape(&stem, fifo, key);
+            groups.entry(region).or_default().add(path, label, false);
         }
     }
     Ok(groups)
 }
 
-fn region_matches<'a>(
-    result: &'a FloorplanResult,
+fn region_matches(
+    result: &FloorplanResult,
     device: &Device,
     flat_top: Option<&tapa_ir::Task>,
-) -> Result<BTreeMap<Coor, Vec<CellMatch<'a>>>, XdcError> {
+) -> Result<BTreeMap<Coor, RegionCells>, XdcError> {
     let routed_streams = validate_result(result, device, flat_top)?;
     let mut by_region = placement_cells(result, flat_top, &routed_streams)?;
     // Pipeline instances use memory bases only, before any AXIS expansion.
     let controls = flat_top
         .map(|t| t.control_names(tapa_ir::Target::XilinxHls))
         .unwrap_or_default();
-    let mut stage = |&(x, y), cell| by_region.entry(Coor::slot(x, y)).or_default().push(cell);
-    let mut escaped = String::new();
-    let mut pipeline_path = |stem: &str, fifo| {
-        escaped.clear();
-        write_cell_path(&mut escaped, stem, Some(fifo)).expect("String write is infallible");
-        Rc::<str>::from(escaped.as_str())
-    };
+    let mut cell = CellName::default();
+    let mut display = String::new();
     for route in &result.routes {
-        let path = match &route.channel {
-            RoutedChannel::Stream { fifo } => pipeline_path(&rtl_array_name(fifo), true),
+        let stem = match &route.channel {
+            RoutedChannel::Stream { fifo } => rtl_array_name(fifo),
             RoutedChannel::Axi {
                 endpoint, channel, ..
-            } => pipeline_path(
-                &channel.pipeline_instance_name(&controls.memory(&endpoint.top_port)),
-                false,
-            ),
+            } => Cow::Owned(channel.pipeline_instance_name(&controls.memory(&endpoint.top_port))),
             RoutedChannel::Control { instance, channel } => {
-                pipeline_path(&control_pipeline_instance_name(instance, *channel), false)
+                Cow::Owned(control_pipeline_instance_name(instance, *channel))
             }
+        };
+        let fifo = matches!(route.channel, RoutedChannel::Stream { .. });
+        display.clear();
+        write!(display, "{}", channel_label(&route.channel)).expect("String write is infallible");
+        let (path, label) = cell.escape(&stem, Some(fifo), &display);
+        let mut stage = |&(x, y), suffix: fmt::Arguments<'_>, name: fmt::Arguments<'_>, guide| {
+            by_region.entry(Coor::slot(x, y)).or_default().add(
+                format_args!("{path}/{suffix}"),
+                format_args!("{label} {name}"),
+                guide,
+            );
         };
         let (head, tail) = route
             .route
             .first()
             .zip(route.route.last())
             .expect("validate_result rejects a route with no slots");
-        stage(head, CellMatch::Head(&route.channel, Rc::clone(&path)));
-        for (index, region) in route.reg_regions.iter().enumerate() {
-            stage(region, CellMatch::Body(route, Rc::clone(&path), index));
+        stage(
+            head,
+            format_args!("TAPA_HS_HEAD(_GATE)?"),
+            format_args!("Head"),
+            false,
+        );
+        let regions = &route.reg_regions;
+        for (i, region) in regions.iter().enumerate() {
+            // Guide both Body groups around a vertical transition on
+            // Double and Single-H/Double-V routes, never on Single.
+            let guide = route.scheme != PipelineScheme::Single
+                && ((i > 0 && regions[i - 1].1 != region.1)
+                    || regions.get(i + 1).is_some_and(|next| next.1 != region.1));
+            stage(
+                region,
+                format_args!(r"TAPA_HS_BODY\[{i}\].*TAPA_HS_BODY_REG"),
+                format_args!("Body {i}"),
+                guide,
+            );
         }
-        stage(tail, CellMatch::Tail(&route.channel, path));
+        stage(
+            tail,
+            format_args!("TAPA_HS_TAIL"),
+            format_args!("Tail"),
+            false,
+        );
     }
 
     Ok(by_region)
@@ -293,7 +300,7 @@ foreach pblock [get_pblocks -quiet] {
         match device.placement {
             // V80 assigns one SLR per hierarchy without restricting RM capacity.
             PlacementStyle::SlrAssignment => {
-                add_cell_matches(&mut xdc, &matches, CellQuery::Slr(region.dl_y));
+                matches.apply(&mut xdc, CellQuery::Slr(region.dl_y));
             }
             PlacementStyle::Pblock => add_region_pblock(&mut xdc, region, &matches, device),
         }
@@ -390,7 +397,6 @@ fn validate_placement(device: &Device, region: Coor) -> Result<(), XdcError> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
 enum CellQuery<'a> {
     Pblock(&'a str),
     Slr(u32),
@@ -398,97 +404,55 @@ enum CellQuery<'a> {
 }
 
 impl CellQuery<'_> {
-    // A hierarchy assignment covers its descendants, so an SLR query selects
-    // roots only. Pblocks and sequential register marking need descendants.
-    fn pattern(self, path: impl fmt::Display) -> impl fmt::Display {
-        let suffix = if matches!(self, Self::Slr(_)) {
-            "$"
-        } else {
-            "(/.*)?$"
+    /// Query each region once. Repeated hierarchy searches can cost an
+    /// hour on a large Versal shell. Both the union and per-path checks
+    /// use the same patterns, with the anchors outside the alternation.
+    fn batch(self, xdc: &mut String, entries: impl fmt::Display) {
+        // A hierarchy assignment covers its descendants, so SLRs select
+        // roots only. Check cheap Vivado properties before matching names.
+        let (variable, filter, suffix) = match self {
+            Self::Pblock(_) => ("cells", "", "(/.*)?"),
+            Self::Slr(_) => ("cells", "IS_PRIMITIVE == 0 && ", ""),
+            Self::Sequential => ("sll_regs", "IS_SEQUENTIAL == 1 && ", "(/.*)?"),
         };
-        fmt::from_fn(move |f| write!(f, "^(.*/)?{path}{suffix}"))
-    }
-
-    fn select(self, xdc: &mut String, path: impl fmt::Display) {
-        // The cheap property first lets Vivado short-circuit the regexp.
-        let (variable, filter) = match self {
-            Self::Pblock(_) => ("cells", ""),
-            Self::Slr(_) => ("cells", "IS_PRIMITIVE == 0 && "),
-            Self::Sequential => ("sll_regs", "IS_SEQUENTIAL == 1 && "),
-        };
-        let pattern = self.pattern(path);
         line!(
             xdc,
-            r#"set {variable} [get_cells -quiet -hierarchical -regexp -filter {{{filter}NAME =~ "{pattern}"}}]"#
+            r#"set expected_cells [dict create{entries}]
+set {variable} [get_cells -quiet -hierarchical -regexp -filter [format {{{filter}NAME =~ "^(.*/)?(%s){suffix}$"}} [join [dict keys $expected_cells] |]]]"#
         );
-    }
-
-    fn apply(self, xdc: &mut String) {
+        let failure = if matches!(self, Self::Sequential) {
+            xdc.push_str(
+                "set sll_reg_parent_set [dict create]
+if {[llength $sll_regs]} {
+  foreach name [get_property NAME $sll_regs] {
+    dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1
+  }
+}
+set cell_names [dict keys $sll_reg_parent_set]
+",
+            );
+            "expected sequential cells in `$description` were not found"
+        } else {
+            xdc.push_str("set cell_names {}\nif {[llength $cells]} { set cell_names [get_property NAME $cells] }\n");
+            "expected cell `$description` was not found"
+        };
+        line!(
+            xdc,
+            r#"dict for {{path description}} $expected_cells {{
+  if {{[lsearch -regexp $cell_names [format {{^(.*/)?%s{suffix}$}} $path]] < 0}} {{
+    error "TAPA floorplan ERROR: {failure}"
+  }}
+}}"#
+        );
         match self {
             Self::Pblock(name) => line!(xdc, "add_cells_to_pblock {name} $cells"),
             Self::Slr(slr) => line!(xdc, "set_property USER_SLR_ASSIGNMENT SLR{slr} $cells"),
             Self::Sequential => xdc.push_str("set_property USER_SLL_REG TRUE $sll_regs\n"),
         }
     }
-
-    /// Query the whole region once, then require a match per path. Repeated
-    /// hierarchy searches can cost an hour on a large Versal shell. Keep both
-    /// anchors outside the alternation so Vivado scans each prefix only once.
-    fn batch(self, xdc: &mut String, matches: &[CellMatch<'_>]) {
-        let sequential = matches!(self, Self::Sequential);
-        let paths = matches
-            .iter()
-            .filter(|cell| !sequential || cell.user_sll_reg());
-        let mut rest = paths.clone();
-        let Some(first) = rest.next() else { return };
-        self.select(
-            xdc,
-            fmt::from_fn(|f| {
-                write!(f, "({first}")?;
-                for path in rest.clone() {
-                    write!(f, "|{path}")?;
-                }
-                f.write_str(")")
-            }),
-        );
-        if sequential {
-            xdc.push_str(r#"if {![llength $sll_regs]} { error "TAPA floorplan ERROR: expected sequential pipeline cells were not found" }
-set sll_reg_parent_set [dict create]
-foreach name [get_property NAME $sll_regs] {
-  dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1
-}
-set sll_reg_parents [dict keys $sll_reg_parent_set]
-set expected_sll_patterns [list"#);
-        } else {
-            xdc.push_str(r#"if {![llength $cells]} { error "TAPA floorplan ERROR: no expected cells were found" }
-set cell_names [get_property NAME $cells]
-set expected_patterns [list"#);
-        }
-        for path in paths {
-            write!(xdc, " {{{}}}", self.pattern(path)).expect("String write is infallible");
-        }
-        xdc.push_str(if sequential {
-            r#"]
-foreach pattern $expected_sll_patterns {
-  if {[lsearch -regexp $sll_reg_parents $pattern] < 0} {
-    error "TAPA floorplan ERROR: expected sequential cells matching `$pattern` were not found"
-  }
-}
-"#
-        } else {
-            r#"]
-foreach pattern $expected_patterns {
-  if {[lsearch -regexp $cell_names $pattern] < 0} {
-    error "TAPA floorplan ERROR: expected cell matching `$pattern` was not found"
-  }
-}
-"#
-        });
-        self.apply(xdc);
-    }
 }
 
-fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &[CellMatch<'_>], device: &Device) {
+fn add_region_pblock(xdc: &mut String, coor: Coor, matches: &RegionCells, device: &Device) {
     let region = &coor.to_string();
     // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
     line!(
@@ -502,7 +466,7 @@ set_property IS_SOFT 1 [get_pblocks {region}]"
         line!(xdc, "set_property PARENT {parent} [get_pblocks {region}]");
     }
     add_slot_ranges(xdc, region, coor, device);
-    add_cell_matches(xdc, matches, CellQuery::Pblock(region));
+    matches.apply(xdc, CellQuery::Pblock(region));
     if let Some(parent) = &device.user_pblock_name {
         // Remove the part of this region outside its platform parent.
         let clip = format!("TAPA_PARENT_CLIP_{region}");
@@ -514,71 +478,43 @@ set_property IS_SOFT 1 [get_pblocks {region}]"
     }
 }
 
-fn add_cell_matches(xdc: &mut String, matches: &[CellMatch<'_>], placement: CellQuery<'_>) {
-    if matches.len() >= BATCHED_CELL_MATCH_THRESHOLD {
-        placement.batch(xdc, matches);
-        CellQuery::Sequential.batch(xdc, matches);
-        return;
-    }
+/// Reuse the escaped stem and diagnostic across all stages of a pipeline.
+#[derive(Default)]
+struct CellName {
+    path: String,
+    label: String,
+}
 
-    for cell in matches {
-        placement.select(xdc, cell);
-        let description = cell.diagnostic_name();
-        line!(
-            xdc,
-            r#"if {{![llength $cells]}} {{ error "TAPA floorplan ERROR: expected cell `{description}` was not found" }}"#
-        );
-        if cell.user_sll_reg() {
-            if matches!(placement, CellQuery::Slr(_)) {
-                CellQuery::Sequential.select(xdc, cell);
-            } else {
-                xdc.push_str("set sll_regs [filter $cells {IS_SEQUENTIAL == 1}]\n");
+impl CellName {
+    fn escape(&mut self, stem: &str, fifo: Option<bool>, name: &str) -> (&str, &str) {
+        self.path.clear();
+        for c in stem.chars() {
+            if matches!(
+                c,
+                '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
+            ) {
+                self.path.push('\\');
             }
-            line!(
-                xdc,
-                r#"if {{![llength $sll_regs]}} {{ error "TAPA floorplan ERROR: expected sequential cells in `{description}` were not found" }}"#
-            );
-            CellQuery::Sequential.apply(xdc);
+            self.path.push(c);
         }
-        placement.apply(xdc);
-    }
-}
-
-/// Escape text embedded in a Tcl double-quoted diagnostic without changing
-/// what Vivado displays. Brackets matter for flattened array names: leaving
-/// them bare would invoke Tcl command substitution while reporting the error.
-/// Braces must also be escaped because Tcl counts them inside the enclosing
-/// braced `if` body, including within quoted text.
-fn tcl_double_quote_escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\\' | '"' | '$' | '[' | '{' | '}' => escaped.extend(['\\', character]),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            _ => escaped.push(character),
+        self.path.push_str(match fifo {
+            Some(true) => "_fifo",
+            Some(false) => "",
+            None => "(_fifo)?",
+        });
+        // Escape command and variable substitution in a double-quoted
+        // Tcl label. Keep the original spelling in Vivado's diagnostics.
+        self.label.clear();
+        for c in name.chars() {
+            match c {
+                '\\' | '"' | '$' | '[' | '{' | '}' => self.label.extend(['\\', c]),
+                '\n' => self.label.push_str("\\n"),
+                '\r' => self.label.push_str("\\r"),
+                _ => self.label.push(c),
+            }
         }
+        (&self.path, &self.label)
     }
-    escaped
-}
-
-/// Escape the literal RTL stem before appending its suffix pattern.
-/// Pipelines and known task/FIFO collisions require an exact suffix.
-fn write_cell_path(f: &mut impl Write, stem: &str, is_fifo: Option<bool>) -> fmt::Result {
-    for c in stem.chars() {
-        if matches!(
-            c,
-            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\'
-        ) {
-            f.write_char('\\')?;
-        }
-        f.write_char(c)?;
-    }
-    f.write_str(match is_fifo {
-        Some(true) => "_fifo",
-        Some(false) => "",
-        None => "(_fifo)?",
-    })
 }
 
 fn add_slot_ranges(xdc: &mut String, region: &str, coor: Coor, device: &Device) {
@@ -641,14 +577,12 @@ mod tests {
         PipelineRoute, PipelineScheme,
     };
 
-    fn cell_name_regex(instance: &str) -> String {
-        let mut path = String::new();
-        write_cell_path(&mut path, &rtl_identifier(instance), None).unwrap();
-        CellQuery::Pblock("PB").pattern(path).to_string()
+    fn instance_pattern(instance: &str) -> String {
+        format!("{{{}(_fifo)?}}", rtl_identifier(instance))
     }
 
     fn pipeline_body_regex(instance: &str, index: usize) -> String {
-        format!(r"^(.*/)?{instance}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG(/.*)?$")
+        format!(r"{instance}/TAPA_HS_BODY\[{index}\].*TAPA_HS_BODY_REG")
     }
 
     fn slot_section(xdc: &str, (x, y): Slot) -> &str {
@@ -662,11 +596,16 @@ mod tests {
             panic!("expected Head and Tail")
         };
         let check = |slot, pattern: String, label: &str| {
-            let section = cell_constraint_section(slot_section(xdc, slot), &pattern);
-            assert_missing_cell_is_fatal(section, &format!("{description} {label}"));
+            let section = slot_section(xdc, slot);
+            let name = format!("{description} {label}");
+            assert!(
+                section.contains(&format!(r#"{{{pattern}}} "{name}""#)),
+                "{section}"
+            );
+            assert_missing_cell_is_fatal(section, &name);
         };
-        let first = format!("^(.*/)?{instance}/TAPA_HS_HEAD(_GATE)?(/.*)?$");
-        let last = format!("^(.*/)?{instance}/TAPA_HS_TAIL(/.*)?$");
+        let first = format!("{instance}/TAPA_HS_HEAD(_GATE)?");
+        let last = format!("{instance}/TAPA_HS_TAIL");
         check(*head, first, "Head");
         for (i, &slot) in body.iter().enumerate() {
             check(slot, pipeline_body_regex(instance, i), &format!("Body {i}"));
@@ -708,14 +647,15 @@ set_property EXCLUDE_PLACEMENT 0 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
 set_property CONTAIN_ROUTING 0 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
 set_property IS_SOFT 1 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
 resize_pblock SLOT_X0Y0_TO_SLOT_X0Y0 -add {CLOCKREGION_X0Y0:CLOCKREGION_X3Y3}
-set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?A_0(_fifo)?(/.*)?$\"}]
-if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `A_0` was not found\" }
-add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
-set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?B_0(_fifo)?(/.*)?$\"}]
-if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `B_0` was not found\" }
-add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
-set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?fifo_VecAdd(_fifo)?(/.*)?$\"}]
-if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `fifo_VecAdd` was not found\" }
+set expected_cells [dict create {A_0(_fifo)?} \"A_0\" {B_0(_fifo)?} \"B_0\" {fifo_VecAdd(_fifo)?} \"fifo_VecAdd\"]
+set cells [get_cells -quiet -hierarchical -regexp -filter [format {NAME =~ \"^(.*/)?(%s)(/.*)?$\"} [join [dict keys $expected_cells] |]]]
+set cell_names {}
+if {[llength $cells]} { set cell_names [get_property NAME $cells] }
+dict for {path description} $expected_cells {
+  if {[lsearch -regexp $cell_names [format {^(.*/)?%s(/.*)?$} $path]] < 0} {
+    error \"TAPA floorplan ERROR: expected cell `$description` was not found\"
+  }
+}
 add_cells_to_pblock SLOT_X0Y0_TO_SLOT_X0Y0 $cells
 set tapa_reset_pins [get_pins -quiet -of_objects [get_cells -quiet -hierarchical __tapa_global_controller] -filter {REF_PIN_NAME == fabric_reset_n}]
 set tapa_reset_nets [concat [get_nets -quiet -of_objects $tapa_reset_pins] [get_nets -quiet -hierarchical *peripheral_aresetn*]]
@@ -751,8 +691,15 @@ resize_pblock SLOT_X1Y1_TO_SLOT_X1Y1 -add {RAMB36_X11Y48:RAMB36_X11Y95}
 resize_pblock SLOT_X1Y1_TO_SLOT_X1Y1 -add {URAM288_X4Y64:URAM288_X4Y127}
 resize_pblock SLOT_X1Y1_TO_SLOT_X1Y1 -add {CLOCKREGION_X0Y4:CLOCKREGION_X5Y7}
 resize_pblock SLOT_X1Y1_TO_SLOT_X1Y1 -remove {CLOCKREGION_X0Y4:CLOCKREGION_X3Y7}
-set cells [get_cells -quiet -hierarchical -regexp -filter {NAME =~ \"^(.*/)?Worker_0(_fifo)?(/.*)?$\"}]
-if {![llength $cells]} { error \"TAPA floorplan ERROR: expected cell `Worker_0` was not found\" }
+set expected_cells [dict create {Worker_0(_fifo)?} \"Worker_0\"]
+set cells [get_cells -quiet -hierarchical -regexp -filter [format {NAME =~ \"^(.*/)?(%s)(/.*)?$\"} [join [dict keys $expected_cells] |]]]
+set cell_names {}
+if {[llength $cells]} { set cell_names [get_property NAME $cells] }
+dict for {path description} $expected_cells {
+  if {[lsearch -regexp $cell_names [format {^(.*/)?%s(/.*)?$} $path]] < 0} {
+    error \"TAPA floorplan ERROR: expected cell `$description` was not found\"
+  }
+}
 add_cells_to_pblock SLOT_X1Y1_TO_SLOT_X1Y1 $cells
 create_pblock TAPA_PARENT_CLIP_SLOT_X1Y1_TO_SLOT_X1Y1
 set derived_ranges [get_property DERIVED_RANGES [get_pblocks SLOT_X1Y1_TO_SLOT_X1Y1]]
@@ -786,13 +733,13 @@ if {[llength $tapa_reset_nets]} {
     fn v80_assigns_hierarchies_to_slrs_without_slot_pblocks() {
         let xdc = render("v80", &[("Worker_0", Coor::slot(0, 2))], Vec::new());
 
-        assert!(xdc.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \""));
+        assert!(xdc.contains("-filter [format {IS_PRIMITIVE == 0 && NAME =~ \""));
         assert!(xdc.contains("set_property USER_SLR_ASSIGNMENT SLR2 $cells"));
         let query = xdc
             .lines()
             .find(|line| line.starts_with("set cells "))
             .expect("placement query");
-        assert!(query.contains("(_fifo)?$"), "{query}");
+        assert!(query.contains("(%s)$"), "{query}");
         assert!(!query.contains("(/.*)?$"), "{query}");
         assert!(!xdc.contains("create_pblock"));
         assert!(!xdc.contains("resize_pblock"));
@@ -822,7 +769,7 @@ if {[llength $tapa_reset_nets]} {
         assert!(xdc.contains("set_property USER_SLL_REG TRUE $sll_regs"));
         for line in xdc.lines().filter(|line| line.starts_with("set cells ")) {
             assert!(
-                line.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \""),
+                line.contains("-filter [format {IS_PRIMITIVE == 0 && NAME =~ \""),
                 "{line}"
             );
             assert!(!line.contains("(/.*)?$"), "stage roots only: {line}");
@@ -834,7 +781,7 @@ if {[llength $tapa_reset_nets]} {
         assert!(!sll_queries.is_empty(), "{xdc}");
         for line in sll_queries {
             assert!(
-                line.contains("-filter {IS_SEQUENTIAL == 1 && NAME =~ \""),
+                line.contains("-filter [format {IS_SEQUENTIAL == 1 && NAME =~ \""),
                 "{line}"
             );
             assert!(line.contains("(/.*)?$"), "{line}");
@@ -873,11 +820,14 @@ if {[llength $tapa_reset_nets]} {
             1,
             "common hierarchy prefix must be factored once: {query}"
         );
-        assert!(query.ends_with("(/.*)?$\"}]"), "{query}");
-        assert!(section.contains(&cell_name_regex("Worker_39")));
-        assert!(section.contains("set expected_patterns [list "));
-        assert!(section.contains("lsearch -regexp $cell_names $pattern"));
-        assert!(section.contains("expected cell matching `$pattern` was not found"));
+        assert!(
+            query.contains("(%s)(/.*)?$\"} [join [dict keys $expected_cells] |]"),
+            "{query}"
+        );
+        assert!(section.contains(&instance_pattern("Worker_39")));
+        assert!(section.contains("dict for {path description} $expected_cells "));
+        assert!(section.contains("lsearch -regexp $cell_names [format {^(.*/)?%s(/.*)?$} $path]"));
+        assert!(section.contains("expected cell `$description` was not found"));
     }
 
     #[test]
@@ -890,22 +840,11 @@ if {[llength $tapa_reset_nets]} {
                 reg_regions: vec![(0, 1), (0, 2)],
             })
             .collect::<Vec<_>>();
-        let matches = routes
-            .iter()
-            .enumerate()
-            .map(|(i, route)| CellMatch::Body(route, format!("fifo_{i}").into(), 0))
-            .collect::<Vec<_>>();
-        let mut xdc = String::new();
-        add_cell_matches(
-            &mut xdc,
-            &matches,
-            CellQuery::Pblock("SLOT_X0Y1_TO_SLOT_X0Y1"),
-        );
-
+        let xdc = render("u280", &[], routes.clone());
         assert_eq!(
             xdc.matches("get_cells -quiet -hierarchical -regexp")
                 .count(),
-            2
+            4
         );
         assert!(!xdc.contains("sll_cells"), "{xdc}");
         let sll_query = xdc
@@ -913,37 +852,41 @@ if {[llength $tapa_reset_nets]} {
             .find(|line| line.starts_with("set sll_regs [get_cells "))
             .expect("batched SLL query");
         assert!(
-            sll_query.contains("-filter {IS_SEQUENTIAL == 1 && NAME =~ \"^(.*/)?("),
+            sll_query.contains("-filter [format {IS_SEQUENTIAL == 1 && NAME =~ \"^(.*/)?("),
             "{sll_query}"
         );
         assert_eq!(sll_query.matches("^(.*/)?").count(), 1, "{sll_query}");
-        assert!(sll_query.ends_with("(/.*)?$\"}]"), "{sll_query}");
+        assert!(
+            sll_query.contains("(%s)(/.*)?$\"} [join [dict keys $expected_cells] |]"),
+            "{sll_query}"
+        );
         assert!(
             xdc.contains("dict set sll_reg_parent_set [regsub {/[^/]*$} $name {}] 1"),
             "{xdc}"
         );
-        assert!(
-            xdc.contains("set sll_reg_parents [dict keys $sll_reg_parent_set]"),
-            "{xdc}"
-        );
         assert!(!xdc.contains("lmap "), "{xdc}");
-        assert!(xdc.contains("lsearch -regexp $sll_reg_parents $pattern"));
-        let validate = xdc
-            .find("lsearch -regexp $sll_reg_parents $pattern")
-            .expect("sequential matches validated");
-        let mark = xdc
-            .find("set_property USER_SLL_REG TRUE $sll_regs")
+        let (_, after) = xdc
+            .split_once("set cell_names [dict keys $sll_reg_parent_set]")
+            .expect("sequential parent names");
+        let (check, _) = after
+            .split_once("set_property USER_SLL_REG TRUE $sll_regs")
             .expect("SLL cells marked");
-        assert!(validate < mark, "{xdc}");
+        assert!(
+            check.contains("lsearch -regexp $cell_names [format {^(.*/)?%s(/.*)?$} $path]"),
+            "{check}"
+        );
+        assert!(
+            check.contains("expected sequential cells in `$description` were not found"),
+            "{check}"
+        );
 
-        let mut hierarchy_xdc = String::new();
-        add_cell_matches(&mut hierarchy_xdc, &matches, CellQuery::Slr(2));
+        let hierarchy_xdc = render("v80", &[], routes);
         let hierarchy_query = hierarchy_xdc
             .lines()
             .find(|line| line.starts_with("set cells [get_cells "))
             .expect("batched SLR query");
         assert!(
-            hierarchy_query.contains("-filter {IS_PRIMITIVE == 0 && NAME =~ \"^(.*/)?("),
+            hierarchy_query.contains("-filter [format {IS_PRIMITIVE == 0 && NAME =~ \"^(.*/)?("),
             "{hierarchy_query}"
         );
         assert_eq!(
@@ -951,7 +894,10 @@ if {[llength $tapa_reset_nets]} {
             1,
             "{hierarchy_query}"
         );
-        assert!(hierarchy_query.ends_with(")$\"}]"), "{hierarchy_query}");
+        assert!(
+            hierarchy_query.contains("(%s)$\"} [join [dict keys $expected_cells] |]"),
+            "{hierarchy_query}"
+        );
         assert!(!hierarchy_query.contains("(/.*)?$"), "{hierarchy_query}");
     }
 
@@ -1028,9 +974,9 @@ if {[llength $tapa_reset_nets]} {
             let cells = |key: &str| pblock_section(&xdc, &result.regions[key].to_string());
             assert_ne!(result.regions[task], result.regions["B_0"]);
             assert!(!xdc.contains("q_0_1_Top(_fifo)?"));
-            assert!(cells(task).contains("^(.*/)?q_0_1_Top(/.*)?$"));
+            assert!(cells(task).contains("{q_0_1_Top}"));
             if owner == "A" {
-                assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo/TAPA_HS_TAIL(/.*)?$"));
+                assert!(cells("B_0").contains("{q_0_1_Top_fifo/TAPA_HS_TAIL}"));
                 assert_eq!(
                     xdc,
                     render_xdc(&result, None).unwrap(),
@@ -1054,7 +1000,7 @@ if {[llength $tapa_reset_nets]} {
                     .to_string()
                     .contains("conflicts with producer placement"));
             } else {
-                assert!(cells("B_0").contains("^(.*/)?q_0_1_Top_fifo(/.*)?$"));
+                assert!(cells("B_0").contains("{q_0_1_Top_fifo}"));
                 let error = render_xdc(&result, None).unwrap_err().to_string();
                 assert!(error.contains(task) && error.contains(fifo), "{error}");
                 for name in [task, &format!("{fifo}_Top")] {
@@ -1063,9 +1009,9 @@ if {[llength $tapa_reset_nets]} {
                     let output = render_xdc(&sparse, Some(top)).unwrap();
                     assert!(!output.contains("q_0_1_Top(_fifo)?"));
                     assert!(output.contains(if name == task {
-                        "q_0_1_Top_fifo(/.*)?$"
+                        "{q_0_1_Top_fifo}"
                     } else {
-                        "q_0_1_Top(/.*)?$"
+                        "{q_0_1_Top}"
                     }));
                 }
             }
@@ -1100,8 +1046,8 @@ if {[llength $tapa_reset_nets]} {
         let mut result = placement(select_device("u280", None).unwrap(), &[], Vec::new());
         result.regions = floor.materialize_regions(&[(1, 1), (0, 0)]).unwrap();
         let xdc = crate::render_xdc(&result, Some(&graph.tasks["Top"])).unwrap();
-        assert!(slot_section(&xdc, (1, 1)).contains("^(.*/)?q_0(/.*)?$"));
-        assert!(slot_section(&xdc, (0, 0)).contains("^(.*/)?q_0_fifo(/.*)?$"));
+        assert!(slot_section(&xdc, (1, 1)).contains("{q_0}"));
+        assert!(slot_section(&xdc, (0, 0)).contains("{q_0_fifo}"));
         assert!(matches!(
             FloorGraph::build(&fixture("q_0_fifo")),
             Err(GraphError::NameConflict { name, .. }) if name == "q_0_fifo"
@@ -1110,57 +1056,35 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn cell_regex_disambiguates_prefix_indices_and_matches_fifo_suffix() {
-        // `_1` must not swallow `_10`; a bracketed FIFO index sanitizes to the
-        // underscore netlist name; and the `_fifo` suffix codegen adds to FIFO
-        // and relay instances must match.
-        let one = cell_name_regex("PEG_Xvec_1");
-        let ten = cell_name_regex("PEG_Xvec_10");
-        assert_eq!(one, "^(.*/)?PEG_Xvec_1(_fifo)?(/.*)?$");
-        assert_eq!(ten, "^(.*/)?PEG_Xvec_10(_fifo)?(/.*)?$");
-        // Under regex semantics `one` cannot match instance 10's hierarchy:
-        // after `PEG_Xvec_1` it demands `_fifo`, `/`, or end — 10's next is `0`.
+        let slot = Coor::slot(0, 0);
+        let xdc = render(
+            "u280",
+            &[
+                ("PEG_Xvec_1", slot),
+                ("PEG_Xvec_10", slot),
+                ("PE_inst[13]_Serpens", slot),
+                ("Arbiter_Y_3", slot),
+                ("Module1Func#1", slot),
+            ],
+            Vec::new(),
+        );
+        let query = slot_section(&xdc, (0, 0));
+        // Both names must end at a path boundary, with or without the
+        // literal FIFO suffix. PEG_Xvec_1 cannot capture PEG_Xvec_10.
+        for stem in [
+            "PEG_Xvec_1",
+            "PEG_Xvec_10",
+            "PE_inst_13_Serpens",
+            "Arbiter_Y_3",
+            "Module1Func_1",
+        ] {
+            assert!(query.contains(&format!("{{{stem}(_fifo)?}}")), "{query}");
+        }
+        assert!(query.contains("^(.*/)?(%s)(/.*)?$"), "{query}");
         assert!(
-            !regex_matches(&one, "top/PEG_Xvec_10/u0"),
-            "PEG_Xvec_1 pattern must not capture PEG_Xvec_10"
+            query.contains("[join [dict keys $expected_cells] |]"),
+            "{query}"
         );
-        assert!(regex_matches(&one, "top/PEG_Xvec_1/u0"));
-        assert!(regex_matches(&ten, "top/PEG_Xvec_10/u0"));
-
-        // A bracketed FIFO name sanitizes to underscores, and its RTL instance
-        // (`{sanitized}_fifo`) must match.
-        let fifo = cell_name_regex("PE_inst[13]_Serpens");
-        assert_eq!(fifo, "^(.*/)?PE_inst_13_Serpens(_fifo)?(/.*)?$");
-        assert!(
-            regex_matches(
-                &fifo,
-                "level0_i/ulp/Serpens/inst/PE_inst_13_Serpens_fifo/u0"
-            ),
-            "the relay/FIFO instance carries a _fifo suffix"
-        );
-        // And a task with no suffix still matches on its bare name.
-        assert!(regex_matches(
-            &cell_name_regex("Arbiter_Y_3"),
-            "level0_i/ulp/Serpens/inst/Arbiter_Y_3/fsm"
-        ));
-        assert_eq!(
-            cell_name_regex("Module1Func#1"),
-            "^(.*/)?Module1Func_1(_fifo)?(/.*)?$",
-        );
-    }
-
-    /// Mirror what our `^(.*/)?LITERAL(_fifo)?(/.*)?$` patterns mean: `LITERAL`,
-    /// optionally with a `_fifo` suffix, is a complete `/`-delimited path
-    /// component. Vivado runs the real regex at implementation time; this only
-    /// backs the assertions above.
-    fn regex_matches(pattern: &str, name: &str) -> bool {
-        let literal = pattern
-            .strip_prefix("^(.*/)?")
-            .and_then(|p| p.strip_suffix("(_fifo)?(/.*)?$"))
-            .expect("pattern shape")
-            .replace('\\', "");
-        let with_fifo = format!("{literal}_fifo");
-        name.split('/')
-            .any(|component| component == literal || component == with_fifo)
     }
 
     #[test]
@@ -1250,9 +1174,9 @@ if {[llength $tapa_reset_nets]} {
             "fifo_0",
             &[(0, 0), (0, 0), (1, 0), (1, 1)],
         );
-        assert!(slot_section(&xdc, (1, 1)).contains(&cell_name_regex("consumer_0")));
+        assert!(slot_section(&xdc, (1, 1)).contains(&instance_pattern("consumer_0")));
         assert!(
-            !xdc.contains(&cell_name_regex("fifo_0")),
+            !xdc.contains(&instance_pattern("fifo_0")),
             "the crossing's monolithic parent must not receive a placement constraint:\n{xdc}"
         );
     }
@@ -1315,16 +1239,12 @@ if {[llength $tapa_reset_nets]} {
             ("single_vertical_fifo", 0, false),
         ] {
             let pattern = pipeline_body_regex(pipeline, body);
-            let section = cell_constraint_section(&xdc, &pattern);
+            // Placement checks every path. Only vertical double stages
+            // appear a second time in the sequential register query.
             assert_eq!(
-                section.contains("set sll_regs [filter $cells {IS_SEQUENTIAL == 1}]"),
-                guided,
-                "{section}"
-            );
-            assert_eq!(
-                section.contains("set_property USER_SLL_REG TRUE $sll_regs"),
-                guided,
-                "{section}"
+                xdc.matches(&pattern).count(),
+                1 + usize::from(guided),
+                "{xdc}"
             );
         }
         assert_eq!(
@@ -1376,7 +1296,7 @@ if {[llength $tapa_reset_nets]} {
             &[(0, 0), (0, 0), (1, 0), (1, 0)],
         );
         let child = slot_section(&xdc, (1, 0));
-        assert!(child.contains(&cell_name_regex(&bridge)), "{child}");
+        assert!(child.contains(&instance_pattern(&bridge)), "{child}");
         assert_missing_cell_is_fatal(&xdc, &bridge);
 
         // The route still reaches its child, but HBM[0] is not in X1Y1.
@@ -1423,7 +1343,7 @@ if {[llength $tapa_reset_nets]} {
             ((0, 2), local.as_str()),
         ] {
             let section = slot_section(&xdc, slot);
-            assert!(section.contains(&cell_name_regex(name)), "{section}");
+            assert!(section.contains(&instance_pattern(name)), "{section}");
             assert_missing_cell_is_fatal(&xdc, name);
         }
     }
@@ -1532,9 +1452,8 @@ if {[llength $tapa_reset_nets]} {
 
     #[test]
     fn missing_cell_diagnostic_escapes_tcl_syntax() {
-        // Tcl counts braces inside the braced `if` body even within quotes.
-        // Unbalanced braces break the script even when the cell is present;
-        // preceding backslashes must retain both their value and that escape.
+        // A diagnostic label is Tcl data. Quotes and substitutions must
+        // preserve the original text and never run embedded commands.
         for (name, escaped) in [
             ("fifo[0]$quoted\"", "fifo\\[0]\\$quoted\\\""),
             ("worker{", r"worker\{"),
@@ -1544,19 +1463,20 @@ if {[llength $tapa_reset_nets]} {
         ] {
             let xdc = render("u280", &[(name, Coor::slot(0, 0))], Vec::new());
 
-            assert_missing_cell_is_fatal(&xdc, name);
-            assert!(xdc.contains(&format!("expected cell `{escaped}`")), "{xdc}");
+            assert_missing_cell_is_fatal(&xdc, escaped);
+            assert!(xdc.contains(&format!(r#"}} "{escaped}"]"#)), "{xdc}");
         }
     }
 
     fn assert_missing_cell_is_fatal(xdc: &str, description: &str) {
-        let diagnostic = format!(
-            "if {{![llength $cells]}} {{ error \"TAPA floorplan ERROR: expected cell `{}` was not found\" }}",
-            tcl_double_quote_escape(description),
-        );
+        let label = format!(r#""{description}""#);
+        assert!(xdc.contains(&label), "missing {label} in:\n{xdc}");
         assert!(
-            xdc.contains(&diagnostic),
-            "missing `{diagnostic}` in:\n{xdc}"
+            xdc.contains(
+                r#"if {[lsearch -regexp $cell_names [format {^(.*/)?%s(/.*)?$} $path]] < 0} {
+    error "TAPA floorplan ERROR: expected cell `$description` was not found""#
+            ),
+            "{xdc}"
         );
         assert!(
             xdc.contains("get_cells -quiet -hierarchical -regexp"),
@@ -1570,18 +1490,6 @@ if {[llength $tapa_reset_nets]} {
         let start = xdc.find(&marker).expect("pblock exists");
         let rest = &xdc[start + marker.len()..];
         let end = rest.find("\ncreate_pblock ").unwrap_or(rest.len());
-        &rest[..end]
-    }
-
-    fn cell_constraint_section<'a>(xdc: &'a str, pattern: &str) -> &'a str {
-        let at = xdc
-            .find(pattern)
-            .unwrap_or_else(|| panic!("missing `{pattern}` in:\n{xdc}"));
-        let start = xdc[..at].rfind('\n').map_or(0, |i| i + 1);
-        let rest = &xdc[start..];
-        let end = rest
-            .find("\nadd_cells_to_pblock ")
-            .expect("cell match is assigned to its pblock");
         &rest[..end]
     }
 }

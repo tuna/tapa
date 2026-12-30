@@ -652,6 +652,13 @@ identifies a split FIFO even without a separate placement key. Standalone
 XDC rendering rejects a shared stem when the saved plan cannot distinguish
 the owners. Pass the flattened top to identify local storage.
 
+Each region pairs its hierarchy patterns with diagnostic labels in a Tcl
+dictionary. Vivado selects the union in one query and checks each pattern
+before assigning the cells. A missing task or stage still causes an error
+when its neighbors match. SLR assignments select hierarchy roots. Pblocks
+include descendants. A separate query checks the sequential registers in
+Body stages marked for SLL guidance.
+
 ### Route shared memory through a crossbar
 
 A parent allocates lanes only for bound arguments, in graph order. A leaf
