@@ -55,7 +55,10 @@ pub struct KernelXmlArgs {
 }
 
 impl KernelXmlPort {
-    fn interface(&self) -> &str {
+    /// Interface override or argument name for a stream or master,
+    /// before XML array normalization or the `m_axi_` prefix.
+    #[must_use]
+    pub fn interface(&self) -> &str {
         if self.port.is_empty() {
             &self.name
         } else {

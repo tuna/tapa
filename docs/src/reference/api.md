@@ -591,9 +591,9 @@ Both dimensions must be positive. The host and `tapa analyze` reject a
 `chan_size` of 2^32 or more, and `tapa synth` requires `chan_size * sizeof(T)`
 to be a power of two of at least 4096 bytes, the smallest channel the crossbar
 decodes. Widening an AXI port to transfer several elements per beat leaves
-these channel boundaries unchanged. `tapa floorplan` rejects an hmap,
-and an AI Engine task cannot take one. `tests/apps/gemv` spreads its matrix
-over two channels this way.
+these channel boundaries unchanged. `tapa floorplan` rejects a child
+connection through an hmap. An AI Engine task cannot take one.
+`tests/apps/gemv` spreads its matrix over two channels this way.
 
 ### Directional mmap wrappers (host-side only)
 

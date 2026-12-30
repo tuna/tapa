@@ -489,13 +489,14 @@ mod tests {
         fs_err::create_dir(&rtl).unwrap();
         fs_err::write(
             rtl.join("Top.v"),
-            "module Top(input [31:0] m_axi_mem_RDATA, m_axi_MEM_RDATA, m_axi_MEM_tapa_RDATA);
+            "module Top(input [31:0] m_axi_mem_RDATA, m_axi_MEM_RDATA, m_axi_MEM_tapa_RDATA,
+            m_axi_src_0_RDATA, m_axi_src_0_tapa_RDATA);
              wire m_axi_MEM_tapa_tapa_ARVALID; endmodule",
         )
         .unwrap();
         let mut state = v80_state(tapa_ir::Target::XilinxSlash);
         let ports = &mut state.graph.tasks.get_mut("Top").unwrap().ports;
-        for name in ["MEM", "MEM_tapa"] {
+        for name in ["MEM", "MEM_tapa", "src[0]", "src_0"] {
             ports.push(crate::testutil::port(
                 name,
                 tapa_ir::ArgCategory::Mmap,
@@ -518,6 +519,20 @@ mod tests {
                 .map(|port| port.bank)
                 .eq([2, 1, 0].map(|index| MemoryBank::Hbm { index })));
         }
+
+        // The idle src[0] must neither provide nor shadow the bank of src_0.
+        let interfaces = || vec![direct_mmap_interface("Reader_0", "data", "src_0")];
+        let idle = "[connectivity]\nnk=Top:1:k\nsp=k.m_axi_src_0:HBM1\n";
+        fs_err::write(&cfg, idle).unwrap();
+        let err = read_connectivity(Some(&cfg), dir.path(), &state, interfaces()).unwrap_err();
+        assert!(err.to_string().contains("sp=Top.src_0:<bank>"));
+        let text = format!("{idle}sp=k.m_axi_src_0_tapa:HBM2\n");
+        fs_err::write(&cfg, &text).unwrap();
+        let (memory, staged) =
+            read_connectivity(Some(&cfg), dir.path(), &state, interfaces()).unwrap();
+        assert_eq!(staged.unwrap(), text.as_bytes());
+        assert_eq!(memory.len(), 1);
+        assert_eq!(memory[0].bank, MemoryBank::Hbm { index: 2 });
     }
 
     #[test]

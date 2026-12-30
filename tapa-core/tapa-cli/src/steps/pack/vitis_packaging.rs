@@ -10,6 +10,7 @@ use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
 // Share the M-AXI suffix vocabulary with the other protocol readers.
 use tapa_protocol::{m_axi_ports, m_axi_suffixes, AxiPort, M_AXI_PREFIX};
+use tapa_xilinx::connectivity::{parse_slash_config, SlashPorts};
 use tapa_xilinx::{
     normalize_hls_report_text, pack_ip, pack_xo as xilinx_pack_xo, DeviceInfo, KernelXmlArgs,
     KernelXmlPort, PackageXoInputs, PackagedIp, PortCategory, ToolRunner,
@@ -167,31 +168,47 @@ pub fn slash_bindings(
     let controls = top
         .map(|task| task.control_names(design.target))
         .unwrap_or_default();
-    let parse = |aliases: &Aliases| {
-        let mut ports = tapa_xilinx::connectivity::SlashPorts::with_capacity(interfaces.len());
-        for interface in interfaces {
-            let name = &interface.endpoint.top_port;
-            let bus = controls.memory(name);
-            let base = aliases
-                .get(&(M_AXI_PREFIX, bus.as_ref()))
-                .copied()
-                .unwrap_or(&bus);
-            ports
-                .entry(format!("{M_AXI_PREFIX}{base}"))
-                .or_insert_with(|| Vec::with_capacity(1))
-                .push(name.as_str().into());
-        }
-        tapa_xilinx::connectivity::parse_slash_config(text, &design.top, &ports, platform, None)
-            .map(|(bindings, _)| bindings)
+    let mut ports = SlashPorts::with_capacity(interfaces.len());
+    for interface in interfaces {
+        let name = &interface.endpoint.top_port;
+        let bus = controls.memory(name);
+        ports
+            .entry(format!("{M_AXI_PREFIX}{bus}"))
+            .or_insert_with(|| Vec::with_capacity(1))
+            .push(name.as_str().into());
+    }
+    let parse = |ports: &SlashPorts<'_>| {
+        parse_slash_config(text, &design.top, ports, platform, None).map(|(bindings, _)| bindings)
     };
-    parse(&BTreeMap::new()).or_else(|original| {
-        let (module, mut ports) = top
+    parse(&ports).or_else(|original| {
+        let (module, mut args) = top
             .and_then(|task| {
                 let path = work.join("rtl").join(format!("{}.v", design.top));
                 project_rtl_ports((&path, &path), design, &task.ports, &controls).ok()
             })
             .ok_or(original)?;
-        parse(&assign_aliases(&module, &mut ports))
+        // Validate the packaged interfaces, including idle masters, before
+        // mapping active banks back to source names. The XML name of an
+        // idle src[0] can equal the source name of a different port src_0.
+        assign_aliases(&module, &mut args);
+        let mut packaged = SlashPorts::with_capacity(args.len());
+        for arg in args
+            .into_iter()
+            .filter(|p| p.category == PortCategory::MAxi)
+        {
+            packaged
+                .entry(format!("{M_AXI_PREFIX}{}", arg.interface()))
+                .or_insert_with(|| Vec::with_capacity(1))
+                .push(arg.name.into());
+        }
+        let mut active = BTreeMap::new();
+        for (i, binding) in parse(&packaged)?.iter().enumerate() {
+            let key = format!("{M_AXI_PREFIX}{}", binding.endpoint.port);
+            for (j, name) in ports.get(&key).into_iter().flatten().enumerate() {
+                active.insert((design.top.as_str(), name.as_ref()), ((i, j), binding.bank));
+            }
+        }
+        Ok(tapa_ir::MemoryBindings::from_index(active))
     })
 }
 
