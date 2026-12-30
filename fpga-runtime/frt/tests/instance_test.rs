@@ -246,38 +246,42 @@ fn run_xsim_manual_roundtrip(monitor: &str) {
     check_manual_stream_output(&loopback);
 }
 
-// Bundled libc++ header directories of a staged LLVM toolchain: the
-// arch-specific `include/<triple>/c++/v1` (carrying `__config_site`) and the
-// generic `include/c++/v1`.
+// Verilator's --timing code needs C++20 coroutines. Override its makefile
+// compiler and trailing -std flag when Bazel stages clang++ and libc++.
+// Use the staged paths even when bin/clang++ resolves outside the bundle.
 #[cfg(target_os = "linux")]
-fn libcxx_include_dirs(dist: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dist.join("include")) {
-        for entry in entries.flatten() {
-            let dir = entry.path().join("c++/v1");
-            if dir.is_dir() {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs.push(dist.join("include/c++/v1"));
-    dirs
-}
+fn use_staged_libcxx(build: &mut Command, dist: &Path) {
+    let cxx = dist.join("bin/clang++");
+    assert!(cxx.is_file(), "staged clang++ missing: {}", cxx.display());
+    build
+        .arg("-MAKEFLAGS")
+        .arg(format!("CXX={0} LINK={0} CFG_CXXFLAGS_STD=", cxx.display()))
+        .args(["-CFLAGS", "-nostdinc++"]);
 
-// Locate `name` (`libc++.a`, `libc++abi.a`) under the staged toolchain's
-// `lib`, which is laid out either flat or under an arch subdirectory.
-#[cfg(target_os = "linux")]
-fn libcxx_archive(dist: &Path, name: &str) -> Option<PathBuf> {
-    let lib = dist.join("lib");
-    let direct = lib.join(name);
-    if direct.is_file() {
-        return Some(direct);
+    let children = |root: &Path| {
+        root.read_dir()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    // The target's __config_site precedes the generic headers.
+    let include = dist.join("include");
+    let target_headers = children(&include)
+        .map(|root| root.join("c++/v1"))
+        .filter(|dir| dir.is_dir());
+    for dir in target_headers.chain([include.join("c++/v1")]) {
+        build.args(["-CFLAGS", "-isystem", "-CFLAGS"]).arg(dir);
     }
-    std::fs::read_dir(lib)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path().join(name))
-        .find(|path| path.is_file())
+    // Static archives can live directly in lib or in a target directory.
+    let lib = dist.join("lib");
+    for name in ["libc++.a", "libc++abi.a"] {
+        let archive = std::iter::once(lib.join(name))
+            .chain(children(&lib).map(|dir| dir.join(name)))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("missing bundled {name}"));
+        build.arg("-LDFLAGS").arg(archive);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -336,30 +340,8 @@ fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> R
                 .map(|root| ("VERILATOR_ROOT", root)),
         )
         .current_dir(tmp.path());
-    // Verilator's makefile hardcodes `CXX = c++` and appends its own -std
-    // after -CFLAGS, so a --timing build is at the mercy of the sandbox's
-    // default compiler, while the generated timing code needs C++20
-    // coroutines: the CI image's GCC 7 cannot even parse -std=c++20, and its
-    // libstdc++ has no <coroutine> header at all. When Bazel stages the LLVM
-    // toolchain, override the build to use its clang++ and bundled libc++.
     if let Some(dist) = std::env::var_os("FRT_XSIM_LLVM_DIST") {
-        let dist = PathBuf::from(dist);
-        let cxx = dist.join("bin/clang++");
-        assert!(cxx.is_file(), "staged clang++ missing: {}", cxx.display());
-        let libcxx = libcxx_archive(&dist, "libc++.a").expect("bundled libc++.a");
-        let libcxxabi = libcxx_archive(&dist, "libc++abi.a").expect("bundled libc++abi.a");
-        build
-            .arg("-MAKEFLAGS")
-            .arg(format!("CXX={0} LINK={0} CFG_CXXFLAGS_STD=", cxx.display()));
-        build.arg("-CFLAGS").arg("-nostdinc++");
-        for dir in libcxx_include_dirs(&dist) {
-            build.arg("-CFLAGS").arg("-isystem").arg("-CFLAGS").arg(dir);
-        }
-        build
-            .arg("-LDFLAGS")
-            .arg(libcxx)
-            .arg("-LDFLAGS")
-            .arg(libcxxabi);
+        use_staged_libcxx(&mut build, Path::new(&dist));
     }
     let build = build.output().expect("build Xsim testbench with Verilator");
     assert!(
