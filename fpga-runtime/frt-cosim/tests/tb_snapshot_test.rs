@@ -214,18 +214,28 @@ fn queue_ids_are_distinct_from_utf8_keys_and_physical_pins() {
         tb.require(".s_dout(stream_token_119)");
     }
 
+    spec.args.drain(..2);
     spec.args.push(stream32(119, "next_s", In, 16));
-    let ctx = context(&spec, 3);
-    for (id, issue) in [(119, "share id 119"), (118, "out of ID order")] {
-        spec.args[3].id = id;
-        for error in [
-            verilator::render_tb(&spec, &ctx).unwrap_err(),
-            xsim::render_tb(&spec, &ctx).unwrap_err(),
-        ] {
-            let error = error.to_string();
-            error.require(issue);
-            error.require("naïve_s");
-            error.require("next_s");
+    spec.args[1].port = Some("next_s".into());
+    let ctx = CosimContext::default();
+    for (id, name, issue) in [
+        (119, "next_s", "share id 119"),
+        (118, "next_s", "out of ID order"),
+        (120, "naïve_s", "host stream 'naïve_s'"),
+    ] {
+        spec.args[1].id = id;
+        spec.args[1].name = name.into();
+        for mode in [Mode::Hls, Mode::Vitis] {
+            spec.mode = mode;
+            for error in [
+                verilator::render_tb(&spec, &ctx).unwrap_err(),
+                xsim::render_tb(&spec, &ctx).unwrap_err(),
+            ] {
+                let error = error.to_string();
+                error.require(issue);
+                error.require("naïve_s");
+                error.require(name);
+            }
         }
     }
 }

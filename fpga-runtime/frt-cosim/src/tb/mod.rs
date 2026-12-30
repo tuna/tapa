@@ -361,39 +361,57 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     Ok(())
 }
 
-/// XML owns the host frame. An RTL pin can carry the exact payload
-/// or pad it to a whole byte. Opaque declarations leave XML in charge.
-fn check_axis<'a>(
-    base: &str,
-    width: u32,
-    writes: bool,
-    name: &mut String,
-    lookup: impl Fn(&str) -> Option<Pin<'a>>,
-) -> Result<()> {
-    let capacity = data_bytes(base, width)? * 8;
-    base.clone_into(name);
-    for pin in axis_ports(writes) {
-        name.truncate(base.len());
-        name.push_str(pin.suffix);
-        // A conditional declaration can also change direction.
-        let Some(declared) = lookup(name) else {
+fn claim<'a>(seen: &mut HashSet<&'a str>, kind: &str, key: &'a str) -> Result<()> {
+    seen.insert(key)
+        .then_some(())
+        .ok_or_else(|| CosimError::Metadata(format!("{kind} '{key}' is bound more than once")))
+}
+
+/// Every stream binds one host queue. Check physical AXIS signals both
+/// when loading the package and against the pins selected for simulation.
+/// XML owns the payload, and RTL may pad it to a whole byte.
+fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
+    let mut hosts = HashSet::new();
+    let mut ports = HashSet::new();
+    let mut name = String::new();
+    for arg in &spec.args {
+        let ArgKind::Stream { width, dir, .. } = arg.kind else {
             continue;
         };
-        let Some(bits) = declared.bits else {
+        claim(&mut hosts, "host stream", &arg.name)?;
+        if spec.mode == Mode::Hls {
             continue;
-        };
-        if declared.direction.is_some_and(|dir| dir != pin.direction) {
-            return Err(CosimError::Metadata(format!(
-                "AXIS pin '{name}' has the wrong direction (expected {:?})",
-                pin.direction
-            )));
         }
-        let min = pin.width(width) as usize;
-        let max = if pin.is_data { capacity } else { 1 };
-        if !(min..=max).contains(&bits) {
-            return Err(CosimError::Metadata(format!(
-                "AXIS pin '{name}' has {bits} bits, incompatible with the expected {min}-bit signal"
-            )));
+        let base = arg.port.as_deref().unwrap_or(&arg.name);
+        claim(&mut ports, "AXIS port", base)?;
+        let capacity = data_bytes(&arg.name, width)? * 8;
+        base.clone_into(&mut name);
+        for pin in axis_ports(dir == StreamDir::Out) {
+            name.truncate(base.len());
+            name.push_str(pin.suffix);
+            // A conditional declaration can also change direction.
+            let Some(Pin {
+                bits: Some(bits),
+                direction,
+                ..
+            }) = dut.pin(&name)
+            else {
+                continue;
+            };
+            if direction.is_some_and(|dir| dir != pin.direction) {
+                return Err(CosimError::Metadata(format!(
+                    "AXIS pin '{name}' has the wrong direction (expected {:?})",
+                    pin.direction
+                )));
+            }
+            let min = pin.width(width) as usize;
+            let max = if pin.is_data { capacity } else { 1 };
+            if !(min..=max).contains(&bits) {
+                return Err(CosimError::Metadata(format!(
+                    "AXIS pin '{name}' has {bits} bits, incompatible with the expected \
+                     {min}-bit signal"
+                )));
+            }
         }
     }
     Ok(())
@@ -415,7 +433,6 @@ pub(crate) fn resolve_interfaces(
     }));
     // Host queues use argument names. DUT pins use resolved port names.
     let mut pin = String::new();
-    let mut claimed = HashSet::new();
     for arg in &mut spec.args {
         let (prefix, suffix) = match arg.kind {
             ArgKind::Mmap { .. } => (tapa_protocol::M_AXI_PREFIX, "_ARADDR"),
@@ -438,21 +455,8 @@ pub(crate) fn resolve_interfaces(
                 }
             }
         }
-        if let ArgKind::Stream { width, dir, .. } = &arg.kind {
-            let base = arg.port.as_deref().unwrap_or(&arg.name);
-            for (kind, key) in [("host stream", arg.name.as_str()), ("AXIS port", base)] {
-                if !claimed.insert((kind, key)) {
-                    return Err(CosimError::Metadata(format!(
-                        "{kind} '{key}' is bound more than once"
-                    )));
-                }
-            }
-            check_axis(base, *width, *dir == StreamDir::Out, &mut pin, |name| {
-                dut.source_pin(name)
-            })?;
-        }
     }
-    Ok(())
+    check_streams(spec, &dut)
 }
 
 #[derive(Default)]
@@ -493,6 +497,7 @@ fn data_bytes(name: &str, bits: u32) -> Result<usize> {
 }
 
 fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Result<Arguments<'a>> {
+    check_streams(spec, dut)?;
     let hls = spec.mode == Mode::Hls;
     let controls: Vec<_> = if hls {
         spec.control_args(None).collect()
@@ -502,9 +507,8 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
-    let mut axis_name = String::new();
     let mut claimed = HashSet::new();
-    let claim = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
+    let claim_fifo = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
@@ -512,9 +516,7 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
                 pin.check(name, dir, AxiWidth::Fixed(1), 0)?;
             }
         }
-        claimed.insert(pin).then_some(()).ok_or_else(|| {
-            CosimError::Metadata(format!("HLS FIFO pin '{pin}' is bound more than once"))
-        })
+        claim(claimed, "HLS FIFO pin", pin)
     };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
@@ -612,17 +614,11 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
                             spec.top_name
                         ))
                     })?;
-                    claim(&mut claimed, group)?;
+                    claim_fifo(&mut claimed, group)?;
                     let stem = group[0].strip_suffix(suffix).unwrap();
                     let bits = dut.fifo_payload_bits(&spec.top_name, group[0], width_bytes * 8)?;
                     (Cow::Owned(stem.to_owned()), bits)
                 } else {
-                    // Conditional pins become definite at elaboration.
-                    if let Some(header) = &dut.header {
-                        check_axis(base, *width, writes, &mut axis_name, |name| {
-                            header.pin(name)
-                        })?;
-                    }
                     (Cow::Borrowed(base), width_bytes * 8)
                 };
                 let s = StreamArg {
@@ -649,7 +645,7 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
             let Some(group @ [pin, _, _]) = peek(stream.host, false, Some(&stream.base)) else {
                 continue;
             };
-            claim(&mut claimed, group)?;
+            claim_fifo(&mut claimed, group)?;
             let width = stream.payload_width_bits + 1;
             if dut.width(pin) != Some(width) {
                 return Err(CosimError::Metadata(format!(

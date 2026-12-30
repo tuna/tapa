@@ -69,12 +69,13 @@ fn axis_checks_follow_the_resolved_interface_and_xml_port_width() {
         "<args>",
         r#"<port name="s_axis_s" mode="read_only" dataWidth="9"/><args>"#,
     );
+    let rtl = |ports: &str| format!("module vadd({ports}); endmodule");
     let load = |ports: &str| {
-        let rtl = format!("module vadd({ports}); endmodule");
-        write_archive(&xo, &[("kernel.xml", &xml), ("vadd.sv", &rtl)]);
+        write_archive(&xo, &[("kernel.xml", &xml), ("vadd.sv", &rtl(ports))]);
         metadata::load_spec(&xo)
     };
-    load("input [8:0] S_AXIS_S_TDATA").unwrap();
+    let (mut spec, _files) = load("input [8:0] S_AXIS_S_TDATA").unwrap();
+    spec.args.drain(..2); // Only the stream has a DUT binding in this fixture.
     load("input [15:0] S_AXIS_S_TDATA, output S_AXIS_S_TREADY").unwrap();
     // Neither the direction nor the width of an inactive branch is proof.
     load("\n`ifdef ALT\noutput S_AXIS_S_TDATA\n`else\ninput [8:0] S_AXIS_S_TDATA\n`endif\n")
@@ -93,6 +94,13 @@ fn axis_checks_follow_the_resolved_interface_and_xml_port_width() {
     ] {
         let error = load(ports).unwrap_err().to_string();
         assert!(error.contains(pin), "{error}");
+
+        // The DUT may change between loading the archive and rendering.
+        std::fs::write(&spec.verilog_files[0], rtl(ports)).unwrap();
+        for render in [verilator_wrapper, xsim::render_tb] {
+            let err = render(&spec, &CosimContext::default()).unwrap_err();
+            assert_eq!(err.to_string(), error);
+        }
     }
 }
 

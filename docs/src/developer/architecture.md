@@ -1747,7 +1747,10 @@ packed bytes to a string for names that need escaping.
 
 The package selects one stream protocol for the whole kernel. An HLS
 ZIP uses HLS FIFOs, including for custom RTL. An XO or a SLASH ZIP
-with a root `kernel.xml` uses AXI streams.
+with a root `kernel.xml` uses AXI streams. Each stream needs a distinct
+host argument name and a distinct group of DUT pins, even when
+constructing a `KernelSpec` directly. Both testbenches check these
+bindings against the DUT when rendering.
 
 During reset neither simulator accepts an interrupt or commits a
 transfer on a memory or stream port. XSim can still peek at a FIFO
