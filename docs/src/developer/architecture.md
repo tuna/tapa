@@ -107,7 +107,7 @@ defines their place in a design.
 | Component | Owns | Must not own |
 |---|---|---|
 | `tapa-protocol` | Port names, directions, widths, and handshake constants | Compiler state or vendor-tool policy |
-| `tapa-ir` | Task graph, work state, AI Engine package schemas, bindings, transforms, clock/area types, `FloorplanResult` | File layout, RTL text, tool invocation |
+| `tapa-ir` | Task graph, work state, AI Engine package and SLASH system map schemas, bindings, transforms, clock/area types, `FloorplanResult` | File layout, RTL text, tool invocation |
 | `tapa-rtl` | Verilog CST/parsing, typed mutation, and emission | Task graph orchestration or packaging |
 | `tapa-floorplan` | Device models, placement, routing, pipelining, DSE, and XDC rendering | Verilog rewriting or CLI policy |
 | `tapa-codegen` | Conversion from IR and parsed modules to a complete RTL artifact manifest | Process execution and output packaging |
@@ -1428,6 +1428,12 @@ host and kernel objects linked into the executable and relink it.
   directories on kill or drop. Cleanup can retry a failed removal.
   It leaves user-specified work directories and any replacements of
   released directories untouched.
+
+The linker and VRT deserialize the same `tapa_ir::vbin::SystemMap`.
+The schema defines one kernel, the execution platform, the shell (service
+by default) and the positive clock frequency in hertz. The linker checks
+these fields when it reads and updates the vbin. VRT also decodes the
+kernel's register and memory bindings before opening a device.
 
 #### SLASH completion and cleanup
 

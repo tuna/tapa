@@ -16,22 +16,7 @@ use tempfile::TempDir;
 
 use crate::error::{FrtError, Result};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Platform {
-    Hardware,
-    Simulation,
-    Emulation,
-}
-
-/// Shell identity in the VBIN, also the required-shell wire value in vrtd.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-#[repr(u8)]
-pub(super) enum ShellType {
-    #[default]
-    Service = 1,
-    Compute = 2,
-}
+pub(super) use tapa_ir::vbin::Platform;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ArgKind {
@@ -279,28 +264,9 @@ fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>> {
     Ok((!clean.as_os_str().is_empty()).then_some(clean))
 }
 
-#[derive(Debug)]
-pub(super) struct Metadata {
-    pub(super) platform: Platform,
-    pub(super) shell: ShellType,
-    pub(super) clock_frequency_hz: u64,
-    pub(super) kernel: Kernel,
-}
+pub(super) type Metadata = tapa_ir::vbin::SystemMap<Kernel>;
 
 /// Borrow temporary XML values. Keep argument names and ports for binding.
-#[derive(Deserialize)]
-#[serde(rename = "SystemMap")]
-struct RawSystemMap<'a> {
-    #[serde(rename = "ShellType", default)]
-    shell: ShellType,
-    #[serde(rename = "Platform", borrow)]
-    platform: Cow<'a, str>,
-    #[serde(rename = "ClockFrequency", borrow)]
-    clock_frequency: Cow<'a, str>,
-    #[serde(rename = "Kernel", default, borrow)]
-    kernels: Vec<RawKernel<'a>>,
-}
-
 #[derive(Deserialize)]
 struct RawKernel<'a> {
     #[serde(rename = "Name", borrow)]
@@ -346,35 +312,17 @@ struct RawConnection<'a> {
 }
 
 fn parse_system_map(xml: &str) -> Result<Metadata> {
-    let raw: RawSystemMap<'_> = from_str(xml)
+    let raw: tapa_ir::vbin::SystemMap<RawKernel<'_>> = from_str(xml)
         .map_err(|error| FrtError::Vrt(format!("cannot parse system_map.xml: {error}")))?;
-    let platform = match raw.platform.trim() {
-        "Hardware" => Platform::Hardware,
-        "Simulation" => Platform::Simulation,
-        "Emulation" => Platform::Emulation,
-        other => {
-            return Err(FrtError::Vrt(format!("unknown VBIN platform `{other}`")));
-        }
-    };
-    let clock_frequency_hz = parse_u64(&raw.clock_frequency, "ClockFrequency")?;
-    if clock_frequency_hz == 0 {
-        return Err(FrtError::Vrt(
-            "system_map.xml has a zero ClockFrequency".into(),
-        ));
-    }
-    let [raw_kernel] = raw.kernels.try_into().map_err(|kernels: Vec<_>| {
-        FrtError::Vrt(format!(
-            "system_map.xml contains {} kernels; a TAPA VBIN must contain exactly one",
-            kernels.len()
-        ))
-    })?;
+    let raw_kernel = raw.kernel;
     let name = raw_kernel.name.trim().to_owned();
     if name.is_empty() {
         return Err(FrtError::Vrt(
             "system_map.xml has an empty kernel name".into(),
         ));
     }
-    let base_address = parse_u64(&raw_kernel.base_address, "Kernel BaseAddress")?;
+    let base_address = tapa_ir::vbin::number(&raw_kernel.base_address, "Kernel BaseAddress")
+        .map_err(FrtError::Vrt)?;
     if !base_address.is_multiple_of(4) {
         return Err(FrtError::Vrt(format!(
             "kernel `{name}` base address {base_address:#x} is not 32-bit aligned"
@@ -420,8 +368,8 @@ fn parse_system_map(xml: &str) -> Result<Metadata> {
     kernel.validate_registers(Ok)?;
     Ok(Metadata {
         shell: raw.shell,
-        platform,
-        clock_frequency_hz,
+        platform: raw.platform,
+        clock_hz: raw.clock_hz,
         kernel,
     })
 }
@@ -492,17 +440,8 @@ fn parse_memory_target(target: &str) -> Result<MemoryTarget> {
     )))
 }
 
-fn parse_u64(text: &str, field: &str) -> Result<u64> {
-    let text = text.trim();
-    let parsed = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .map_or_else(|| text.parse::<u64>(), |hex| u64::from_str_radix(hex, 16));
-    parsed.map_err(|error| FrtError::Vrt(format!("invalid {field} value `{text}`: {error}")))
-}
-
 fn parse_u32(text: &str, field: &str) -> Result<u32> {
-    let value = parse_u64(text, field)?;
+    let value = tapa_ir::vbin::number(text, field).map_err(FrtError::Vrt)?;
     u32::try_from(value)
         .map_err(|error| FrtError::Vrt(format!("invalid {field} value `{text}`: {error}")))
 }
@@ -516,13 +455,12 @@ fn parse_u32_or_zero(text: &str, field: &str) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        parse_memory_target, parse_system_map, ArgKind, MemoryTarget, Platform, ShellType, Vbin,
-    };
+    use super::{parse_memory_target, parse_system_map, ArgKind, MemoryTarget, Platform, Vbin};
     use crate::vrt::tests::vbin_bytes;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
     use std::path::Path;
+    use tapa_ir::vbin::ShellType;
 
     const VADD_MAP: &str = r#"<?xml version="1.0"?>
 <SystemMap>
@@ -571,7 +509,7 @@ mod tests {
             archive(&path, VADD_MAP, gzip, None);
             let vbin = Vbin::open(&path).expect("open VBIN");
             assert_eq!(vbin.metadata.platform, Platform::Hardware);
-            assert_eq!(vbin.metadata.clock_frequency_hz, 300_000_000);
+            assert_eq!(vbin.metadata.clock_hz, 300_000_000);
             assert_eq!(vbin.metadata.kernel.name, "VecAdd_0");
             assert_eq!(vbin.metadata.kernel.base_address, 0x202_0000_0000);
             let args = &vbin.metadata.kernel.args;
@@ -612,7 +550,7 @@ mod tests {
         assert!(parse_system_map(&xml)
             .expect_err("two kernels")
             .to_string()
-            .contains("exactly one"));
+            .contains("duplicate field `Kernel`"));
         let xml = VADD_MAP.replace("target=\"HBM0\"", "target=\"HOST\"");
         assert!(parse_system_map(&xml)
             .expect_err("HOST is not a device allocation")

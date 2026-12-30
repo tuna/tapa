@@ -179,7 +179,7 @@ impl VrtDevice {
             check(rc, format_args!("program PDI `{}`", pdi.display()))?;
         }
         std::thread::sleep(PROGRAM_SETTLE);
-        this.program_clock(vbin.metadata.clock_frequency_hz)?;
+        this.program_clock(vbin.metadata.clock_hz)?;
         let bar = this.bar.insert(this.open_bar()?);
         let kernel = vbin.metadata.kernel;
         kernel.validate_registers(|addr| bar.register_ptr(addr))?;

@@ -6,6 +6,7 @@ mod vbin;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::ser::{SerializeMap as _, Serializer as _};
+use tapa_ir::vbin::Platform;
 
 use super::{remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
@@ -33,10 +34,10 @@ impl SlashLinkMode {
         }
     }
 
-    const fn system_map_platform(self) -> &'static str {
+    const fn system_map_platform(self) -> Platform {
         match self {
-            Self::Hardware => "Hardware",
-            Self::Simulation => "Simulation",
+            Self::Hardware => Platform::Hardware,
+            Self::Simulation => Platform::Simulation,
         }
     }
 }
@@ -227,7 +228,7 @@ fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
             job.mode.system_map_platform(),
         )));
     }
-    let shell = system_map.shell_type();
+    let shell = system_map.shell.as_ref();
     if shell != job.platform.shell {
         return Err(slash_error(format!(
             "SLASH vbin has ShellType `{}`, expected `{}` for `{}`",

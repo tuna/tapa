@@ -21,6 +21,7 @@ pub mod synth_target;
 pub mod target;
 pub mod task;
 pub mod transforms;
+pub mod vbin;
 pub mod work_state;
 
 mod error;

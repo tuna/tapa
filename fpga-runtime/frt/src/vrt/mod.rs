@@ -51,11 +51,6 @@ mod tests {
     }
 
     fn vbin(path: &Path, platform: Platform) {
-        let platform = match platform {
-            Platform::Hardware => "Hardware",
-            Platform::Simulation => "Simulation",
-            Platform::Emulation => "Emulation",
-        };
         let xml = format!(
             "<SystemMap><Platform>{platform}</Platform><ClockFrequency>300000000</ClockFrequency><Kernel><Name>k</Name><BaseAddress>0x20200000000</BaseAddress><Range>0x1000</Range></Kernel></SystemMap>"
         );

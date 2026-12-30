@@ -3633,6 +3633,141 @@ impl<T> core::convert::From<T> for tapa_ir::transforms::TaskOccurrence
 pub fn tapa_ir::transforms::TaskOccurrence::from(T) -> T
 pub fn tapa_ir::transforms::flatten(&tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::graph::TaskGraph, tapa_ir::transforms::TransformError>
 pub fn tapa_ir::transforms::flatten_with_origins(&tapa_ir::graph::TaskGraph) -> core::result::Result<tapa_ir::transforms::FlatProjection, tapa_ir::transforms::TransformError>
+pub mod tapa_ir::vbin
+pub enum tapa_ir::vbin::Platform
+pub tapa_ir::vbin::Platform::Emulation
+pub tapa_ir::vbin::Platform::Hardware
+pub tapa_ir::vbin::Platform::Simulation
+impl core::clone::Clone for tapa_ir::vbin::Platform
+pub fn tapa_ir::vbin::Platform::clone(&self) -> tapa_ir::vbin::Platform
+impl core::cmp::Eq for tapa_ir::vbin::Platform
+impl core::cmp::PartialEq for tapa_ir::vbin::Platform
+pub fn tapa_ir::vbin::Platform::eq(&self, &tapa_ir::vbin::Platform) -> bool
+impl core::convert::TryFrom<&str> for tapa_ir::vbin::Platform
+pub type tapa_ir::vbin::Platform::Error = strum::ParseError
+pub fn tapa_ir::vbin::Platform::try_from(&str) -> core::result::Result<tapa_ir::vbin::Platform, <Self as core::convert::TryFrom<&str>>::Error>
+impl core::fmt::Debug for tapa_ir::vbin::Platform
+pub fn tapa_ir::vbin::Platform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for tapa_ir::vbin::Platform
+pub fn tapa_ir::vbin::Platform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::result::Result<(), core::fmt::Error>
+impl core::marker::Copy for tapa_ir::vbin::Platform
+impl core::marker::StructuralPartialEq for tapa_ir::vbin::Platform
+impl core::str::traits::FromStr for tapa_ir::vbin::Platform
+pub type tapa_ir::vbin::Platform::Err = strum::ParseError
+pub fn tapa_ir::vbin::Platform::from_str(&str) -> core::result::Result<tapa_ir::vbin::Platform, <Self as core::str::traits::FromStr>::Err>
+impl core::marker::Freeze for tapa_ir::vbin::Platform
+impl core::marker::Send for tapa_ir::vbin::Platform
+impl core::marker::Sync for tapa_ir::vbin::Platform
+impl core::marker::Unpin for tapa_ir::vbin::Platform
+impl core::marker::UnsafeUnpin for tapa_ir::vbin::Platform
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::vbin::Platform
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::vbin::Platform
+impl<T, U> core::convert::Into<U> for tapa_ir::vbin::Platform where U: core::convert::From<T>
+pub fn tapa_ir::vbin::Platform::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::vbin::Platform where U: core::convert::Into<T>
+pub type tapa_ir::vbin::Platform::Error = core::convert::Infallible
+pub fn tapa_ir::vbin::Platform::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::vbin::Platform where U: core::convert::TryFrom<T>
+pub type tapa_ir::vbin::Platform::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::vbin::Platform::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::vbin::Platform where T: core::clone::Clone
+pub type tapa_ir::vbin::Platform::Owned = T
+pub fn tapa_ir::vbin::Platform::clone_into(&self, &mut T)
+pub fn tapa_ir::vbin::Platform::to_owned(&self) -> T
+impl<T> alloc::string::ToString for tapa_ir::vbin::Platform where T: core::fmt::Display + ?core::marker::Sized
+pub fn tapa_ir::vbin::Platform::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for tapa_ir::vbin::Platform where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::vbin::Platform::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::vbin::Platform where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::Platform::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::vbin::Platform where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::Platform::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::vbin::Platform where T: core::clone::Clone
+pub unsafe fn tapa_ir::vbin::Platform::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::vbin::Platform
+pub fn tapa_ir::vbin::Platform::from(T) -> T
+#[repr(u8)] pub enum tapa_ir::vbin::ShellType
+pub tapa_ir::vbin::ShellType::Compute = 2
+pub tapa_ir::vbin::ShellType::Service = 1
+impl core::clone::Clone for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::clone(&self) -> tapa_ir::vbin::ShellType
+impl core::cmp::Eq for tapa_ir::vbin::ShellType
+impl core::cmp::PartialEq for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::eq(&self, &tapa_ir::vbin::ShellType) -> bool
+impl core::convert::AsRef<str> for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::as_ref(&self) -> &str
+impl core::default::Default for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::default() -> tapa_ir::vbin::ShellType
+impl core::fmt::Debug for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tapa_ir::vbin::ShellType
+impl core::marker::StructuralPartialEq for tapa_ir::vbin::ShellType
+impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for tapa_ir::vbin::ShellType
+impl core::marker::Send for tapa_ir::vbin::ShellType
+impl core::marker::Sync for tapa_ir::vbin::ShellType
+impl core::marker::Unpin for tapa_ir::vbin::ShellType
+impl core::marker::UnsafeUnpin for tapa_ir::vbin::ShellType
+impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::vbin::ShellType
+impl core::panic::unwind_safe::UnwindSafe for tapa_ir::vbin::ShellType
+impl<T, U> core::convert::Into<U> for tapa_ir::vbin::ShellType where U: core::convert::From<T>
+pub fn tapa_ir::vbin::ShellType::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::vbin::ShellType where U: core::convert::Into<T>
+pub type tapa_ir::vbin::ShellType::Error = core::convert::Infallible
+pub fn tapa_ir::vbin::ShellType::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::vbin::ShellType where U: core::convert::TryFrom<T>
+pub type tapa_ir::vbin::ShellType::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::vbin::ShellType::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for tapa_ir::vbin::ShellType where T: core::clone::Clone
+pub type tapa_ir::vbin::ShellType::Owned = T
+pub fn tapa_ir::vbin::ShellType::clone_into(&self, &mut T)
+pub fn tapa_ir::vbin::ShellType::to_owned(&self) -> T
+impl<T> core::any::Any for tapa_ir::vbin::ShellType where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::vbin::ShellType::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::vbin::ShellType where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::ShellType::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::vbin::ShellType where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::ShellType::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for tapa_ir::vbin::ShellType where T: core::clone::Clone
+pub unsafe fn tapa_ir::vbin::ShellType::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::vbin::ShellType where T: for<'de> serde_core::de::Deserialize<'de>
+pub struct tapa_ir::vbin::SystemMap<K>
+pub tapa_ir::vbin::SystemMap::clock_hz: u64
+pub tapa_ir::vbin::SystemMap::kernel: K
+pub tapa_ir::vbin::SystemMap::platform: tapa_ir::vbin::Platform
+pub tapa_ir::vbin::SystemMap::shell: tapa_ir::vbin::ShellType
+impl<'de, K> serde_core::de::Deserialize<'de> for tapa_ir::vbin::SystemMap<K> where K: serde_core::de::Deserialize<'de>
+pub fn tapa_ir::vbin::SystemMap<K>::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl<K: core::fmt::Debug> core::fmt::Debug for tapa_ir::vbin::SystemMap<K>
+pub fn tapa_ir::vbin::SystemMap<K>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<K> core::marker::Freeze for tapa_ir::vbin::SystemMap<K> where K: core::marker::Freeze
+impl<K> core::marker::Send for tapa_ir::vbin::SystemMap<K> where K: core::marker::Send
+impl<K> core::marker::Sync for tapa_ir::vbin::SystemMap<K> where K: core::marker::Sync
+impl<K> core::marker::Unpin for tapa_ir::vbin::SystemMap<K> where K: core::marker::Unpin
+impl<K> core::marker::UnsafeUnpin for tapa_ir::vbin::SystemMap<K> where K: core::marker::UnsafeUnpin
+impl<K> core::panic::unwind_safe::RefUnwindSafe for tapa_ir::vbin::SystemMap<K> where K: core::panic::unwind_safe::RefUnwindSafe
+impl<K> core::panic::unwind_safe::UnwindSafe for tapa_ir::vbin::SystemMap<K> where K: core::panic::unwind_safe::UnwindSafe
+impl<T, U> core::convert::Into<U> for tapa_ir::vbin::SystemMap<K> where U: core::convert::From<T>
+pub fn tapa_ir::vbin::SystemMap<K>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_ir::vbin::SystemMap<K> where U: core::convert::Into<T>
+pub type tapa_ir::vbin::SystemMap<K>::Error = core::convert::Infallible
+pub fn tapa_ir::vbin::SystemMap<K>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_ir::vbin::SystemMap<K> where U: core::convert::TryFrom<T>
+pub type tapa_ir::vbin::SystemMap<K>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_ir::vbin::SystemMap<K>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_ir::vbin::SystemMap<K> where T: 'static + ?core::marker::Sized
+pub fn tapa_ir::vbin::SystemMap<K>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_ir::vbin::SystemMap<K> where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::SystemMap<K>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_ir::vbin::SystemMap<K> where T: ?core::marker::Sized
+pub fn tapa_ir::vbin::SystemMap<K>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_ir::vbin::SystemMap<K>
+pub fn tapa_ir::vbin::SystemMap<K>::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for tapa_ir::vbin::SystemMap<K> where T: for<'de> serde_core::de::Deserialize<'de>
+pub fn tapa_ir::vbin::number(&str, &str) -> core::result::Result<u64, alloc::string::String>
 pub mod tapa_ir::work_state
 pub struct tapa_ir::work_state::FlowSettings
 pub tapa_ir::work_state::FlowSettings::clock_period: core::option::Option<tapa_ir::clock::ClockPeriod>

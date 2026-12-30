@@ -5,26 +5,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use camino::Utf8Path;
 use flate2::Compression;
 use quick_xml::events::{BytesText, Event};
-use serde::Deserialize;
 
 use crate::error::Result;
 
 use super::slash_error;
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub(super) struct SystemMap {
-    shell_type: Option<String>,
-    pub platform: String,
-    #[serde(rename = "ClockFrequency")]
-    pub clock_hz: u64,
-}
-
-impl SystemMap {
-    pub fn shell_type(&self) -> &str {
-        self.shell_type.as_deref().unwrap_or("service")
-    }
-}
+pub(super) type SystemMap = tapa_ir::vbin::SystemMap<serde::de::IgnoredAny>;
 
 type Vbin = tar::Archive<Box<dyn Read>>;
 
@@ -65,9 +51,6 @@ fn visit_archive(
             let parsed: SystemMap = quick_xml::de::from_str(&xml).map_err(|error| {
                 slash_error(format!("cannot parse vbin system_map.xml: {error}"))
             })?;
-            if parsed.clock_hz == 0 {
-                return Err(slash_error("vbin ClockFrequency must be positive"));
-            }
             map = Some(parsed);
             visit(&mut entry, Some(&xml))?;
         } else {
@@ -213,7 +196,7 @@ mod tests {
     fn accepts_real_plain_and_gzip_vbins() {
         for name in ["vadd-plain.vbin", "vadd-gzip.vbin"] {
             let map = read_system_map(&fixture(name)).expect("read real-shaped vbin");
-            assert_eq!(map.platform, "Hardware");
+            assert_eq!(map.platform, tapa_ir::vbin::Platform::Hardware);
             assert_eq!(map.clock_hz, 300_000_000);
         }
     }
@@ -300,9 +283,11 @@ mod tests {
 
     #[test]
     fn rewrites_only_the_system_clock_as_one_value() {
-        let xml = r#"<SystemMap xmlns:s="urn:s"><Platform>Hardware</Platform>
-            <s:ClockFrequency>3<!--clock--><![CDATA[0]]>&#48;000000</s:ClockFrequency>
+        let xml = r#"<SystemMap xmlns:s="urn:s"><Platform> Hardware </Platform>
+            <s:ClockFrequency>0x<!--clock--><![CDATA[11e1a3]]>&#48;0</s:ClockFrequency>
             <Kernel><ClockFrequency>123</ClockFrequency></Kernel></SystemMap>"#;
+        let before: SystemMap = quick_xml::de::from_str(xml).expect("read system map");
+        assert_eq!(before.clock_hz, 300_000_000);
         let rewritten =
             rewrite_system_map(&format!("\u{feff}{xml}"), 210_526_315).expect("rewrite XML");
         assert!(rewritten.starts_with(b"\xef\xbb\xbf"));
