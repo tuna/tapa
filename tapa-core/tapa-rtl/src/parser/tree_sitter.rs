@@ -802,6 +802,7 @@ impl VerilogModule {
         direction: Direction,
         logical: &str,
         external: &str,
+        copied_type: Option<Node>,
     ) -> Result<(), ParseError> {
         let (lhs, rhs) = match direction {
             Direction::Input => (logical, external),
@@ -812,6 +813,13 @@ impl VerilogModule {
                 return Err(parse_failure(Some(&self.name), message));
             }
         };
+        // A second declaration of the same inline enum redefines its literals.
+        if copied_type.is_some_and(|ty| children_of(ty).any(|t| first_token(t) == "enum")) {
+            let message = format!(
+                "cannot alias inline enum pin `{logical}`. Declare its type with a named typedef"
+            );
+            return Err(parse_failure(Some(&self.name), message));
+        }
         let _ = writeln!(out, "assign {} = {};", ident(lhs), ident(rhs));
         Ok(())
     }
@@ -822,7 +830,8 @@ impl VerilogModule {
     /// Return a fresh name for a renamed input or output and `None` to keep a pin.
     /// A separate backing declaration keeps the sign inherited from its
     /// ports when they agree on the shared type. An ambiguous sign
-    /// on a renamed pin is an error.
+    /// on a renamed pin is an error. Use a named typedef for an enum
+    /// that needs both a physical and a local declaration.
     /// Parameters, internal declarations and procedural logic pass through
     /// verbatim, including initializers and unpacked arrays.
     pub fn with_port_aliases(
@@ -940,15 +949,14 @@ impl VerilogModule {
                     _ => storage,
                 };
                 let pin = ident(&alias);
-                replace(
-                    start..end,
-                    &format_args!("{direction} {physical} {pin}{unpacked}"),
-                );
+                let external = format_args!("{direction} {physical} {pin}{unpacked}");
+                replace(start..end, &external);
                 if !backed {
                     let suffix = &src[name.end_byte()..end];
                     let _ = writeln!(wires, "{storage} {}{suffix};", ident(logical));
                 }
-                self.bridge(&mut assigns, direction, logical, &alias)?;
+                let copied = ty.filter(|_| !backed);
+                self.bridge(&mut assigns, direction, logical, &alias, copied)?;
             }
             // Declare the logical pin after its port list, before even a
             // leading wire initializer can read it. Assignments can wait for

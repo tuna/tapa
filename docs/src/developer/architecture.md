@@ -1547,7 +1547,11 @@ stay unchanged. The packer bridges each renamed pin at the module
 boundary and reuses its storage. Both ends keep the element type and
 unpacked dimensions. An initializer stays on the original signal. A
 signed output keeps its sign when a wider parent consumes it, even when
-only the separate storage declaration supplies the sign.
+only the separate storage declaration supplies the sign. Copying an
+inline enum to the local signal would redeclare its literals, so the
+packer reports the affected pin. Use a named type instead. For example,
+put `typedef enum logic [1:0] {Idle, Busy} State;` in an included
+SystemVerilog header and declare the pin as `output State status`.
 When a separate net or variable declaration inherits `signed` from all
 its ports, the packer makes that sign explicit. Vivado and XSim can
 apply one port’s sign to an entire comma group, while Verilator and

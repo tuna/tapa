@@ -207,6 +207,21 @@ endmodule
     }
 
     #[test]
+    fn alias_requires_a_named_enum_type() {
+        let module = VerilogModule::parse(
+            "module M(input pkg::enum_t q, output enum logic [1:0] {Idle, Busy} a, b); endmodule",
+        )
+        .unwrap();
+        let rename = |pin| module.with_port_aliases(|name| (name == pin).then(|| "p".into()));
+        assert!(rename("q").unwrap().contains("pkg::enum_t q;"));
+        let message = rename("b").unwrap_err().to_string();
+        assert!(
+            message.contains("pin `b`") && message.contains("typedef"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn signed_alias_cannot_change_its_neighbors_sign() {
         for declaration in ["reg [7:0] a, q;", "reg unsigned [7:0] q;"] {
             let module = VerilogModule::parse(&format!(
