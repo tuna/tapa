@@ -30,11 +30,11 @@ pub fn control_inputs(
     for port in &task.ports {
         if port.cat.is_scalar() {
             inputs.push((tapa_ir::port::sanitize_array_name(&port.name), port.width));
-        } else if port.cat.is_mmap_like() {
+        } else if port.cat.is_mmap_like() && port.chan_count.is_some() {
             for lane in controls.kernel_arg_names(port, tapa_ir::Target::XilinxHls) {
                 inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
             }
-        } else if port.ring.is_some() {
+        } else if port.has_base_address() {
             let lane = controls.memory(&port.name);
             inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
         }
@@ -59,41 +59,27 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
     /// Index the physical task pins for memory and stream queries.
     #[must_use]
     pub fn interfaces(&self) -> Interfaces<'_> {
-        self.with_inputs(self.data_design(), None, |_| None)
-    }
-
-    pub(crate) fn with_inputs<'a>(
-        &'a self,
-        graph: &'a Design,
-        floorplan: Option<&'a tapa_ir::FloorplanResult>,
-        inputs: impl Fn(&str) -> Option<&'a [(String, u32)]>,
-    ) -> Interfaces<'a> {
         let design = self.design.borrow();
         let mut interfaces = Interfaces {
             design,
-            graph,
+            graph: self.data_design(),
             projection: self.flat_projection.as_ref(),
             distributed_control: self.supports_distributed_control(),
             control_s_axi: self.top_instantiates_control_s_axi(),
-            floorplan,
+            floorplan: None,
             declarations: Arc::new(PortDeclarations::of_tasks(&design.tasks)),
             modules: BTreeMap::new(),
         };
         for (name, rtl) in &self.module_map {
-            interfaces.insert(name, rtl, inputs(name));
+            interfaces.insert(name, rtl);
         }
         interfaces
     }
 }
 
 impl<'a> Interfaces<'a> {
-    pub(super) fn insert(
-        &mut self,
-        name: &'a str,
-        rtl: &'a VerilogModule,
-        inputs: Option<&'a [(String, u32)]>,
-    ) {
-        let header = ModulePorts::new(rtl, Some((name, self)), inputs);
+    pub(super) fn insert(&mut self, name: &'a str, rtl: &'a VerilogModule) {
+        let header = ModulePorts::new(rtl, Some((name, self)));
         self.modules.insert(name, header);
     }
 
@@ -116,11 +102,7 @@ pub struct ModulePorts<'a> {
 }
 
 impl<'a> ModulePorts<'a> {
-    pub fn new(
-        module: &'a VerilogModule,
-        source: Option<(&'a str, &Interfaces<'a>)>,
-        controls: Option<&'a [(String, u32)]>,
-    ) -> Self {
+    pub fn new(module: &'a VerilogModule, source: Option<(&'a str, &Interfaces<'a>)>) -> Self {
         let task = source.and_then(|(name, interfaces)| interfaces.design.tasks.get(name));
         // Match identifiers, retaining the first declaration's Verilog spelling.
         let by_name = module
@@ -144,34 +126,41 @@ impl<'a> ModulePorts<'a> {
             widths: tapa_rtl::port::Widths::new(&module.parameters),
             by_name,
         };
-        ports.pins = ports.resolve(controls);
+        let inputs = source.and_then(|(name, interfaces)| {
+            let graph = interfaces.graph;
+            let upper = graph.tasks.get(name)?;
+            if upper.level != tapa_ir::TaskLevel::Upper
+                || upper.synth == tapa_ir::SynthTarget::Ignore
+                || (name == graph.top && interfaces.control_s_axi)
+            {
+                return None;
+            }
+            // Partial headers need not enumerate every channel of a sparse hmap.
+            let addresses: u64 = upper
+                .ports
+                .iter()
+                .filter(|p| p.cat.is_mmap_like())
+                .map(|p| u64::from(p.kernel_arg_count()))
+                .sum();
+            (addresses > 0 && addresses <= module.ports.len() as u64).then(|| {
+                if interfaces.projection.is_none() {
+                    control_inputs(upper, &ports.controls)
+                } else {
+                    control_inputs(upper, &upper.control_names(crate::task_target(graph, name)))
+                }
+            })
+        });
+        ports.pins = ports.resolve(inputs);
         ports
     }
 
-    fn resolve(&self, controls: Option<&'a [(String, u32)]>) -> HlsPins<'a> {
+    fn resolve(&self, controls: Option<Vec<(String, u32)>>) -> HlsPins<'a> {
         use tapa_ir::TaskLevel::Lower;
         let module = self.module;
         let reported = module
             .fifos
             .values()
             .flat_map(|fifo| tapa_protocol::fifo_signals(&fifo.primary, &fifo.peek, fifo.writes));
-        if let Some(leaf) = module.leaf_ports.as_ref().filter(|_| controls.is_none()) {
-            return HlsPins::from_report(&leaf.scalars, &leaf.memories, reported);
-        }
-        // An upper shell can project its addresses onto physical inputs.
-        // A control slave owns all its scalar and address pins instead.
-        let leaf = self.task.is_some_and(|t| t.level == Lower);
-        let task = self
-            .task
-            .filter(|_| controls.is_none() && (leaf || !module.has_control_s_axi(self.task)));
-        let direct = task.into_iter().flat_map(|t| &t.ports).filter_map(|p| {
-            let memory = leaf && p.cat == tapa_ir::ArgCategory::Mmap;
-            (memory || p.cat.is_scalar()).then_some((p.name.as_str(), memory))
-        });
-        let projected = controls
-            .unwrap_or_default()
-            .iter()
-            .map(|(name, _)| (name.as_str(), false));
         let physical = module.ports.iter().map(|pin| {
             let dir = match pin.direction {
                 Direction::Input => Some(PortDir::Input),
@@ -186,7 +175,33 @@ impl<'a> ModulePorts<'a> {
             let source = &self.task?.ports;
             Some(source.subslice_range(std::slice::from_ref(port))?.start)
         };
-        HlsPins::with_fifos(direct.chain(projected), physical, order, reported)
+        if let Some(inputs) = controls {
+            return HlsPins::with_controls(
+                inputs.into_iter().map(|(name, _)| {
+                    match self.by_name.get_key_value(name.as_str()) {
+                        Some((&pin, _)) => Cow::Borrowed(pin),
+                        None => Cow::Owned(name),
+                    }
+                }),
+                physical,
+                order,
+                reported,
+            );
+        }
+        if let Some(leaf) = &module.leaf_ports {
+            return HlsPins::from_report(&leaf.scalars, &leaf.memories, reported);
+        }
+        // An upper shell can project its addresses onto physical inputs.
+        // A control slave owns all its scalar and address pins instead.
+        let leaf = self.task.is_some_and(|t| t.level == Lower);
+        let task = self
+            .task
+            .filter(|_| leaf || !module.has_control_s_axi(self.task));
+        let direct = task.into_iter().flat_map(|t| &t.ports).filter_map(|p| {
+            let memory = leaf && p.cat == tapa_ir::ArgCategory::Mmap;
+            (memory || p.cat.is_scalar()).then_some((p.name.as_str(), memory))
+        });
+        HlsPins::with_fifos(direct, physical, order, reported)
     }
 
     fn stream_declaration<'b>(
@@ -246,7 +261,7 @@ impl<'a> ModulePorts<'a> {
 
     /// A named port connection keeps the source spelling. Control slave
     /// outputs can instead be internal wires.
-    pub fn scalar_name(&self, name: &str) -> Option<&'a str> {
+    pub fn scalar_name(&self, name: &str) -> Option<&str> {
         let pin = self.pins.scalar(name)?;
         Some(self.pin(pin).map_or(pin, |p| p.name.as_str()))
     }

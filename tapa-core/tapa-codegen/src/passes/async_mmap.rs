@@ -417,7 +417,7 @@ mod tests {
     #[track_caller]
     fn bridge(source: &str) -> Option<Bridge> {
         let module = parse_module(source);
-        let pins = ModulePorts::new(&module, None, None);
+        let pins = ModulePorts::new(&module, None);
         Bridge::from_fifo(&pins, "mem", 512, None).unwrap()
     }
 
@@ -567,7 +567,7 @@ mod tests {
         );
         for _ in 0..2 {
             let mut ports = Vec::new();
-            let pins = ModulePorts::new(&module, None, None);
+            let pins = ModulePorts::new(&module, None);
             let bridge =
                 Bridge::from_fifo(&pins, "mem", 128, Some(("chan", "chan_offset", &mut ports)))
                     .unwrap()
@@ -600,7 +600,7 @@ mod tests {
              ); endmodule",
         );
         let mut ports = Vec::new();
-        let pins = ModulePorts::new(&module, None, None);
+        let pins = ModulePorts::new(&module, None);
         let bridge =
             Bridge::from_fifo(&pins, "mem", 128, Some(("chan", "chan_offset", &mut ports)))
                 .unwrap()

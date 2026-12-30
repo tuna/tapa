@@ -48,7 +48,6 @@ pub fn render_rtl(
     let graph = state.data_design();
     template::check_bindings(graph)?;
     let mut shells = Vec::new();
-    let mut signatures = std::collections::BTreeMap::new();
     for (name, task) in &graph.tasks {
         // Check wire shapes before building custom RTL shells.
         for port in tapa_ir::port::kernel_ports(&task.ports) {
@@ -74,30 +73,12 @@ pub fn render_rtl(
             let shell = template::task_shell(name, task)?;
             artifacts.add_template(name, shell.emit()?)?;
             shells.push((name.as_str(), shell.inner));
-        } else if task.level == TaskLevel::Upper
-            && !(name == &graph.top && state.top_instantiates_control_s_axi())
-        {
-            let Some(module) = state.module_map.get(name) else {
-                continue;
-            };
-            // Partial headers need not enumerate every channel of a sparse hmap.
-            let addresses: u64 = task
-                .ports
-                .iter()
-                .filter(|p| p.cat.is_mmap_like())
-                .map(|p| u64::from(p.kernel_arg_count()))
-                .sum();
-            if addresses > 0 && addresses <= module.ports.len() as u64 {
-                let controls = task.control_names(task_target(graph, name));
-                signatures.insert(name.as_str(), state::control_inputs(task, &controls));
-            }
         }
     }
-    let mut interfaces = state.with_inputs(graph, candidate, |name| {
-        signatures.get(name).map(Vec::as_slice)
-    });
+    let mut interfaces = state.interfaces();
+    interfaces.floorplan = candidate;
     for (name, rtl) in &shells {
-        interfaces.insert(name, rtl, None);
+        interfaces.insert(name, rtl);
     }
     let (tasks, views) = interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))?;
     for (name, connections) in tasks {

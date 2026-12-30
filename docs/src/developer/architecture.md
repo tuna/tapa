@@ -421,6 +421,9 @@ keeps its declared pin when its name merely resembles a memory offset or
 FIFO signal. When a master declares both direct address pins, codegen and
 cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
 
+Floorplanning and RTL generation project the same upper address inputs
+before resolving HLS aliases.
+
 HLS can add a numeric suffix to disambiguate an offset. It allocates
 names case-insensitively in signature order, repeating or numbering
 `_r` as needed. A leaf's direct memory claims two names in turn, one

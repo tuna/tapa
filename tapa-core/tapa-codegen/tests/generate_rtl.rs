@@ -1738,7 +1738,7 @@ fn test_generate_rtl_control_launch_packs_direct_mmap_offset() {
     let top = rtl_file(&manifest, "top.v");
     top.assert_contains(&[
         ".WIDTH(66)",
-        "assign __tapa_ctl_reader_0__field0 = mem_offset;",
+        "assign __tapa_ctl_reader_0__field0 = mem_offset_r;",
         ".in_data({__tapa_ctl_reader_0__field0, __tapa_ctl_release, __tapa_ctl_start})",
         ".out_data({__tapa_i0_data_offset, __tapa_ctl_reader_0__release, \
             __tapa_ctl_reader_0__start})",
@@ -1822,7 +1822,7 @@ fn direct_axi_state_with(element_width: u32, reader_src: &str) -> TopologyWithRt
     prepare(
         hls([top, reader]),
         &[
-            &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset"]),
+            &module_src("top", &[HANDSHAKE, "input wire [63:0] mem_offset_r"]),
             reader_src,
         ],
     )

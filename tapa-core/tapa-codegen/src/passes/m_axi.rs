@@ -317,7 +317,7 @@ mod tests {
         let conn = &connection(state);
         let mut module = empty_module("top");
         let source = empty_module("source");
-        let pins = ModulePorts::new(&source.inner, None, None);
+        let pins = ModulePorts::new(&source.inner, None);
         let wires = WireNames {
             prefix: "__tapa_".into(),
             ..WireNames::default()

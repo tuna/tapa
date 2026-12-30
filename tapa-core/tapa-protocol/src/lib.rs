@@ -692,7 +692,7 @@ impl InputNames<'_> {
 pub struct HlsPins<'a> {
     reported_fifos: HashMap<String, bool>,
     aliases: BTreeSet<&'a str>,
-    scalars: BTreeMap<&'a str, Option<&'a str>>,
+    scalars: BTreeMap<Cow<'a, str>, Option<&'a str>>,
     fifos: BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
     logical_fifos: BTreeMap<&'a str, &'a str>,
     renamed: Vec<&'a str>,
@@ -722,7 +722,8 @@ impl<'a> HlsPins<'a> {
     ) -> Self {
         let mut pins = Self::default();
         for (name, pin) in scalars {
-            pins.bind_scalar(name, pin);
+            pins.scalars.insert(Cow::Borrowed(name), Some(pin));
+            pins.aliases.extend((name != pin).then_some(pin.as_str()));
         }
         for (name, (bus, offset)) in memories {
             pins.memories.insert(name, (bus, Some(offset)));
@@ -755,6 +756,44 @@ impl<'a> HlsPins<'a> {
     /// Reported pins take precedence over name inference.
     pub fn with_fifos(
         parameters: impl Iterator<Item = (&'a str, bool)> + Clone,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
+        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+        reported: impl Iterator<Item = (String, StreamPort, bool)>,
+    ) -> Self {
+        let mut pins = Self::default();
+        for (name, memory) in parameters.clone() {
+            if memory {
+                pins.memories.insert(name, (name, None));
+            } else {
+                pins.scalars.insert(Cow::Borrowed(name), None);
+            }
+        }
+        pins.resolve(parameters, ports, fifo_order, reported)
+    }
+
+    /// Resolve a generated upper signature whose input names are temporary.
+    pub fn with_controls(
+        controls: impl IntoIterator<Item = Cow<'a, str>>,
+        ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
+        fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
+        reported: impl Iterator<Item = (String, StreamPort, bool)>,
+    ) -> Self {
+        let controls: Vec<_> = controls.into_iter().collect();
+        let mut pins = Self::default();
+        for name in &controls {
+            pins.scalars.insert(name.clone(), None);
+        }
+        pins.resolve(
+            controls.iter().map(|name| (name.as_ref(), false)),
+            ports,
+            fifo_order,
+            reported,
+        )
+    }
+
+    fn resolve<'s>(
+        mut self,
+        parameters: impl Iterator<Item = (&'s str, bool)> + Clone,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)> + Clone,
         fifo_order: impl Fn(&str, Option<&str>, bool) -> Option<usize>,
         reported: impl Iterator<Item = (String, StreamPort, bool)>,
@@ -803,7 +842,7 @@ impl<'a> HlsPins<'a> {
                 None => (stem, None),
             })
         };
-        let (mut pins, buses) = Self::index(parameters.clone(), ports.clone(), collision);
+        let buses = self.index(ports.clone(), collision);
         let is_fifo = |base: &str, writes| {
             fifo_is_peek(base, writes, |name, index| {
                 fifo_order(name, index, writes).is_some()
@@ -826,21 +865,22 @@ impl<'a> HlsPins<'a> {
                     .is_some_and(|bus| declared(&sorted, bus, "_ARADDR", PortDir::Output))
         };
         let mut inputs = InputNames::default();
-        if !pins.memories.is_empty() || pins.scalars.values().any(Option::is_none) {
-            pins.bind_buses(parameters.clone(), buses, &mut inputs);
-            pins.bind_ordered(parameters.clone(), ports.clone(), &mut inputs);
+        if !self.memories.is_empty() || self.scalars.values().any(Option::is_none) {
+            self.bind_buses(parameters.clone(), buses, &mut inputs);
+            self.bind_ordered(parameters.clone(), ports.clone(), &mut inputs);
         }
         for (name, _) in parameters.filter(|&(_, memory)| !memory) {
-            let alias = match pins.scalars[name] {
+            let alias = match self.scalars[name] {
                 Some(pin) if pin != name => Some(pin),
                 Some(_) if master_pin(name) || fifo_pin(name) => {
-                    pins.renamed_scalar(name, &mut inputs)
+                    self.renamed_scalar(name, &mut inputs)
                 }
                 Some(_) => continue,
-                None => pins.scalar_alias(name, &mut inputs),
+                None => self.scalar_alias(name, &mut inputs),
             };
             let Some(alias) = alias else { continue };
-            pins.bind_scalar(name, alias);
+            *self.scalars.get_mut(name).unwrap() = Some(alias);
+            self.aliases.extend((name != alias).then_some(alias));
             for writes in [false, true] {
                 let group = stream_ports(writes);
                 if !is_fifo(name, writes) || complete(name, group) {
@@ -850,28 +890,29 @@ impl<'a> HlsPins<'a> {
                     numbered(base, name) && !is_fifo(base, writes) && complete(base, group)
                 });
                 if let Some(base) = unique(candidates) {
-                    pins.fifos.insert(name, (base, Some(base)));
+                    // The logical stem is the prefix of this numbered physical group.
+                    self.fifos.insert(&base[..name.len()], (base, Some(base)));
                 }
             }
         }
         // A numbered group renames both interfaces. Keep the first
         // logical name in map order if a header has competing aliases.
-        for (&logical, &(physical, peek)) in &pins.fifos {
+        for (&logical, &(physical, peek)) in &self.fifos {
             if peek == Some(physical) {
-                pins.logical_fifos.entry(physical).or_insert(logical);
+                self.logical_fifos.entry(physical).or_insert(logical);
             }
         }
-        pins.reported_fifos = reported;
-        pins
+        self.reported_fifos = reported;
+        self
     }
 
     // HLS may move an argument to the exact spelling of a later one.
     // Match related scalar and address pins in declaration order.
-    fn bind_ordered(
+    fn bind_ordered<'s>(
         &mut self,
-        parameters: impl Iterator<Item = (&'a str, bool)>,
+        parameters: impl Iterator<Item = (&'s str, bool)>,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)>,
-        inputs: &mut InputNames<'a>,
+        inputs: &mut InputNames<'s>,
     ) {
         // Exact names survive unless an earlier argument already took
         // the case-insensitive spelling.
@@ -879,9 +920,8 @@ impl<'a> HlsPins<'a> {
             self.scalars.get(name).is_some_and(Option::is_some)
                 && (!inputs.repeated.contains_key(name) || alias_stem(name).is_none())
         };
-        // Keep the two declaration orders in one list per stem, with
-        // unresolved arguments after the input pins. A single alias needs
-        // exactly two entries.
+        // Keep the physical and logical declaration orders together.
+        // Only a complete group supplies an ordered assignment.
         let mut groups = BTreeMap::new();
         // An explicit address takes precedence over any _r candidate.
         let mut offsets = BTreeMap::new();
@@ -890,11 +930,10 @@ impl<'a> HlsPins<'a> {
                 offsets.insert(bus, pin);
             }
             if let Some(stem) = alias_stem(pin).filter(|_| !fixed(pin)) {
-                let (count, entries, _) = groups
+                let (_, entries, _) = groups
                     .entry(stem)
-                    .or_insert_with(|| (0, Vec::with_capacity(2), false));
-                *count += 1;
-                entries.push(pin);
+                    .or_insert_with(|| (0, Vec::with_capacity(1), false));
+                entries.push((pin, pin));
             }
         }
         for (name, memory) in parameters {
@@ -903,17 +942,19 @@ impl<'a> HlsPins<'a> {
                 continue;
             }
             let stem = alias_stem(name).unwrap_or(name);
-            if let Some((_, entries, mixed)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
+            if let Some((count, entries, mixed)) = groups.get_mut(stem).filter(|_| !fixed(name)) {
                 *mixed |= memory;
-                entries.push(name);
+                if let Some((_, key)) = entries.get_mut(*count) {
+                    *key = name;
+                }
+                *count += 1;
             }
         }
         for (count, entries, mixed) in groups.into_values() {
-            let (pins, names) = entries.split_at(count);
-            if names.len() != count {
+            if entries.len() != count {
                 continue;
             }
-            let pairs = names.iter().copied().zip(pins.iter().copied());
+            let pairs = entries.iter().map(|&(pin, key)| (key, pin));
             // A master's usual _r input can be another memory's address.
             // Bind a complete group of addresses in declaration order.
             if count > 1
@@ -937,7 +978,7 @@ impl<'a> HlsPins<'a> {
                     .and_then(suffix_count)
                     .is_some_and(|n| n >= minimum)
             });
-            if !fits || mixed && self.inputs_resolve(names, inputs) {
+            if !fits || mixed && self.inputs_resolve(pairs.clone().map(|(name, _)| name), inputs) {
                 continue;
             }
             for (name, pin) in pairs {
@@ -950,15 +991,18 @@ impl<'a> HlsPins<'a> {
 
     // Reserve aliases in order. A scalar named for a control pin needs
     // its own alias before a mixed group can be considered complete.
-    fn inputs_resolve(&mut self, names: &[&str], inputs: &mut InputNames<'a>) -> bool {
-        let bound = names.iter().all(|&name| {
+    fn inputs_resolve<'s>(
+        &mut self,
+        mut names: impl Iterator<Item = &'s str> + Clone,
+        inputs: &mut InputNames<'_>,
+    ) -> bool {
+        let bound = names.clone().all(|name| {
             !matches!(self.scalars.get(name), Some(None))
                 || self
                     .scalar_alias(name, inputs)
                     .is_some_and(|pin| self.aliases.insert(pin))
         }) && names
-            .iter()
-            .all(|&name| !self.memories.contains_key(name) || self.memory_offset(name).is_some());
+            .all(|name| !self.memories.contains_key(name) || self.memory_offset(name).is_some());
         self.aliases.clear();
         bound
     }
@@ -967,17 +1011,17 @@ impl<'a> HlsPins<'a> {
     // memories claim a bus followed by an address, each of which can
     // collide with an earlier declaration independently. Consume each
     // master once so its name cannot also select a later argument.
-    fn bind_buses(
+    fn bind_buses<'s>(
         &mut self,
-        parameters: impl Iterator<Item = (&'a str, bool)>,
+        parameters: impl Iterator<Item = (&'s str, bool)>,
         mut buses: BTreeSet<&'a str>,
-        inputs: &mut InputNames<'a>,
+        inputs: &mut InputNames<'s>,
     ) {
         // Key each spelling by its case-folded stem and trailing _r count.
         // Each occupied slot points to its next candidate. Advance it on
         // each visit because that candidate is now taken or will be claimed.
         let mut taken = HashMap::with_capacity(self.scalars.len() + 2 * self.memories.len());
-        let mut claim = |name: &'a str| {
+        let mut claim = |name: &'s str| {
             let mut stem = Cow::Borrowed(name.trim_end_matches("_r"));
             if stem.bytes().any(|b| b.is_ascii_uppercase()) {
                 let key = stem.to_mut();
@@ -1018,31 +1062,22 @@ impl<'a> HlsPins<'a> {
                 });
             if let Some(bus) = bus {
                 let offset = self.unclaimed_alias(inputs.candidate(name, address));
-                self.memories.insert(name, (bus, offset));
+                *self.memories.get_mut(name).unwrap() = (bus, offset);
             }
         }
     }
 
-    // Reserve each logical name before indexing the physical declarations.
     fn index(
-        parameters: impl Iterator<Item = (&'a str, bool)>,
+        &mut self,
         ports: impl Iterator<Item = (&'a str, Option<PortDir>)>,
         collision: impl Fn(&'a str) -> Option<(&'a str, Option<&'a str>)>,
-    ) -> (Self, BTreeSet<&'a str>) {
-        let mut pins = Self::default();
-        for (name, memory) in parameters {
-            if memory {
-                pins.memories.insert(name, (name, None));
-            } else {
-                pins.scalars.insert(name, None);
-            }
-        }
+    ) -> BTreeSet<&'a str> {
         let mut buses = BTreeSet::new();
         for (name, dir) in ports {
             // An ARADDR output belongs to the master even when a scalar
             // requested the same name. A scalar input alone proves nothing.
-            if !pins.memories.is_empty()
-                && (dir == Some(PortDir::Output) || !pins.scalars.contains_key(name))
+            if !self.memories.is_empty()
+                && (dir == Some(PortDir::Output) || !self.scalars.contains_key(name))
             {
                 buses.extend(
                     name.strip_prefix(M_AXI_PREFIX)
@@ -1050,24 +1085,24 @@ impl<'a> HlsPins<'a> {
                 );
             }
             if dir == Some(PortDir::Input) && alias_stem(name).is_some() {
-                pins.renamed.push(name);
+                self.renamed.push(name);
             }
             if let Some(pair) = collision(name) {
                 for id in std::iter::once(pair.0).chain(pair.1) {
-                    pins.fifos.insert(id, pair);
+                    self.fifos.insert(id, pair);
                 }
             }
-            if let Some(slot) = pins.scalars.get_mut(name) {
+            if let Some(slot) = self.scalars.get_mut(name) {
                 if !task_handshake().any(|pin| pin == name) {
                     slot.get_or_insert(name);
                 }
             }
         }
-        pins.renamed.sort_unstable();
-        (pins, buses)
+        self.renamed.sort_unstable();
+        buses
     }
 
-    fn scalar_alias(&self, name: &str, inputs: &mut InputNames<'a>) -> Option<&'a str> {
+    fn scalar_alias(&self, name: &str, inputs: &mut InputNames<'_>) -> Option<&'a str> {
         let count = inputs.repeated.get(name).copied().filter(|&n| n > 1);
         let mut probe = |n| self.unclaimed_alias(inputs.candidate(name, n));
         if let Some(pin) = count.and_then(&mut probe).or_else(|| probe(1)) {
@@ -1085,7 +1120,7 @@ impl<'a> HlsPins<'a> {
     }
 
     /// A scalar shadowing a protocol pin skips each declared scalar spelling.
-    fn renamed_scalar(&self, name: &str, inputs: &mut InputNames<'a>) -> Option<&'a str> {
+    fn renamed_scalar(&self, name: &str, inputs: &mut InputNames<'_>) -> Option<&'a str> {
         let key = inputs.candidate(name, 1);
         while self.scalar(key).is_some() {
             key.push_str("_r");
@@ -1114,16 +1149,11 @@ impl<'a> HlsPins<'a> {
         unique(inputs.filter(|pin| self.scalar(pin).is_none() && numbered(pin, alias)))
     }
 
-    fn bind_scalar(&mut self, name: &'a str, pin: &'a str) {
-        self.scalars.insert(name, Some(pin));
-        self.aliases.extend((pin != name).then_some(pin));
-    }
-
     /// For a shared spelling, the logical argument takes precedence.
-    pub fn scalar(&self, name: &str) -> Option<&'a str> {
+    pub fn scalar(&self, name: &str) -> Option<&str> {
         self.scalars
             .get_key_value(name)
-            .map(|(&logical, &physical)| physical.unwrap_or(logical))
+            .map(|(logical, &physical)| physical.unwrap_or_else(|| logical.as_ref()))
             .or_else(|| self.aliases.get(name).copied())
     }
 

@@ -537,7 +537,7 @@ mod tests {
         ); endmodule";
         let bind = |extra: &str, width, cat| {
             let rtl = parse_module(&header.replace("data_TLAST", &format!("data_TLAST{extra}")));
-            let source = ModulePorts::new(&rtl, None, None);
+            let source = ModulePorts::new(&rtl, None);
             let mut mm = MutableModule::from_parsed(rtl.clone());
             let stream = serde_json::from_value(port(cat, "data", "T", width)).unwrap();
             axis_adapter(&mut mm.declarations(), &source, ("data", "data"), &stream)

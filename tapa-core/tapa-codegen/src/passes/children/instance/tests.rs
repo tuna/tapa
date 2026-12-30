@@ -34,10 +34,10 @@ fn check_instance(
     let parent_rtl = parent.map(parse);
     let parent = parent_rtl
         .as_ref()
-        .map(|module| ModulePorts::new(module, None, None));
+        .map(|module| ModulePorts::new(module, None));
     let ports = child_rtl
         .as_ref()
-        .map(|module| ModulePorts::new(module, None, None));
+        .map(|module| ModulePorts::new(module, None));
     let wires = WireNames {
         prefix: "__tapa_".into(),
         ..WireNames::default()
@@ -337,9 +337,7 @@ mod direct_offsets;
 fn direct_mmap_offset_port_follows_naming_fixture() {
     direct_offsets::check(|base, rtl| {
         let module = rtl.map(|s| VerilogModule::parse(s).unwrap());
-        let ports = module
-            .as_ref()
-            .map(|module| ModulePorts::new(module, None, None));
+        let ports = module.as_ref().map(|module| ModulePorts::new(module, None));
         let (_, Some(pin)) = async_mmap::mmap_offset(ports.as_ref(), base, Mmap, false) else {
             panic!("plain mmap must use a direct offset");
         };
