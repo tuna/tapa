@@ -263,10 +263,12 @@ impl SimRunner for VerilatorRunner {
             .args(["--prefix", &model, "--Mdir"])
             .arg(output)
             .args(["driver/tb.sv", "--exe", "tb.cpp", "-LDFLAGS"])
-            .arg(&self.dpi_lib);
+            // Keep the path out of Make syntax. The recipe shell expands it once.
+            .arg(r#""$$TAPA_DPI_LIBRARY""#);
         run_status(&mut build, work)?;
         let output = work.join(output);
         let mut make = Command::new("make");
+        make.env("TAPA_DPI_LIBRARY", &self.dpi_lib);
         make.args(["-j", &num_cpus_str(), "-f", &format!("{model}.mk"), &model]);
         run_status(&mut make, &output)?;
 

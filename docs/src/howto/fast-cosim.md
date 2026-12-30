@@ -147,8 +147,8 @@ dpi=/absolute/path/to/libfrt_dpi_verilator.so
   unset VERILATOR_BIN
   verilator --cc --top-module tb_VecAdd --prefix VVecAdd --Mdir ../obj_dir \
     --no-timing --unroll-count 0 -Wno-fatal -Iinclude -y ip ./*.v "$cosim/tb.sv" \
-    --exe ../tb.cpp -LDFLAGS "$dpi" &&
-  make -C ../obj_dir -f VVecAdd.mk VVecAdd &&
+    --exe ../tb.cpp -LDFLAGS '"$$TAPA_DPI_LIBRARY"' &&
+  TAPA_DPI_LIBRARY="$dpi" make -C ../obj_dir -f VVecAdd.mk VVecAdd &&
   TAPA_DPI_CONFIG="$cosim/dpi_config.json" ../obj_dir/VVecAdd
 )
 ```

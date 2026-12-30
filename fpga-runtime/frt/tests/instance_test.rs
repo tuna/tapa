@@ -463,10 +463,10 @@ fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<()
     if xsim {
         return run_xsim_testbench(spec, ctx, "");
     }
-    let runner = VerilatorRunner {
-        dpi_lib: ensure_dpi_lib_built("verilator"),
-    };
     let dir = tempfile::tempdir().expect("testbench directory");
+    let dpi_lib = dir.path().join("DPI #1.so");
+    std::os::unix::fs::symlink(ensure_dpi_lib_built("verilator"), &dpi_lib).expect("DPI link");
+    let runner = VerilatorRunner { dpi_lib };
     // Even an empty executable with a newer timestamp can satisfy make.
     let stale = dir.path().join("obj_dir");
     std::fs::create_dir_all(&stale).expect("old build");
