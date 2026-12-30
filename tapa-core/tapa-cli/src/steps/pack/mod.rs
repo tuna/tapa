@@ -267,30 +267,32 @@ fn pack_hls_zip(args: &PackArgs, ctx: &CliContext, state: WorkState) -> Result<(
     let rtl_dir = work_dir.join("rtl");
     check_routes(&state.graph, state.floorplan.as_ref())?;
     require_rtl(&rtl_dir, state.graph.target)?;
-    Replacements::stage(work_dir, &rtl_dir, &state.graph, Some(&args.custom_rtl))?.publish()?;
+    let staged = Replacements::stage(work_dir, &rtl_dir, &state.graph, Some(&args.custom_rtl))?;
     let output_path = args.output_path("zip");
-    let rtl_dir = fs_err::canonicalize(rtl_dir)?;
-    write_zip(&output_path, |z, destination| {
-        add_dir_to_zip(z, &rtl_dir, "rtl", destination)?;
-        let report = work_dir.join("report.yaml");
-        if report.is_file() {
-            add_synthesis_report(z, &report)?;
-        }
-        add_state_entry(z, &stamp_cosim_port_metadata(state))?;
+    let rtl_dir = fs_err::canonicalize(&rtl_dir)?;
+    staged.pack(|| {
+        write_zip(&output_path, |z, destination| {
+            add_dir_to_zip(z, &rtl_dir, "rtl", destination)?;
+            let report = work_dir.join("report.yaml");
+            if report.is_file() {
+                add_synthesis_report(z, &report)?;
+            }
+            add_state_entry(z, &stamp_cosim_port_metadata(state))?;
 
-        for (rpt, name) in collect_hls_reports(work_dir, |path| {
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|n| n.ends_with("_csynth.rpt"))
-        })? {
-            // Preserve non-UTF-8 reports verbatim.
-            let bytes = match String::from_utf8(fs_err::read(rpt)?) {
-                Ok(text) => tapa_xilinx::normalize_hls_report_text(&text).into_bytes(),
-                Err(error) => error.into_bytes(),
-            };
-            add_zip_entry(z, &name, &bytes)?;
-        }
-        Ok(())
+            for (rpt, name) in collect_hls_reports(work_dir, |path| {
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.ends_with("_csynth.rpt"))
+            })? {
+                // Preserve non-UTF-8 reports verbatim.
+                let bytes = match String::from_utf8(fs_err::read(rpt)?) {
+                    Ok(text) => tapa_xilinx::normalize_hls_report_text(&text).into_bytes(),
+                    Err(error) => error.into_bytes(),
+                };
+                add_zip_entry(z, &name, &bytes)?;
+            }
+            Ok(())
+        })
     })
 }
 

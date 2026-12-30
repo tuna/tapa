@@ -263,7 +263,9 @@ are managed by the compiler and may be overwritten.
   upper task's HLS module with its connected implementation. Other files
   sharing a filename must have identical contents. A conflict leaves the
   previous RTL tree in place. `tapa pack --custom-rtl` applies the requested
-  overlays here.
+  overlays here. A failed ZIP or XO build restores the replaced files
+  and removes newly added overlays. Once the XO is published, a later
+  error building an AI Engine sidecar leaves the overlays in place.
 - **`tapa.json`** carries the task graph and compilation settings between
   stages. Keep it with the rest of the work directory and do not edit it
   manually. If TAPA reports an incompatible version, rerun `tapa analyze`.

@@ -69,6 +69,11 @@ planner invokes the external CBC solver directly. For `--run-impl` or
 `tapa pack` gathers generated RTL, metadata and accepted custom RTL
 overlays. For XO and SLASH packages, it reads the saved part and clock
 before copying replacements. IP generation uses those settings.
+The packer checks the staged bytes and installs them under their final
+names so custom Tcl sees the original directory. It keeps hard links to
+replaced files beside the resolved RTL tree until the ZIP or XO is
+published. On a packaging error, it restores those files and removes
+new overlays. If restoration fails, the error names the backup directory.
 The packer stages regular files with buffered writes, preserves permissions
 and leaves files already in place untouched, including hard links on Unix.
 

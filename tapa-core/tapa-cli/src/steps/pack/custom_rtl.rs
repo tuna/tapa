@@ -15,8 +15,6 @@ use crate::steps::synth::rtl_codegen::{template_ports, Templates};
 /// The last staged copy per destination and its original source path.
 pub(super) struct Replacements<'a> {
     rtl_dir: &'a Path,
-    generated: PathBuf,
-    templates: Templates<'a>,
     files: BTreeMap<PathBuf, (PathBuf, tempfile::TempPath)>,
 }
 
@@ -24,7 +22,7 @@ impl<'a> Replacements<'a> {
     pub(super) fn stage(
         work_dir: &Path,
         rtl_dir: &'a Path,
-        design: &'a tapa_ir::Design,
+        design: &tapa_ir::Design,
         paths: Option<&[PathBuf]>,
     ) -> Result<Self> {
         let templates = paths.map(|_| template_ports(design)).unwrap_or_default();
@@ -43,23 +41,20 @@ impl<'a> Replacements<'a> {
             let temp = tempfile::NamedTempFile::new_in(rtl_dir)?.into_temp_path();
             tapa_xilinx::copy_file(&src, &temp)?;
             check_custom_rtl_format(&src, &temp, &generated, &templates);
-            let slot = staged.entry(dest);
-            let (source, target) = (src.display(), slot.key().display());
-            if matches!(slot, std::collections::btree_map::Entry::Occupied(_))
-                || slot.key().try_exists()?
-            {
+            let (source, target) = (src.display(), dest.display());
+            if staged.contains_key(&dest) || dest.try_exists()? {
                 log::info!("custom-rtl: using {source} for {target}");
             } else {
                 log::info!("custom-rtl: added {target} from {source}");
             }
-            slot.insert_entry((src, temp));
+            staged.insert(dest, (src, temp));
         }
-        Ok(Self {
+        let selected = Self {
             rtl_dir,
-            generated,
-            templates,
             files: staged,
-        })
+        };
+        warn_unimplemented_templates(&templates, &generated, &selected);
+        Ok(selected)
     }
 
     pub(super) fn source<'s>(&'s self, destination: &'s Path) -> (&'s Path, &'s Path) {
@@ -85,24 +80,72 @@ impl<'a> Replacements<'a> {
         Ok(paths)
     }
 
-    pub(super) fn publish(self) -> Result<()> {
-        for (dest, (_, temp)) in self.files {
-            temp.persist(dest).map_err(|e| e.error)?;
+    /// Expose the selected files under their final names for the tool
+    /// and keep them there only if it publishes the package.
+    pub(super) fn pack<T>(self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.files.is_empty() {
+            return write();
         }
-        warn_unimplemented_templates(&self.templates, &self.generated, self.rtl_dir);
-        Ok(())
+        // Custom Tcl can refer to the real RTL path. Retain each original
+        // outside that tree until the package is complete.
+        let root = fs_err::canonicalize(self.rtl_dir)?;
+        let backup = tempfile::tempdir_in(root.parent().unwrap_or(&root))?;
+        let mut applied = Vec::new();
+        let result = (|| {
+            for (dest, (_, temp)) in self.files {
+                let copy = backup.path().join(dest.file_name().expect("custom file"));
+                let original = match std::fs::hard_link(&dest, &copy) {
+                    Ok(()) => Some(copy),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(CliError::Codegen(format!(
+                            "cannot preserve RTL `{}` before replacement: {error}",
+                            dest.display()
+                        )))
+                    }
+                };
+                temp.persist(&dest).map_err(|e| e.error)?;
+                applied.push((dest, original));
+            }
+            write()
+        })();
+        if let Err(failure) = &result {
+            // A script may already have deleted a newly created file.
+            // Try every restoration even when one path cannot be restored.
+            let mut failed = None;
+            for (dest, original) in applied {
+                let restored = match original {
+                    Some(path) => fs_err::rename(path, dest),
+                    None => tapa_xilinx::tools::remove_stale_output(dest),
+                };
+                if let Err(error) = restored {
+                    failed = Some(error);
+                }
+            }
+            if let Some(error) = failed {
+                return Err(CliError::Codegen(format!(
+                    "{failure}; cannot restore RTL: {error}; saved originals in `{}`",
+                    backup.keep().display()
+                )));
+            }
+        }
+        result
     }
 }
 
-/// Shells elaborate but do no computation. Warn about byte-identical
-/// copies left in the final tree, even when no overlay was supplied.
-fn warn_unimplemented_templates(templates: &Templates<'_>, generated: &Path, rtl_dir: &Path) {
+/// Shells elaborate but do no computation. Check the selected bytes
+/// even when no overlay was supplied.
+fn warn_unimplemented_templates(
+    templates: &Templates<'_>,
+    generated: &Path,
+    staged: &Replacements<'_>,
+) {
     let unimplemented: Vec<_> = templates
         .keys()
         .filter_map(|module| {
             let file = format!("{module}.v");
             let template = fs_err::read(generated.join(&file));
-            let packaged = fs_err::read(rtl_dir.join(file));
+            let packaged = fs_err::read(staged.source(&staged.rtl_dir.join(file)).1);
             (template.ok()? == packaged.ok()?).then_some(*module)
         })
         .collect();
@@ -244,7 +287,7 @@ mod tests {
                 fs_err::read_to_string(input).unwrap(),
                 "module Helper(); endmodule\n"
             );
-            replacements.publish().unwrap();
+            replacements.pack(|| Ok(())).unwrap();
             for name in ["Helper", "Other"] {
                 let body = fs_err::read_to_string(rtl.join(format!("{name}.v"))).unwrap();
                 assert_eq!(body, format!("module {name}(); endmodule\n"), "{target:?}");
@@ -306,7 +349,7 @@ mod tests {
                 Some(std::slice::from_ref(path)),
             )
             .unwrap()
-            .publish()
+            .pack(|| Ok(()))
             .expect("apply in-place overlay");
             assert_eq!(
                 fs_err::read_to_string(&src).expect("read custom RTL"),

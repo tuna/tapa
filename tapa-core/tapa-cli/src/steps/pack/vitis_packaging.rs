@@ -90,12 +90,13 @@ fn validate_slash_top(top: &tapa_ir::Task) -> Result<()> {
     Ok(())
 }
 
-fn prepare_package_inputs(
+fn with_package_inputs<T>(
     package: &PlPackage<'_>,
     device: DeviceInfo,
     rtl_dir: &Path,
     overlays: Option<&[PathBuf]>,
-) -> Result<(PackageXoInputs, Option<tempfile::TempDir>)> {
+    pack: impl FnOnce(&PackageXoInputs) -> Result<T>,
+) -> Result<T> {
     let design = package.design;
     let staged = super::Replacements::stage(package.work_dir, rtl_dir, design, overlays)?;
     let top_task = resolve_top_task(design)?;
@@ -127,27 +128,28 @@ fn prepare_package_inputs(
         )));
     }
     let aliased = aliased_top(&module, &mut kernel_ports)?;
-    staged.publish()?;
     let report_paths = if overlays.is_some() && package.state.graph.target == Target::XilinxVitis {
         collect_hls_report_paths(package.work_dir, package.state)?
     } else {
         Vec::new()
     };
-    let staged = aliased
-        .map(|rtl| stage_top(rtl_dir, &design.top, &rtl))
-        .transpose()?;
-    let hdl_dir = staged.as_ref().map_or(rtl_dir, tempfile::TempDir::path);
-    let inputs = PackageXoInputs::builder()
-        .hdl_dir(crate::util::utf8(hdl_dir))
-        .device_info(device)
-        .m_axi_params(tapa_xilinx::AxiParameters::Tapa)
-        .kernel_xml(KernelXmlArgs {
-            top_name: design.top.clone(),
-            ports: kernel_ports,
-        })
-        .report_paths(report_paths)
-        .build();
-    Ok((inputs, staged))
+    staged.pack(|| {
+        let alias_dir = aliased
+            .map(|rtl| stage_top(rtl_dir, &design.top, &rtl))
+            .transpose()?;
+        let hdl_dir = alias_dir.as_ref().map_or(rtl_dir, tempfile::TempDir::path);
+        let inputs = PackageXoInputs::builder()
+            .hdl_dir(crate::util::utf8(hdl_dir))
+            .device_info(device)
+            .m_axi_params(tapa_xilinx::AxiParameters::Tapa)
+            .kernel_xml(KernelXmlArgs {
+                top_name: design.top.clone(),
+                ports: kernel_ports,
+            })
+            .report_paths(report_paths)
+            .build();
+        pack(&inputs)
+    })
 }
 
 /// SLASH binds physical M-AXI names. Try the shell's direct names first,
@@ -544,19 +546,20 @@ impl PlPackage<'_> {
         let device = resolve_device_settings(root, &self.state.flow)?;
         let rtl = root.join("rtl");
         super::require_rtl(&rtl, target)?;
-        let prepare = |device| prepare_package_inputs(&self, device, &rtl, overlays);
         if target == Target::XilinxSlash {
             let report = self.work_dir.join("report.yaml");
             super::require_file(&report, "TAPA report (run `tapa synth` first)")?;
             super::require_extension(output, "zip", "SLASH package output")?;
-            let (inputs, _staged_rtl) = prepare(device)?;
-            let packaged = pack_ip(runner, &inputs)?;
-            write_slash_zip(output, &packaged, &report, &self.state.snapshot(plan))?;
-            return Ok(crate::util::utf8(output));
+            return with_package_inputs(&self, device, &rtl, overlays, |inputs| {
+                let packaged = pack_ip(runner, inputs)?;
+                write_slash_zip(output, &packaged, &report, &self.state.snapshot(plan))?;
+                Ok(crate::util::utf8(output))
+            });
         }
         let target_mhz = tapa_xilinx::tools::vitis::target_frequency_mhz(device.clock_period)?;
-        let (inputs, _staged_rtl) = prepare(device)?;
-        let xo = xilinx_pack_xo(runner, &inputs, &crate::util::utf8(output))?;
+        let xo = with_package_inputs(&self, device, &rtl, overlays, |inputs| {
+            xilinx_pack_xo(runner, inputs, &crate::util::utf8(output)).map_err(Into::into)
+        })?;
         let Some((output, partition)) = self.stage_aie_graph(xo.as_std_path())? else {
             return Ok(xo);
         };
@@ -1005,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_state_is_rejected_before_custom_rtl_overlay() {
+    fn rejected_packages_leave_custom_rtl_unapplied() {
         let dir = tempfile::tempdir().expect("tempdir");
         let rtl_dir = write_prepared_rtl(dir.path());
         let top_rtl = rtl_dir.join("Top.v");
@@ -1014,9 +1017,11 @@ mod tests {
         fs_err::write(&replacement, "module Top; endmodule\n").expect("write replacement");
         let mut state = packaging_state();
         state.graph.tasks.remove("Top");
+        let helper = dir.path().join("Helper.v");
+        fs_err::write(&helper, "module Helper; endmodule").unwrap();
         let args = PackArgs {
             output: Some(dir.path().join("out")),
-            custom_rtl: vec![replacement],
+            custom_rtl: vec![replacement, helper],
         };
         let ctx = crate::testutil::ctx_at(dir.path());
 
@@ -1054,6 +1059,20 @@ mod tests {
         assert!(
             matches!(reject(&state), CliError::MissingState { name, .. } if name.contains("part_num"))
         );
+
+        // Vivado receives both overlays under their final names. If it
+        // fails, restore the original top and remove the added helper.
+        let state = packaging_state();
+        crate::state::work::store(dir.path(), &state).unwrap();
+        let source = RtlSource::Published(&args.custom_rtl);
+        let runner = MockToolRunner::new();
+        runner.push_failure("vivado", 19, "package failed");
+        let error = package(dir.path(), &state, None)
+            .write(&runner, &args.output_path("xo"), source)
+            .unwrap_err();
+        assert!(error.to_string().contains("package failed"), "{error}");
+        assert_eq!(fs_err::read(&top_rtl).unwrap(), original);
+        assert!(!rtl_dir.join("Helper.v").exists());
 
         // Exercise each packer directly. The public dispatcher also blocks
         // all overlays on an active plan before it selects a target.
