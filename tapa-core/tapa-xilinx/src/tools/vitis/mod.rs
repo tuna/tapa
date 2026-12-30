@@ -99,24 +99,12 @@ pub struct VitisLinkJob {
     pub target_mhz: u32,
     /// Per-job directory used as the tool working directory.
     pub work_dir: Utf8PathBuf,
-    /// Compact directory downloaded by a remote runner. It contains the
-    /// timing hook/report, Vitis reports, and Vitis logs.
-    #[builder(default = work_dir.join("artifacts"))]
-    pub artifacts_dir: Utf8PathBuf,
     pub output_xclbin: Utf8PathBuf,
     /// The platform is a Versal device (`platform_is_versal`): `v++ --link`
     /// makes an `.xsa`, which `v++ --package` turns into `output_xclbin`, as
     /// for a design with an AI Engine graph on any platform.
     #[builder(default)]
     pub versal: bool,
-    #[builder(default = artifacts_dir.join("reports"))]
-    pub report_dir: Utf8PathBuf,
-    #[builder(default = artifacts_dir.join("logs"))]
-    pub log_dir: Utf8PathBuf,
-    /// Vitis implementation project. This path must be outside
-    /// `artifacts_dir`, and is deliberately never downloaded.
-    #[builder(default = work_dir.join("vitis.tmp"))]
-    pub temp_dir: Utf8PathBuf,
     #[builder(default)]
     pub floorplan_xdc: Option<Utf8PathBuf>,
     #[builder(default)]
@@ -134,6 +122,30 @@ pub struct VitisLinkJob {
     /// Vitis linker/packager program, resolved by the ToolRunner on the tool host.
     #[builder(default = "v++".to_string())]
     pub vpp: String,
+}
+
+impl VitisLinkJob {
+    /// Compact directory downloaded by remote runs.
+    pub fn artifacts_dir(&self) -> Utf8PathBuf {
+        self.work_dir.join("artifacts")
+    }
+
+    pub fn report_dir(&self) -> Utf8PathBuf {
+        self.artifacts_dir().join("reports")
+    }
+
+    pub fn log_dir(&self) -> Utf8PathBuf {
+        self.artifacts_dir().join("logs")
+    }
+
+    /// The implementation project stays outside the downloaded artifacts.
+    pub fn temp_dir(&self) -> Utf8PathBuf {
+        self.work_dir.join("vitis.tmp")
+    }
+
+    fn package_project(&self) -> Utf8PathBuf {
+        self.work_dir.join("vitis.tmp.package")
+    }
 }
 
 fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
@@ -155,43 +167,27 @@ fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
         ));
     }
     validate_vpp(&job.vpp, job.vivado_threads)?;
-    let mut job = job.clone();
-    job.xo = super::artifact_path(&job.xo)?;
-    job.output_xclbin = super::artifact_path(&job.output_xclbin)?;
-    for path in [
-        &mut job.work_dir,
-        &mut job.artifacts_dir,
-        &mut job.report_dir,
-        &mut job.log_dir,
-        &mut job.temp_dir,
-    ] {
-        if path.is_relative() {
-            *path = super::link_path(path)?;
-        }
-    }
-
-    let artifacts = &job.artifacts_dir;
-    let output = &job.output_xclbin;
-    let in_artifacts =
-        |path: &Utf8Path, label| ensure_under(path, artifacts, label, "artifacts directory");
-    let in_work =
-        |path: &Utf8Path, label| ensure_under(path, &job.work_dir, label, "work directory");
-    in_work(artifacts, "artifacts directory")?;
+    let mut resolved = job.clone();
+    resolved.xo = super::artifact_path(&job.xo)?;
+    resolved.output_xclbin = super::artifact_path(&job.output_xclbin)?;
+    resolved.work_dir = super::link_path(&job.work_dir)?;
+    let output = &resolved.output_xclbin;
     if job.mode == VitisLinkMode::PostRouteTiming {
-        in_artifacts(output, "post-route timing output")?;
+        // A relative work symlink can resolve before a new output exists.
+        let inside = |j: &VitisLinkJob| j.output_xclbin.starts_with(j.artifacts_dir());
+        if !inside(&resolved) && !inside(job) {
+            return link_error(format!(
+                "post-route timing output `{output}` must be below artifacts directory `{}`",
+                resolved.artifacts_dir()
+            ));
+        }
     }
     if output.extension() != Some("xclbin") {
         return link_error(format!(
             "Vitis link output `{output}` must use the `.xclbin` extension"
         ));
     }
-    in_artifacts(&job.report_dir, "report directory")?;
-    in_artifacts(&job.log_dir, "log directory")?;
-    in_work(&job.temp_dir, "temp directory")?;
-    if job.temp_dir.starts_with(artifacts) {
-        return link_error("temp directory must be outside the downloadable artifacts directory");
-    }
-    Ok(job)
+    Ok(resolved)
 }
 
 pub(super) fn validate_vpp(vpp: &str, vivado_threads: u32) -> Result<()> {
@@ -222,7 +218,7 @@ fn xsa_link(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<XsaLink>
         let stem = output
             .file_stem()
             .ok_or_else(|| XilinxError::VitisLink("xclbin path has no file stem".into()))?;
-        job.artifacts_dir.join(format!("{stem}.xsa"))
+        job.artifacts_dir().join(format!("{stem}.xsa"))
     } else {
         return Ok(None);
     };
@@ -239,9 +235,11 @@ pub(super) fn vpp(program: &str, action: &str, emulation: bool) -> ToolInvocatio
 fn invocation(job: &VitisLinkJob, action: &str, output: &Utf8Path) -> ToolInvocation {
     let emulation = job.mode == VitisLinkMode::HardwareEmulation;
     let mut inv = vpp(&job.vpp, action, emulation).with_cwd_and_home(&job.work_dir);
-    inv.downloads.push(job.artifacts_dir.clone());
+    let artifacts = job.artifacts_dir();
+    let outside = job.mode != VitisLinkMode::PostRouteTiming && !output.starts_with(&artifacts);
+    inv.downloads.push(artifacts);
     // A timing-only output is always below the downloaded artifacts.
-    if !output.starts_with(&job.artifacts_dir) {
+    if outside {
         inv.downloads.push(output.to_path_buf());
     }
     inv
@@ -330,16 +328,6 @@ pub fn is_platform_name(name: &str) -> bool {
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xpfm"))
 }
 
-fn ensure_under(path: &Utf8Path, root: &Utf8Path, item: &str, root_name: &str) -> Result<()> {
-    if path != root && path.starts_with(root) {
-        Ok(())
-    } else {
-        link_error(format!(
-            "{item} `{path}` must be below {root_name} `{root}`"
-        ))
-    }
-}
-
 fn link_error<T>(detail: impl Into<String>) -> Result<T> {
     Err(XilinxError::VitisLink(detail.into()))
 }
@@ -402,9 +390,9 @@ fn run_link(
     inv = inv
         .option("--platform", job.platform.clone())
         .option("--output", ToolValue::path(output))
-        .option("--report_dir", ToolValue::path(&job.report_dir))
-        .option("--log_dir", ToolValue::path(&job.log_dir))
-        .option("--temp_dir", ToolValue::path(&job.temp_dir));
+        .option("--report_dir", ToolValue::path(job.report_dir()))
+        .option("--log_dir", ToolValue::path(job.log_dir()))
+        .option("--temp_dir", ToolValue::path(job.temp_dir()));
     if !emulation {
         inv = inv.option("--optimize", "3");
     }
@@ -482,17 +470,11 @@ fn run_link(
 /// Check physical overlap before removing old products. A project can
 /// still be absent under a symlink into the downloaded tree.
 fn check_project(job: &VitisLinkJob, temp: &Utf8Path) -> Result<()> {
-    let mut existing = temp;
-    while !existing.try_exists()? {
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        existing = parent;
-    }
-    let project = fs_err::canonicalize(existing)?;
-    for dir in [&job.artifacts_dir, &job.report_dir, &job.log_dir] {
-        let resolved = fs_err::canonicalize(dir)?;
-        if project.starts_with(&resolved) || (existing == temp && resolved.starts_with(&project)) {
+    let exists = temp.try_exists()? || temp.is_symlink();
+    let project = fs_err::canonicalize(if exists { temp } else { &job.work_dir })?;
+    for dir in [job.artifacts_dir(), job.report_dir(), job.log_dir()] {
+        let resolved = fs_err::canonicalize(&dir)?;
+        if project.starts_with(&resolved) || (exists && resolved.starts_with(&project)) {
             return link_error(format!(
                 "Vitis project `{temp}` overlaps downloaded directory `{dir}`"
             ));
@@ -501,16 +483,12 @@ fn check_project(job: &VitisLinkJob, temp: &Utf8Path) -> Result<()> {
     Ok(())
 }
 
-fn package_project(job: &VitisLinkJob) -> Utf8PathBuf {
-    format!("{}.package", job.temp_dir).into()
-}
-
 fn build_package_invocation(job: &VitisLinkJob, target: &XsaLink) -> ToolInvocation {
     let aie = target.aie.as_ref();
     let mut inv = invocation(job, "--package", &job.output_xclbin)
         .option("--platform", job.platform.clone())
         .arg("--save-temps")
-        .option("--temp_dir", ToolValue::path(package_project(job)));
+        .option("--temp_dir", ToolValue::path(job.package_project()));
     if job.mode == VitisLinkMode::HardwareEmulation {
         inv = aie_link::sd_package(inv, &job.work_dir);
     } else if aie.is_some() {
@@ -603,11 +581,20 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
         .parent()
         .ok_or_else(|| XilinxError::VitisLink("xclbin path has no parent directory".into()))?;
     fs_err::create_dir_all(output_parent)?;
-    fs_err::create_dir_all(&job.report_dir)?;
-    fs_err::create_dir_all(&job.log_dir)?;
-    check_project(&job, &job.temp_dir)?;
+    fs_err::create_dir_all(job.report_dir())?;
+    fs_err::create_dir_all(job.log_dir())?;
+    check_project(&job, &job.temp_dir())?;
     if xsa.is_some() && job.mode != VitisLinkMode::PostRouteTiming {
-        check_project(&job, &package_project(&job))?;
+        check_project(&job, &job.package_project())?;
+    }
+    if job.mode == VitisLinkMode::PostRouteTiming
+        && !fs_err::canonicalize(output_parent)?
+            .starts_with(fs_err::canonicalize(job.artifacts_dir())?)
+    {
+        return link_error(format!(
+            "post-route timing output `{}` escapes the artifacts directory",
+            job.output_xclbin
+        ));
     }
     let products =
         std::iter::once(&job.output_xclbin).chain(xsa.as_ref().map(|target| &target.path));
@@ -629,7 +616,7 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
     }
     // The hook writes its two products relative to its own location.
     let (timing_dir, staging) = files.scratch(
-        &job.artifacts_dir,
+        &job.artifacts_dir(),
         &[
             FINAL_TIMING_HOOK_NAME,
             TIMING_REPORT_NAME,
@@ -737,7 +724,7 @@ mod tests {
         }
 
         fn timing_report(&self) -> Utf8PathBuf {
-            self.job.artifacts_dir.join(TIMING_REPORT_NAME)
+            self.job.artifacts_dir().join(TIMING_REPORT_NAME)
         }
 
         fn run_post_route(&self) -> (LinkOutput, Vec<ToolInvocation>) {
@@ -823,7 +810,9 @@ ap_clk             -0.100       -1.000
 
     #[test]
     fn run_builds_exact_direct_invocation_and_transfer_contract() {
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
+        fixture.job.work_dir.push("moved");
+        fixture.job.output_xclbin = fixture.job.artifacts_dir().join("Top.xclbin");
         let (output, calls) = fixture.run_post_route();
         assert_eq!(output.stdout, "linked");
         assert_eq!(output.stderr, "warning");
@@ -856,11 +845,11 @@ ap_clk             -0.100       -1.000
                 "--output",
                 fixture.job.output_xclbin.as_str(),
                 "--report_dir",
-                fixture.job.report_dir.as_str(),
+                fixture.job.report_dir().as_str(),
                 "--log_dir",
-                fixture.job.log_dir.as_str(),
+                fixture.job.log_dir().as_str(),
                 "--temp_dir",
-                fixture.job.temp_dir.as_str(),
+                fixture.job.temp_dir().as_str(),
                 "--optimize",
                 "3",
                 "--kernel_frequency",
@@ -905,8 +894,8 @@ ap_clk             -0.100       -1.000
                 fixture.job.connectivity_config.clone().unwrap(),
             ]
         );
-        assert_eq!(call.downloads, vec![fixture.job.artifacts_dir.clone()]);
-        assert!(!call.downloads.contains(&fixture.job.temp_dir));
+        assert_eq!(call.downloads, vec![fixture.job.artifacts_dir()]);
+        assert!(!call.downloads.contains(&fixture.job.temp_dir()));
 
         let hook_text = fs_err::read_to_string(hook).expect("read hook");
         assert!(hook_text.contains("[info script]"));
@@ -1150,7 +1139,7 @@ ap_clk             -0.100       -1.000
         let mut fixture = Fixture::new();
         let config = fixture.timing_report();
         let xdc = fixture.job.work_dir.join(LINK_CONFIG_NAME);
-        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
+        fs_err::create_dir_all(fixture.job.artifacts_dir()).unwrap();
         #[cfg(unix)]
         let config = {
             // The timing report name is an intermediate link in the caller's path.
@@ -1181,7 +1170,7 @@ ap_clk             -0.100       -1.000
         fixture.job.versal = true;
         let output = fixture.job.output_xclbin.clone();
         let xsa = output.with_extension("xsa");
-        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
+        fs_err::create_dir_all(fixture.job.artifacts_dir()).unwrap();
         fs_err::write(&output, "bitstream").unwrap();
         fs_err::write(&xsa, "archive").unwrap();
         for input in [&output, &xsa] {
@@ -1237,11 +1226,11 @@ ap_clk             -0.100       -1.000
         .expect("write config");
         let original = fs_err::read(&config).unwrap();
         let linked = fixture.job.work_dir.join(LINK_CONFIG_NAME);
-        fs_err::create_dir_all(&fixture.job.artifacts_dir).unwrap();
+        fs_err::create_dir_all(fixture.job.artifacts_dir()).unwrap();
         fs_err::hard_link(&config, &linked).unwrap();
         fs_err::hard_link(
             &config,
-            fixture.job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME),
+            fixture.job.artifacts_dir().join(FINAL_TIMING_HOOK_NAME),
         )
         .unwrap();
         let (_, calls) = fixture.run_post_route();
@@ -1322,7 +1311,7 @@ ap_clk             -0.100       -1.000
         }
 
         let mut fixture = Fixture::new();
-        fixture.job.output_xclbin = fixture.job.artifacts_dir.join("Top.xsa");
+        fixture.job.output_xclbin = fixture.job.artifacts_dir().join("Top.xsa");
         let error = fixture.rejected("non-xclbin output must fail");
         assert!(error.to_string().contains(".xclbin"));
     }
@@ -1330,7 +1319,7 @@ ap_clk             -0.100       -1.000
     #[test]
     fn stale_timing_report_is_removed_before_invocation() {
         let fixture = Fixture::new();
-        fs_err::create_dir_all(&fixture.job.artifacts_dir).expect("create artifacts");
+        fs_err::create_dir_all(fixture.job.artifacts_dir()).expect("create artifacts");
         fs_err::write(&fixture.job.output_xclbin, b"old xclbin").expect("seed xclbin");
         fs_err::write(fixture.timing_report(), b"old timing").expect("seed timing");
         let runner = MockToolRunner::new();
@@ -1404,14 +1393,14 @@ io_clk_ddr4_01                                                                  
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(fixture.timing_report(), report);
         runner.attach_download(
-            fixture.job.artifacts_dir.join(KERNEL_CLOCK_NAME),
+            fixture.job.artifacts_dir().join(KERNEL_CLOCK_NAME),
             b"clk_kernel_00_unbuffered_net\n".to_vec(),
         );
         let output = run_vitis_link(&runner, &fixture.job).expect("the hook names the clock");
         let timing = output.timing.expect("timing").kernel;
         assert!((timing.wns_ns - 0.4).abs() < 1e-9);
 
-        let hook = fs_err::read_to_string(fixture.job.artifacts_dir.join(FINAL_TIMING_HOOK_NAME))
+        let hook = fs_err::read_to_string(fixture.job.artifacts_dir().join(FINAL_TIMING_HOOK_NAME))
             .expect("read hook");
         assert!(hook.contains("NAME =~ */Top}"));
         assert!(hook.contains("REF_PIN_NAME == ap_clk"));
@@ -1436,14 +1425,18 @@ io_clk_ddr4_01                                                                  
     #[cfg(unix)]
     #[test]
     fn aliased_projects_leave_the_previous_bitstream_intact() {
-        for name in ["vitis.tmp", "vitis.tmp.package"] {
+        for (name, target) in [
+            ("vitis.tmp", "artifacts"),
+            ("vitis.tmp.package", "artifacts"),
+            ("vitis.tmp", "artifacts/missing"),
+        ] {
             let mut fixture = Fixture::new();
             fixture.job.mode = VitisLinkMode::Full;
             fixture.job.versal = true;
             let job = &fixture.job;
             let temp = job.work_dir.join(name);
-            fs_err::create_dir_all(&job.artifacts_dir).unwrap();
-            std::os::unix::fs::symlink(&job.artifacts_dir, &temp).unwrap();
+            fs_err::create_dir_all(job.artifacts_dir()).unwrap();
+            std::os::unix::fs::symlink(job.work_dir.join(target), &temp).unwrap();
             fs_err::write(&job.output_xclbin, "previous").unwrap();
             let error = fixture.rejected("a project aliases the downloaded files");
             assert!(error.to_string().contains(temp.as_str()));
@@ -1452,10 +1445,17 @@ io_clk_ddr4_01                                                                  
     }
 
     #[test]
-    fn rejects_temp_directory_inside_downloaded_artifacts() {
-        let mut fixture = Fixture::new();
-        fixture.job.temp_dir = fixture.job.artifacts_dir.join("large-project");
-        let error = fixture.rejected("temp download must fail");
-        assert!(error.to_string().contains("outside the downloadable"));
+    fn post_route_paths_stay_in_the_current_artifacts_directory() {
+        let mut redirected = Fixture::new();
+        let job = &mut redirected.job;
+        job.output_xclbin = job.artifacts_dir().join("../Top.xclbin");
+        fs_err::create_dir_all(job.artifacts_dir()).unwrap();
+        fs_err::write(&job.output_xclbin, "previous").unwrap();
+        let error = redirected.rejected("timing output escapes the downloaded directory");
+        assert!(error.to_string().contains("artifacts directory"));
+        assert_eq!(
+            fs_err::read(&redirected.job.output_xclbin).unwrap(),
+            b"previous"
+        );
     }
 }

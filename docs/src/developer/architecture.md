@@ -1451,7 +1451,9 @@ For a hardware link, `VitisLinkMode::Full` takes a PL-only kernel and
 a controller with its graph. Direct Rust callers can request one on a
 custom platform with `WithAie { pl_control: true }`. Hardware emulation
 requires host graph control. Only PL-only candidates can stop at
-`PostRouteTiming`.
+`PostRouteTiming`. Set the job's `work_dir` and query
+`VitisLinkJob::artifacts_dir`, `report_dir`, `log_dir` and `temp_dir` for
+its layout. A timing probe's output must stay inside its artifacts tree.
 
 The Vitis linker and cosimulator reconstruct the same PL kernel from
 `tapa.json` as the packager. A crossing PLIO can occupy the first alias of

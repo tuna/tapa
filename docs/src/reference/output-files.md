@@ -220,6 +220,8 @@ kernel clock and timing report together under `link/artifacts/`.
 The Vitis projects in `link/vitis.tmp/` and `link/vitis.tmp.package/` stay
 outside the downloaded artifacts. A link fails before running Vitis if a
 symbolic link makes an active project overlap the artifacts, reports or logs.
+An active project link must resolve. A post-route timing probe also checks
+that the output directory resolves inside the downloaded artifacts.
 
 [SLASH links](../howto/v80.md#the-flow) stage the IP, metadata and hooks
 in a private subdirectory under `link/` if their usual paths would overwrite

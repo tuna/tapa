@@ -618,7 +618,10 @@ ap_clk              0.400        0.000
 
     fn queue_link(runner: &MockToolRunner, job: &VitisLinkJob) {
         runner.push_ok("v++", ToolOutput::default());
-        runner.attach_download(job.artifacts_dir.join("timing_summary.rpt"), TIMING_REPORT);
+        runner.attach_download(
+            job.artifacts_dir().join("timing_summary.rpt"),
+            TIMING_REPORT,
+        );
     }
 
     fn vitis_job(work_dir: &Path, index: usize) -> VitisLinkJob {
@@ -657,7 +660,7 @@ ap_clk              0.400        0.000
         run_vitis_link(&runner, &job).expect("exploration link");
 
         let args = runner.calls()[0].local_args();
-        let xsa = job.artifacts_dir.join("Top.xsa");
+        let xsa = job.artifacts_dir().join("Top.xsa");
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--output", xsa.as_str()]));
@@ -789,7 +792,7 @@ ap_clk              0.400        0.000
         let dir = tempfile::tempdir().expect("tempdir");
         let a = vitis_job(dir.path(), 0);
         let b = vitis_job(dir.path(), 1);
-        assert_ne!(a.temp_dir, b.temp_dir);
+        assert_ne!(a.temp_dir(), b.temp_dir());
         assert_ne!(a.work_dir, b.work_dir);
         assert_ne!(a.xo, b.xo);
         for (index, job) in [a, b].into_iter().enumerate() {
@@ -801,8 +804,8 @@ ap_clk              0.400        0.000
                 job.floorplan_xdc,
                 Some(crate::util::utf8(root.join("constraints/floorplan.xdc")))
             );
-            assert!(job.temp_dir.starts_with(&job.work_dir));
-            assert!(!job.temp_dir.starts_with(&job.artifacts_dir));
+            assert!(job.temp_dir().starts_with(&job.work_dir));
+            assert!(!job.temp_dir().starts_with(job.artifacts_dir()));
         }
     }
 
@@ -900,7 +903,7 @@ ap_clk              0.400        0.000
             .unwrap()
             .contains("stream_connect=VecAdd.fifo:ai_engine_0.fifo"));
         queue_link(&runner, &job);
-        runner.attach_download(job.artifacts_dir.join("VecAdd.xsa"), b"xsa".to_vec());
+        runner.attach_download(job.artifacts_dir().join("VecAdd.xsa"), b"xsa".to_vec());
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(&job.output_xclbin, b"mixed".to_vec());
         let output = run_vitis_link(&runner, &job).unwrap();
