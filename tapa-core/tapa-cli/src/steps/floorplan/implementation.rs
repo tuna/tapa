@@ -115,7 +115,6 @@ impl Implementation<'_> {
         candidate: &PlannedCandidate,
     ) -> Result<(LinkOutput, Option<Box<VitisLinkJob>>)> {
         let root = candidate_root(self.work_dir, candidate.index);
-        create_candidate_dirs(&root)?;
 
         log::info!(
             "floorplan candidate_{:03} [1/3]: preparing RTL ({}, realized max utilization {:.3})",
@@ -484,22 +483,6 @@ impl CandidateDiagnostic {
     }
 }
 
-fn create_candidate_dirs(root: &Path) -> Result<()> {
-    let mut path = PathBuf::new();
-    for subdir in [
-        "rtl",
-        "package",
-        "constraints",
-        "link/artifacts/reports",
-        "link/artifacts/logs",
-    ] {
-        root.clone_into(&mut path);
-        path.push(subdir);
-        fs_err::create_dir_all(&path)?;
-    }
-    Ok(())
-}
-
 fn candidate_root(work_dir: &Path, index: usize) -> PathBuf {
     work_dir
         .join(CANDIDATE_ROOT)
@@ -830,7 +813,8 @@ ap_clk              0.400        0.000
         runner: &dyn ToolRunner,
         target: &PlTarget,
     ) -> LinkPlan {
-        create_candidate_dirs(root).unwrap();
+        fs_err::create_dir_all(root.join("rtl")).unwrap();
+        fs_err::create_dir_all(root.join("constraints")).unwrap();
         let top = &state.graph.top;
         fs_err::write(
             root.join("rtl").join(format!("{top}.v")),
