@@ -264,6 +264,16 @@ struct kernel_run : kernel_launch {
   void (*previous_sigint_)(int);
 };
 
+// A call owns a private memory view. Hand it to the task once, so a
+// by-value mmaps does not allocate and copy its regions a second time.
+template <typename View, typename Stored>
+decltype(auto) task_value(Stored& value) {
+  if constexpr (is_memory_handle<View>)
+    return std::move(value);
+  else
+    return (value);
+}
+
 // A top-level array owns a private directional view. Binding the device
 // and recording the top body each start at its first lane.
 template <typename Param, typename Arg, bool Scheduled = false>
@@ -325,10 +335,7 @@ struct top_argument {
                                            index);
       }
     }
-    if constexpr (is_memory_handle<View>)
-      return std::move(input);
-    else
-      return input;
+    return task_value<View>(input);
   }
 };
 
@@ -451,7 +458,9 @@ struct invoker {
     Values values;
     FuncType func;
 
-    void operator()() { std::apply(func, values); }
+    void operator()() {
+      std::invoke(func, task_value<param<Is>>(std::get<Is>(values))...);
+    }
 
     void dispatch(bool detach, const invoke_slot& slot,
                   std::vector<recorded_invoke>* recording) && {
