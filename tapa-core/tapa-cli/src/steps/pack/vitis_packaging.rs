@@ -600,20 +600,18 @@ impl PlPackage<'_> {
         let Some(partition) = self.partition else {
             return Ok(None);
         };
-        let libadf = crate::aie::dir(self.work_dir, "hw").join("libadf.a");
-        if !libadf.is_file() {
-            if self.state.flow.skip_aie {
-                log::warn!(
-                    "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
-                     hybrid cosimulation only"
-                );
-                return Ok(None);
-            }
-            return Err(CliError::MissingState {
-                name: "AI Engine graph (run `tapa synth` without `--skip-aie`)".to_string(),
-                path: libadf.into(),
-            });
+        if self.state.flow.skip_aie {
+            log::warn!(
+                "no AI Engine graph to package (synthesized with `--skip-aie`): the .xo serves \
+                 hybrid cosimulation only"
+            );
+            return Ok(None);
         }
+        let libadf = crate::aie::dir(self.work_dir, "hw").join("libadf.a");
+        super::require_file(
+            &libadf,
+            "AI Engine graph (run `tapa synth` without `--skip-aie`)",
+        )?;
         let platform = self.state.flow.platform.as_deref().unwrap_or_default();
         let control = tapa_xilinx::tools::aie::pl_control::required(platform);
         tapa_xilinx::copy_file(&libadf, &libadf_out)?;
@@ -727,6 +725,11 @@ mod tests {
                 .map(|suffix| dir.path().join(format!("..{suffix}")));
             for path in &paths {
                 fs_err::write(path, "stale").unwrap();
+            }
+            if state.flow.skip_aie {
+                let old = dir.path().join("aie/hw");
+                fs_err::create_dir_all(&old).unwrap();
+                fs_err::write(old.join("libadf.a"), "previous").unwrap();
             }
             let result = write_sidecars(dir.path(), &state, &xo);
             if missing {

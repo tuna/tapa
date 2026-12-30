@@ -66,9 +66,12 @@ pub fn target_frequency_mhz(period: ClockPeriod) -> Result<u32> {
 /// How much of the Vitis implementation flow to run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VitisLinkMode {
-    /// Produce a complete hardware bitstream (and package AIE links).
+    /// Produce a hardware bitstream for a PL-only design.
     #[default]
     Full,
+    /// Link the kernel and AI Engine graph. A custom controller can be
+    /// requested even on platforms where it is not mandatory.
+    WithAie { pl_control: bool },
     /// Stop after post-route physical optimization and read kernel timing.
     PostRouteTiming,
     /// Link the PL kernel and the AI Engine graph for embedded hardware emulation.
@@ -212,18 +215,9 @@ struct XsaLink {
 }
 
 fn xsa_link(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<XsaLink>> {
-    let aie = discover_aie_inputs(&job.xo, &job.platform, files)?;
+    let aie = aie_inputs(job, files)?;
     let output = &job.output_xclbin;
-    if aie.is_some() && job.mode == VitisLinkMode::PostRouteTiming {
-        return link_error("AI Engine sidecars require a full Vitis link");
-    }
     let path = if job.mode == VitisLinkMode::HardwareEmulation {
-        let Some(graph) = &aie else {
-            return link_error("hardware emulation needs the .libadf.a and .aie.cfg beside the XO");
-        };
-        if graph.pl_control.is_some() {
-            return link_error("AI Engine hardware emulation requires an embedded platform with host graph control");
-        }
         if job.floorplan_xdc.is_some() {
             return link_error("hardware emulation has no implementation step for a floorplan XDC");
         }
@@ -291,28 +285,40 @@ pub fn reset_aie_sidecars(xo: &Path) -> std::io::Result<[PathBuf; 3]> {
     Ok(paths)
 }
 
-fn discover_aie_inputs(
-    xo: &Utf8Path,
-    platform: &str,
-    files: &mut LinkFiles,
-) -> Result<Option<AieInputs>> {
-    let [libadf, config, pl_control] = aie_sidecars(xo.as_std_path())
+fn aie_inputs(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<AieInputs>> {
+    let [libadf, config, controller] = aie_sidecars(job.xo.as_std_path())
         .map_err(|message| XilinxError::VitisLink(message.into()))?
         .map(crate::util::utf8);
-    if !libadf.exists() && !config.exists() && !pl_control.exists() {
-        return Ok(None);
-    }
-    files.input(&libadf, "AI Engine graph (`<name>.libadf.a`)")?;
-    files.input(&config, "AI Engine connectivity (`<name>.aie.cfg`)")?;
-    let pl_control =
-        (super::aie::pl_control::required(platform) || pl_control.exists()).then_some(pl_control);
-    if let Some(path) = &pl_control {
-        files.input(path, "AI Engine PL control (`<name>.aie_control.xo`)")?;
-    }
-    Ok(Some(AieInputs {
+    let required = super::aie::pl_control::required(&job.platform);
+    let (graph, control) = match job.mode {
+        VitisLinkMode::Full | VitisLinkMode::PostRouteTiming => (false, false),
+        VitisLinkMode::WithAie { pl_control } => (true, required || pl_control),
+        VitisLinkMode::HardwareEmulation if required => {
+            return link_error(
+                "AI Engine hardware emulation requires an embedded platform with host graph control",
+            );
+        }
+        VitisLinkMode::HardwareEmulation => (true, false),
+    };
+    let mut check = |path: &Utf8Path, expected, label| {
+        if expected {
+            files.input(path, label)?;
+        } else if path.try_exists()? {
+            return link_error(format!("unexpected {label} beside this XO: `{path}`"));
+        }
+        Ok(())
+    };
+    check(&libadf, graph, "AI Engine graph (`<name>.libadf.a`)")?;
+    check(&config, graph, "AI Engine connectivity (`<name>.aie.cfg`)")?;
+    check(
+        &controller,
+        control,
+        "AI Engine PL control (`<name>.aie_control.xo`)",
+    )?;
+    Ok(graph.then_some(AieInputs {
         libadf,
         config,
-        pl_control,
+        pl_control: control.then_some(controller),
     }))
 }
 
@@ -748,11 +754,10 @@ mod tests {
         }
 
         fn run_xsa(
-            &mut self,
+            &self,
             [link, package]: [&str; 2],
             xclbin: &[u8],
         ) -> (LinkOutput, Vec<ToolInvocation>, Utf8PathBuf) {
-            self.job.mode = VitisLinkMode::Full;
             let xsa = self.job.output_xclbin.with_extension("xsa");
             let runner = MockToolRunner::new();
             runner.push_exit("v++", 0, link, "");
@@ -961,6 +966,7 @@ ap_clk             -0.100       -1.000
     fn versal_pl_link_produces_xsa_then_packages_xclbin() {
         let mut fixture = Fixture::new();
         fixture.job.versal = true;
+        fixture.job.mode = VitisLinkMode::Full;
         let (_, calls, xsa) = fixture.run_xsa(["", ""], b"xclbin");
 
         let package_args = calls[1].local_args();
@@ -973,6 +979,9 @@ ap_clk             -0.100       -1.000
     fn aie_full_link_produces_xsa_then_packages_xclbin() {
         let mut fixture = Fixture::new();
         let (libadf, aie_config) = fixture.add_graph();
+        fixture.job.mode = VitisLinkMode::Full;
+        fixture.rejected("PL-only link must reject stale companions");
+        fixture.job.mode = VitisLinkMode::WithAie { pl_control: false };
         let (output, calls, xsa) = fixture.run_xsa(["linked", "packaged"], b"xclbin");
 
         assert_eq!(output.stdout, "linked\npackaged");
@@ -1047,6 +1056,9 @@ ap_clk             -0.100       -1.000
         fixture.add_graph();
         let control = fixture.job.xo.with_extension("aie_control.xo");
         fs_err::write(&control, b"PL control").expect("write PL control");
+        fixture.job.mode = VitisLinkMode::WithAie { pl_control: false };
+        fixture.rejected("host graph control cannot use a stale controller");
+        fixture.job.mode = VitisLinkMode::WithAie { pl_control: true };
         let (_, calls, _) = fixture.run_xsa(["", ""], b"controlled");
 
         let link_args = calls[0].local_args();
@@ -1074,6 +1086,13 @@ ap_clk             -0.100       -1.000
             std::os::unix::fs::symlink(other, path).unwrap();
             fixture.job.xo = crate::relative::from_cwd(path);
         }
+        fixture.job.mode = VitisLinkMode::WithAie { pl_control: false };
+        let output = &fixture.job.output_xclbin;
+        fs_err::create_dir_all(output.parent().unwrap()).unwrap();
+        fs_err::write(output, b"previous").unwrap();
+        let error = fixture.rejected("both companions missing");
+        assert!(error.to_string().contains("kernel.libadf.a"));
+        assert_eq!(fs_err::read(output).unwrap(), b"previous");
         let libadf = fixture.job.xo.with_extension("libadf.a");
         fs_err::write(libadf, b"adf").expect("write libadf");
         let runner = MockToolRunner::new();

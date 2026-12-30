@@ -39,9 +39,12 @@ platform recorded in the package, run `tapa link --package vecadd.xo -o vecadd.x
 | `<name>.aie.cfg` | Connectivity between the AI Engine and PL kernel |
 | `<name>.aie_control.xo` | VCK5000 PL controller. It controls the graph through two PLIOs. |
 
-Keep these files with their matching XO when linking. Packing again
-clears exactly these three companion paths, including symbolic links,
-even if the new design needs none of them.
+Keep these files with their matching XO. `tapa link` checks the companion
+files against the packaged task graph and platform before replacing an
+existing output. A PL-only XO accepts none. A mixed XO requires the graph
+and connectivity, plus the controller on VCK5000. Packing again clears
+exactly these three companion paths, including symbolic links, even if
+the new design needs none of them.
 
 If the XO is a symbolic link, `pack` and `link` use the companion files
 beside the link name you supplied. `pack` rejects a link through any of

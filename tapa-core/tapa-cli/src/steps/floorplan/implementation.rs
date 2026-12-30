@@ -77,7 +77,6 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
     Ok(target)
 }
 
-/// Measure the largest realized resource fraction in a completed floorplan.
 fn is_logical_platform_name(platform: &str) -> bool {
     !platform.is_empty()
         && platform == platform.trim()
@@ -183,8 +182,12 @@ impl Implementation<'_> {
             Some(&constraints.join(FLOORPLAN_XDC)),
         )?;
         // AI Engine sidecars require a full Vitis link, including the XSA package.
-        if let (LinkPlan::Vitis(job), None) = (&mut plan, self.partition) {
-            job.mode = VitisLinkMode::PostRouteTiming;
+        if let LinkPlan::Vitis(job) = &mut plan {
+            job.mode = if self.partition.is_some() {
+                VitisLinkMode::WithAie { pl_control: false }
+            } else {
+                VitisLinkMode::PostRouteTiming
+            };
         }
         Ok(plan)
     }

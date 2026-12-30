@@ -165,22 +165,38 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
         }
     };
     let work = work_dir.join("link");
-    let mut projected = None;
+    let (partition, projected) = match state.graph.target {
+        // Only a connectivity rewrite needs the projected PL port names.
+        Target::XilinxVitis if args.connectivity.is_some() => crate::aie::split(state)?,
+        Target::XilinxVitis => (crate::aie::partition(state)?, None),
+        Target::XilinxHls | Target::XilinxSlash => (None, None),
+    };
     match state.graph.target {
         Target::XilinxVitis => {
-            if args.package.extension().is_some_and(|ext| ext == "zip") {
+            if partition
+                .as_ref()
+                .is_some_and(tapa_ir::AiePartition::graph_only)
+            {
+                require_extension(&args.package, "zip", "AI Engine package")?;
                 return plan_aie_link(args, &crate::util::utf8(work), state);
             }
-            // Packaging assigns memory aliases after adding the crossing PLIOs.
-            if args.sim || args.connectivity.is_some() {
-                let (partition, kernel) = crate::aie::split(state)?;
-                if args.sim && partition.is_none() {
-                    return Err(CliError::InvalidArg(
-                        "`--sim` requires the `xilinx-slash` target or a Vitis package with AI Engine tasks"
-                            .into(),
-                    ));
-                }
-                projected = kernel;
+            if args.package.extension().is_some_and(|ext| ext == "zip") {
+                return Err(CliError::InvalidArg(format!(
+                    "`{}` has a PL kernel. Please link its `.xo`",
+                    args.package.display()
+                )));
+            }
+            if args.sim && partition.is_none() {
+                return Err(CliError::InvalidArg(
+                    "`--sim` requires the `xilinx-slash` target or a Vitis package with AI Engine tasks".into(),
+                ));
+            }
+            if partition.is_some() && state.flow.skip_aie {
+                return Err(CliError::InvalidArg(
+                    "a mixed XO built with `--skip-aie` serves hybrid cosimulation only. \
+                     Rebuild the graph with `tapa synth --aie-only` and rerun `tapa pack`."
+                        .into(),
+                ));
             }
             require_extension(&args.package, "xo", "Vitis package")?;
             require_extension(&args.output, "xclbin", "Vitis link output")?;
@@ -203,6 +219,9 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
     match (args.sim, &mut plan) {
         (true, LinkPlan::Slash(job)) => job.mode = SlashLinkMode::Simulation,
         (true, LinkPlan::Vitis(job)) => job.mode = VitisLinkMode::HardwareEmulation,
+        (false, LinkPlan::Vitis(job)) if partition.is_some() => {
+            job.mode = VitisLinkMode::WithAie { pl_control: false }
+        }
         _ => {}
     }
     Ok(plan)
@@ -350,15 +369,6 @@ fn vitis_platform(state: &WorkState) -> Result<String> {
 
 /// The link of a top on the AI Engine, whose package is a `.zip`.
 fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) -> Result<LinkPlan> {
-    if !crate::aie::partition(state)?
-        .as_ref()
-        .is_some_and(tapa_ir::AiePartition::graph_only)
-    {
-        return Err(CliError::InvalidArg(format!(
-            "`{}` is a Vitis package of a top that is not on the AI Engine; link its `.xo`",
-            args.package.display()
-        )));
-    }
     require_extension(&args.output, "xclbin", "Vitis link output")?;
     let platform = vitis_platform(state)?;
     let vpp = args.programs.vitis()?;
@@ -822,8 +832,18 @@ mod tests {
                 panic!("expected a Vitis link");
             };
             assert_eq!(job.versal, versal);
+            assert_eq!(
+                matches!(job.mode, VitisLinkMode::WithAie { .. }),
+                sink == Aie
+            );
             assert_eq!(job.memory_aliases["data_0"], alias);
         }
+        parsed.connectivity = None;
+        state.flow.skip_aie = true;
+        write_package(&parsed.package, &state, &[]);
+        let error = read_package_plan(&parsed, dir.path()).expect_err("hybrid only");
+        assert!(error.to_string().contains("--skip-aie"), "{error}");
+        state.flow.skip_aie = false;
         state.flow.versal = None;
         write_package(&parsed.package, &state, &[]);
         let error = read_package_plan(&parsed, dir.path()).expect_err("missing architecture");

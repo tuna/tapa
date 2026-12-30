@@ -970,7 +970,8 @@ These checks run even when there is no top report to refresh.
 Once compilation begins, the old graph is gone. If the
 build fails, `tapa pack` cannot pick up the rejected archive. A work
 directory last built with `--skip-aie` can still supply a hybrid package.
-Otherwise, rebuild the graph successfully before packing.
+In that case `pack` ignores any graph left in the work directory. To link
+a mixed design, successfully rebuild the graph and pack a fresh XO.
 
 #### When you can reuse PL results
 

@@ -1321,6 +1321,14 @@ suffix. For example, a memory `mem` alongside a scalar `mem_offset`
 gets the control `mem_offset_tapa`. Graph names and host
 argument positions stay unchanged.
 
+The AI Engine partition determines which files accompany a Vitis XO.
+For a hardware link, `VitisLinkMode::Full` takes a PL-only kernel and
+`WithAie` requires a graph and connectivity. VCK5000 always requires
+a controller with its graph. Direct Rust callers can request one on a
+custom platform with `WithAie { pl_control: true }`. Hardware emulation
+requires host graph control. Only PL-only candidates can stop at
+`PostRouteTiming`.
+
 The Vitis linker and cosimulator reconstruct the same PL kernel from
 `tapa.json` as the packager. A crossing PLIO can occupy the first alias of
 a memory address. The bus then takes the next free alias. In `kernel.xml`

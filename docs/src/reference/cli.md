@@ -490,6 +490,12 @@ step also handles AI Engine companion files or a graph-only design.
 For the complete flows see [Alveo](../howto/build-and-run.md) and
 [AI Engine tasks](../howto/aie.md#building-and-linking).
 
+For an XO, keep the [companion files](output-files.md) required by its
+task graph and platform beside the package. Missing or unexpected
+companions stop the link. A mixed XO built with `--skip-aie` serves
+hybrid cosimulation only. Run [`synth --aie-only`](../howto/aie.md#iterating-on-the-ai-engine-only)
+with the same device and clock, then pack again before linking.
+
 For a Vitis kernel link, TAPA selects Vivado's `Explore` placement directive
 on Versal, including designs with an AI Engine graph. Other Vitis platforms
 use `EarlyBlockPlacement`. Synthesis records whether the platform is Versal
