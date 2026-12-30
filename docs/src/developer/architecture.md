@@ -787,11 +787,11 @@ and logic. Its exclusive borrow keeps names stable. `require_wire`
 returns the optional synthesis attribute for editing after the width
 and storage checks pass. Rename or remove declarations between batches.
 The next index sees those changes. In both ANSI and body port declarations,
-`MutableModule::from_parsed` retains inline output storage declared with
-`reg`, `logic`, `var logic` or `var` with an implicit type. ANSI inputs
-keep `logic` and `var logic` qualifiers and default values. Separate
-`wire` and `reg` declarations take precedence. Replacing the upper-task
-body demotes registered outputs to nets for child and controller wiring.
+`MutableModule::from_parsed` keeps inline storage, including procedural
+`output bit` ports and the pull-down on `tri0`. ANSI inputs retain their
+qualifiers and default values. Separate `wire` and `reg` declarations
+take precedence. Replacing the upper-task body demotes registered outputs
+to nets for child and controller wiring.
 HLS cleanup recognizes escaped and ordinary spellings of the same signal.
 It clears old assignments to `ap_done`, `ap_idle` and `ap_ready` so the
 task controller can drive those nets.
@@ -818,9 +818,9 @@ aggregate as an opaque type. Neither a member range nor a range inside
 `$bits` in an initializer can establish the width of a pin. Alias pins
 and replacement interfaces keep symbolic ranges and opaque types.
 
-A whole-module edit can replace the first range of a bit vector. Signedness,
-other dimensions and initializers stay with inline net and register ports
-and standalone signals, including names grouped under one type.
+A whole-module edit can replace the first range of a bit vector. Ports and
+standalone signals retain their declared type, other dimensions and
+initializers, including names grouped under one type.
 Standalone signals also retain synthesis attributes. For non-ANSI ports,
 separate nets and variables such as `tri`, `logic`, `var logic` and `bit`
 stay in the body with their port declarations. Emission rejects an added
@@ -835,7 +835,8 @@ Each pin must have a unique Verilog identifier. The builder checks
 contextual keywords and unusual spellings in the full declaration.
 A generated shell has no original source for `with_port_aliases`.
 
-`MutableModule::from_interface` rebuilds an existing interface. For an
+`MutableModule::from_interface` rebuilds an existing interface, using
+registers for `bit`, `logic`, `reg` and `var` vector outputs. For an
 upper task, `MutableModule::from_upper_task` also removes HLS controller
 artifacts and makes driven outputs nets. A top with AXI-Lite control
 rebuilds its internal signals. Neither path inherits wire drivers or

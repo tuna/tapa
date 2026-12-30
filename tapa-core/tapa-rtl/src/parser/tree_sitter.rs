@@ -201,7 +201,8 @@ impl SignalSyntax {
     fn is_qualified(&self, src: &str) -> bool {
         let prefix = src[self.prefix.clone()].trim_end();
         !self.suffix.is_empty()
-            || (!prefix.is_empty() && SignalKind::from_keyword(prefix).is_none())
+            || (!prefix.is_empty()
+                && (self.kind.is_none() || SignalKind::from_keyword(prefix) != self.kind))
             || !src[self.after_width.clone()].trim().is_empty()
     }
 }
@@ -247,37 +248,24 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
     for (direction, ty, _, field) in port_fields(node, src) {
         let name = text_of(field, src);
         let (dimension, width) = ty.and_then(|t| dimensions(t, src)).unzip();
-        module.ports.push(Port::new(name, direction, width));
-        let storage = ty.map(|node| match first_token(node) {
-            // Keep var on implicit and logic types. In particular, input
-            // logic defaults to a net. Only inspect direct types here
-            // since a dimension can contain its own type, e.g. $bits(int).
-            "var" => children_of(node)
-                .flat_map(children_of)
-                .find(|child| child.kind() == "data_type")
-                .filter(|&ty| first_token(ty) != "logic")
-                .unwrap_or(node),
-            _ => node,
-        });
-        let kind = match storage.map(first_token) {
+        let port = Port::new(name, direction, width);
+        let vector_output = direction == Direction::Output && !port.has_opaque_type();
+        module.ports.push(port);
+        let kind = match ty.map(first_token) {
             Some("supply1") => {
                 supply_high(module, name);
-                continue;
+                None
             }
-            Some("reg" | "var" | "logic") if direction == Direction::Output => {
-                Some(SignalKind::Reg)
-            }
-            Some("var") if direction == Direction::Input => None,
+            Some("reg" | "var" | "logic" | "bit") if vector_output => Some(SignalKind::Reg),
             Some("wire" | "logic") => Some(SignalKind::Wire),
-            None | Some("[" | "signed" | "unsigned") => None,
-            _ => continue,
+            _ => None,
         };
         let last = port_suffix(field)
             .filter(|&node| !is_comment(node))
             .last()
             .unwrap_or(field);
         let start = field.start_byte();
-        let ty = storage.map_or(start..start, |t| t.byte_range());
+        let ty = ty.map_or(start..start, |t| t.byte_range());
         let raw = signal_syntax(src, kind, ty, dimension, name, last);
         if kind == Some(SignalKind::Reg) || raw.is_qualified(src) {
             module.port_syntax.insert(identifier(name).into(), raw);

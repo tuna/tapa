@@ -110,13 +110,7 @@ fn port_declaration<'a>(
 ) -> impl fmt::Display + 'a {
     fmt::from_fn(move |f| {
         write!(f, "{}", port.direction)?;
-        // An opaque port type owns its storage qualifier. In particular
-        // a two-state element cannot acquire an explicit wire qualifier.
-        let kind = kind.filter(|_| {
-            port.width
-                .as_ref()
-                .is_none_or(|w| w.as_str().starts_with('['))
-        });
+        let kind = kind.filter(|_| !port.has_opaque_type());
         if kind.is_some() || original.is_some_and(|(_, raw)| !raw.prefix.is_empty()) {
             f.write_str(" ")?;
         }

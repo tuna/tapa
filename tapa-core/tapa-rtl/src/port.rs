@@ -112,6 +112,14 @@ impl Port {
         }
     }
 
+    /// An opaque type owns its storage qualifier. A two-state atom,
+    /// for example, cannot acquire an explicit wire qualifier.
+    pub(crate) fn has_opaque_type(&self) -> bool {
+        self.width
+            .as_ref()
+            .is_some_and(|w| !w.as_str().starts_with('['))
+    }
+
     /// Check a compact master pin against a TAPA interface. Data,
     /// strobes and IDs are checked together by [`tapa_protocol::AxiWidths`].
     pub fn check_axi(&self, pin: &AxiPort, bits: Option<u32>) -> Result<(), String> {

@@ -711,10 +711,16 @@ endmodule
             "output var signed [$bits(int)-1:0] t = -3",
             "output logic signed [3:0] u = -4",
             "output var logic signed [3:0] v = -5",
+            "output bit [3:0] b = 6",
+            "output int n = 7",
+            "output tri0 pd",
         ];
         for header in [
             format!("({input}, {regs}, {});", others.join(", ")),
-            format!("(i,q,r,s,t,u,v); {input}; {regs}; {};", others.join("; ")),
+            format!(
+                "(i,q,r,s,t,u,v,b,n,pd); {input}; {regs}; {};",
+                others.join("; ")
+            ),
         ] {
             let source = format!("module Stage{header} always @(i[0]) q <= i[0] >>> 1; endmodule");
             let module = VerilogModule::parse(&source).unwrap();
@@ -728,6 +734,7 @@ endmodule
             let replacement = MutableModule::from_interface(module).emit().unwrap();
             assert!(!replacement.contains('='), "{replacement}");
             assert!(replacement.contains("output reg [3:0] v"), "{replacement}");
+            assert!(replacement.contains("output reg [3:0] b"), "{replacement}");
         }
     }
 
