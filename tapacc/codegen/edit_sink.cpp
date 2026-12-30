@@ -1,7 +1,9 @@
 #include "edit_sink.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
+#include <vector>
 
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Lex/Lexer.h"
@@ -58,71 +60,81 @@ std::string TreeFileBuffer::LineMarker(clang::SourceLocation at, bool new_line,
   return FormatLineMarker(line, path, new_line, generated);
 }
 
-// Preserve insertions at both edges and consume edits inside a replacement.
-// Scratch variants have no buffer. The enclosing edit owns their markers.
-// Like clang::Rewriter, return true if the edit fails.
-static bool EditFile(clang::Rewriter& rewriter, TreeFileBuffer* file,
-                     clang::CharSourceRange range, llvm::StringRef text,
-                     bool after = true) {
-  auto& sm = rewriter.getSourceMgr();
-  const auto begin = range.getBegin();
-  if (range.isInvalid() || begin.isMacroID() || range.getEnd().isMacroID())
-    return true;
-  range = clang::Lexer::getAsCharRange(range, sm, rewriter.getLangOpts());
-  const auto end = range.getEnd();
-  if (range.isInvalid() || !sm.isWrittenInSameFile(begin, end) || end < begin)
-    return true;
-  if (begin == end) {
-    // The new text must precede its marker at this offset.
-    if (rewriter.InsertText(begin, text, after)) return true;
-  } else {
-    clang::Rewriter::RewriteOptions span;
-    span.IncludeInsertsAtBeginOfRange = false;
-    span.IncludeInsertsAtEndOfRange = false;
-    const int current = rewriter.getRangeSize(range, span);
-    if (current < 0 || rewriter.ReplaceText(begin, current, text)) return true;
-  }
-  if (file) file->ResnapAfterEdit(begin, end, text);
-  return false;
-}
-
-bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
-                                           llvm::StringRef text) {
-  const auto begin = range.getBegin();
-  if (!begin.isFileID() || !files_.count(sm_.getFileID(begin))) return false;
-  if (range.isCharRange() && begin == range.getEnd())
-    return !EditFile(rewriter_, this, range, SyntheticLead(begin, text));
-  return !EditFile(rewriter_, this, range, text);
-}
-
 std::string TreeFileBuffer::SyntheticLead(clang::SourceLocation begin,
                                           llvm::StringRef text) const {
   if (!begin.isFileID() || !text.contains('\n')) return text.str();
   return LineMarker(begin, /*new_line=*/true, text);
 }
 
-void TreeFileBuffer::ResnapAfterEdit(clang::SourceLocation begin,
-                                     clang::SourceLocation end,
-                                     llvm::StringRef text) {
+bool TreeFileBuffer::ReplaceWithLineResnap(clang::CharSourceRange range,
+                                           llvm::StringRef text, bool after) {
+  range = clang::Lexer::getAsCharRange(range, sm_, lang_);
+  const auto begin = range.getBegin(), end = range.getEnd();
+  if (range.isInvalid() || begin.isMacroID() || end.isMacroID() ||
+      end < begin || !sm_.isWrittenInSameFile(begin, end) ||
+      !files_.count(sm_.getFileID(begin)))
+    return false;
+  // An enclosing replacement owns everything in its interior. In
+  // particular, an include inside a removed task body has no text left.
+  const auto first = edits_.lower_bound(begin);
+  if (first != edits_.begin() && std::prev(first)->second.end > begin)
+    return end <= std::prev(first)->second.end;
+  if (begin != end) {
+    const auto last = edits_.lower_bound(end);
+    if (first != last && std::prev(last)->second.end > end) return false;
+  }
+  auto& edit = edits_.try_emplace(first, begin)->second;
+  const bool scratch = abs_path_.empty();
+  if (begin == end) {
+    edit.prefix.insert(after ? edit.prefix.size() : 0,
+                       scratch ? text.str() : SyntheticLead(begin, text));
+  } else {
+    edits_.erase(edits_.upper_bound(begin), edits_.lower_bound(end));
+    edit.end = end;
+    edit.text = text.str();
+  }
+  if (scratch) return true;
   const auto [file, begin_offset] = sm_.getDecomposedLoc(begin);
   const auto original = sm_.getBufferData(file);
   const auto end_offset = sm_.getFileOffset(end);
   const unsigned old_lines =
       llvm::count(original.slice(begin_offset, end_offset), '\n');
-  had_edits_ = true;
-  if (files_.size() > 1) edits_.push_back({begin_offset, end_offset, file});
-  if (old_lines == llvm::count(text, '\n')) return;  // count preserved
+  if (old_lines == llvm::count(text, '\n')) return true;  // count preserved
 
   // If the original newline remains, pin the next line from its start.
   // No marker is needed when nothing else follows the edit.
   const unsigned marker =
       end_offset + original.substr(end_offset).starts_with('\n');
-  if (marker >= original.size()) return;
+  if (marker >= original.size()) return true;
   const auto at = sm_.getLocForStartOfFile(file).getLocWithOffset(marker);
-  if (files_.size() > 1) edits_.push_back({marker, marker, file});
   // Earlier edits at this offset must precede the marker. They can end
   // mid-line, so keep the directive on its own line.
-  rewriter_.InsertTextAfter(at, LineMarker(at, begin_offset != 0));
+  edits_[at].prefix += LineMarker(at, begin_offset != 0);
+  return true;
+}
+
+// The original coordinates apply to definitions, declaration stubs,
+// macro boundaries and the finished file. Visit only the edited span.
+void TreeFileBuffer::Append(std::string& out, clang::SourceLocation begin,
+                            clang::SourceLocation end,
+                            clang::SourceLocation skip) const {
+  const auto [file, offset] = sm_.getDecomposedLoc(begin);
+  const auto source = sm_.getBufferData(file);
+  auto cursor = offset;
+  out.reserve(out.size() + sm_.getFileOffset(end) - offset);
+  for (auto it = edits_.lower_bound(begin);
+       it != edits_.end() && it->first <= end; ++it) {
+    const auto& [at, edit] = *it;
+    const auto pos = sm_.getFileOffset(at);
+    out += source.slice(cursor, pos);
+    if (at != skip) out += edit.prefix;
+    cursor = pos;
+    if (at < end && edit.end.isValid()) {
+      out += edit.text;
+      cursor = sm_.getFileOffset(edit.end);
+    }
+  }
+  out += source.slice(cursor, sm_.getFileOffset(end));
 }
 
 std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
@@ -134,22 +146,29 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
   // for the original text after later edits.
   const auto first = *files_.begin();
   const auto original = sm_.getBufferData(first);
-  if (!had_edits_) return original.str();
+  if (edits_.empty()) return original.str();
   std::string out = FormatLineMarker(1, abs_path_);
-  if (edits_.empty()) {
-    const auto& buffer = rewriter_.getEditBuffer(first);
-    out.reserve(out.size() + buffer.size());
-    llvm::raw_string_ostream os(out);
-    buffer.write(os);
+  if (files_.size() == 1) {
+    Append(out, sm_.getLocForStartOfFile(first), sm_.getLocForEndOfFile(first));
     return out;
   }
 
-  // Clang edits each inclusion in its own coordinates. Disjoint edits
+  // Each inclusion records edits in its own coordinates. Disjoint edits
   // compose directly. For an overlap, each contributing inclusion must
   // have rendered the same bytes (including insertions on either edge).
-  auto edits = edits_;
+  struct Span {
+    unsigned begin, end;
+    clang::FileID file;
+  };
+  std::vector<Span> edits;
+  for (const auto& [at, edit] : edits_) {
+    const auto [file, offset] = sm_.getDecomposedLoc(at);
+    edits.push_back({offset,
+                     edit.end.isValid() ? sm_.getFileOffset(edit.end) : offset,
+                     file});
+  }
   llvm::stable_sort(
-      edits, [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+      edits, [](const Span& a, const Span& b) { return a.begin < b.begin; });
   unsigned cursor = 0;
   for (size_t i = 0; i < edits.size();) {
     const auto begin = edits[i].begin;
@@ -162,8 +181,9 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
     out += original.slice(cursor, begin);
     const auto render = [&](clang::FileID file) {
       auto start = sm_.getLocForStartOfFile(file);
-      return rewriter_.getRewrittenText(clang::CharSourceRange::getCharRange(
-          start.getLocWithOffset(begin), start.getLocWithOffset(end)));
+      std::string text;
+      Append(text, start.getLocWithOffset(begin), start.getLocWithOffset(end));
+      return text;
     };
     const auto bytes = render(*contributors.begin());
     for (const auto file : contributors) {
@@ -184,26 +204,30 @@ std::optional<std::string> TreeFileBuffer::Render(std::string* error) const {
 
 EditSink::EditSink(clang::ASTContext& ctx, MirroredFiles files,
                    const TokenRecording& recording)
-    : ctx_(ctx),
-      rewriter_(ctx.getSourceManager(), ctx.getLangOpts()),
-      recording_(recording) {
+    : ctx_(ctx), recording_(recording) {
   for (auto& [path, ids] : files) {
-    auto& buffer = buffers_.try_emplace(path, rewriter_, std::move(ids), path)
-                       .first->second;
+    auto& buffer =
+        buffers_.try_emplace(path, ctx_, std::move(ids), path).first->second;
     for (const auto file : buffer.files()) buffers_by_file_[file] = &buffer;
   }
 }
 
-EditSink::EditSink(const EditSink& original, clang::CharSourceRange definition,
-                   llvm::ArrayRef<Replacement> inherited)
-    : ctx_(original.ctx_),
-      rewriter_(ctx_.getSourceManager(), ctx_.getLangOpts()),
-      recording_(original.recording_),
-      buffers_by_file_{
-          {getSourceMgr().getFileID(definition.getBegin()), nullptr}} {
-  for (const auto& [range, text] : inherited)
-    if (definition.getAsRange().fullyContains(range.getBegin()))
-      ReplaceText(range, text);
+EditSink::EditSink(const EditSink& original, clang::CharSourceRange definition)
+    : ctx_(original.ctx_), recording_(original.recording_) {
+  const auto begin = definition.getBegin();
+  const auto* source = original.BufferForLocation(begin);
+  if (!source) return;
+  const auto file = getSourceMgr().getFileID(begin);
+  auto& scratch =
+      buffers_.try_emplace("", ctx_, std::set{file}, "").first->second;
+  buffers_by_file_[file] = &scratch;
+  // Inherit replacements in the original range. Guard insertions
+  // and line markers belong to the enclosing file.
+  for (auto it = source->edits_.lower_bound(begin);
+       it != source->edits_.end() && it->first <= definition.getEnd(); ++it) {
+    const auto& [at, edit] = *it;
+    if (edit.end.isValid()) scratch.edits_[at] = {edit.end, {}, edit.text};
+  }
 }
 
 TreeFileBuffer* EditSink::BufferForPath(const std::string& path) {
@@ -211,32 +235,17 @@ TreeFileBuffer* EditSink::BufferForPath(const std::string& path) {
   return it == buffers_.end() ? nullptr : &it->second;
 }
 
-TreeFileBuffer* EditSink::BufferForLocation(clang::SourceLocation loc) {
+TreeFileBuffer* EditSink::BufferForLocation(clang::SourceLocation loc) const {
   if (!loc.isFileID()) return nullptr;
   const auto it = buffers_by_file_.find(getSourceMgr().getFileID(loc));
   return it == buffers_by_file_.end() ? nullptr : it->second;
 }
 
-auto EditSink::EditedMacros(clang::SourceRange range) const {
-  // A signature needs only invocations starting inside its file range.
-  // Raw locations are ordered within a FileID. The final flush visits all.
-  auto first = splices_.begin(), last = splices_.end();
-  const auto begin = range.getBegin(), end = range.getEnd();
-  if (range.isValid() && begin <= end &&
-      getSourceMgr().isWrittenInSameFile(begin, end)) {
-    first = splices_.lower_bound(begin);
-    last = splices_.upper_bound(end);
-  }
-  return llvm::make_filter_range(
-      llvm::make_range(first, last),
-      [](const auto& entry) { return entry.second.has_edits(); });
-}
-
 void EditSink::FlushMacroSplices() {
-  for (const auto& [begin, splice] : EditedMacros()) {
-    // An unmirrored spelling file was rejected when its edits arrived.
-    if (auto* buffer = BufferForLocation(begin))
-      buffer->ReplaceWithLineResnap(splice.invocation(), splice.Render());
+  for (const auto& [begin, splice] : splices_) {
+    if (splice.has_edits() && !BufferForLocation(begin)->ReplaceWithLineResnap(
+                                  splice.invocation(), splice.Render()))
+      ErrorAt(ctx_, begin, "cannot rewrite overlapping macro invocations");
   }
 }
 
@@ -244,7 +253,7 @@ void EditSink::FlushMacroSplices() {
 // edit lands in its invocation's spelled file, which is under the same
 // rule as a direct edit.
 bool EditSink::Mirrored(clang::SourceLocation loc) {
-  clang::SourceManager& sm = rewriter_.getSourceMgr();
+  clang::SourceManager& sm = getSourceMgr();
   if (buffers_by_file_.count(sm.getFileID(loc)) != 0) return true;
   ErrorAt(ctx_, loc, "cannot rewrite %0 in non-mirrored file '%1'")
       << construct_ << sm.getFilename(loc);
@@ -338,7 +347,8 @@ bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
   if (begin.isMacroID() || end.isMacroID())
     return ViaSplice(SpliceEdit::kReplace, {begin, end}, text);
   if (!CanRewrite({begin, end})) return true;
-  if (!EditFile(rewriter_, BufferForLocation(begin), range, text)) return false;
+  if (BufferForLocation(begin)->ReplaceWithLineResnap(range, text))
+    return false;
   ErrorAt(ctx_, begin, "cannot rewrite %0: expected a range in one source file")
       << construct_;
   return true;
@@ -352,12 +362,8 @@ bool EditSink::Insert(clang::SourceLocation loc, llvm::StringRef text,
     return ViaSplice(SpliceEdit::kBefore, loc, text);
   }
   if (!Mirrored(loc)) return true;
-  auto* file = BufferForLocation(loc);
-  const auto source = clang::CharSourceRange::getCharRange(loc, loc);
-  if (file && text.contains('\n'))
-    return EditFile(rewriter_, file, source, file->SyntheticLead(loc, text),
-                    after);
-  return EditFile(rewriter_, file, source, text, after);
+  return !BufferForLocation(loc)->ReplaceWithLineResnap(
+      clang::CharSourceRange::getCharRange(loc, loc), text, after);
 }
 
 bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
@@ -368,31 +374,34 @@ bool EditSink::InsertTextAfterToken(clang::SourceLocation loc,
       text);
 }
 
-std::string EditSink::getRewrittenText(clang::CharSourceRange range) const {
-  if (range.getBegin().isMacroID() || range.getEnd().isMacroID()) {
-    return rewriter_.getRewrittenText(range);
-  }
-  // Until the final flush, a guard's signature stub must read edited
-  // invocations wholly in range from their splices.
+std::string EditSink::getRewrittenText(clang::CharSourceRange range,
+                                       bool stub) const {
   const auto& sm = getSourceMgr();
   const auto& lang = getLangOpts();
-  const auto end = clang::Lexer::getAsCharRange(range, sm, lang).getEnd();
+  range = clang::Lexer::getAsCharRange(range, sm, lang);
   auto cursor = range.getBegin();
+  const auto end = range.getEnd();
+  const auto* file = BufferForLocation(cursor);
+  if (!file || end < cursor || end.isMacroID() ||
+      !sm.isWrittenInSameFile(cursor, end))
+    return {};
+  // An adjacent declaration can have inserted a guard at the same offset.
+  const auto skip = stub ? cursor : clang::SourceLocation();
   std::string text;
-  for (const auto& [begin, splice] : EditedMacros({cursor, end})) {
+  // Pending macro edits compose into the copy before the final flush.
+  for (auto it = splices_.lower_bound(cursor);
+       it != splices_.end() && it->first < end; ++it) {
+    const auto& [begin, splice] = *it;
+    if (!splice.has_edits() || begin < cursor) continue;
     const auto invocation_end =
         clang::Lexer::getAsCharRange(splice.invocation(), sm, lang).getEnd();
-    if (!sm.isWrittenInSameFile(begin, cursor) ||
-        sm.isBeforeInTranslationUnit(begin, cursor) ||
-        sm.isBeforeInTranslationUnit(end, invocation_end))
-      continue;
-    text += rewriter_.getRewrittenText(
-        clang::CharSourceRange::getCharRange(cursor, begin));
+    if (invocation_end > end) continue;
+    file->Append(text, cursor, begin, skip);
     text += splice.Render();
     cursor = invocation_end;
   }
-  return text + rewriter_.getRewrittenText(
-                    clang::CharSourceRange::getCharRange(cursor, end));
+  file->Append(text, cursor, end, skip);
+  return text;
 }
 
 clang::CharSourceRange EditSink::SpelledRange(clang::SourceRange range) const {
@@ -406,14 +415,6 @@ clang::CharSourceRange EditSink::SpelledRange(clang::SourceRange range) const {
           expansion->Spelled.back().location());
   }
   return sm.getExpansionRange(range);
-}
-
-clang::SourceManager& EditSink::getSourceMgr() const {
-  return rewriter_.getSourceMgr();
-}
-
-const clang::LangOptions& EditSink::getLangOpts() const {
-  return rewriter_.getLangOpts();
 }
 
 }  // namespace tapa::cc

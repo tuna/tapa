@@ -1313,7 +1313,9 @@ These checks leave `#include_next` alone because its search resumes after
 the directory that supplied the including file. Moving that file can
 change which same-named header is selected.
 
-Each translation unit rewrites one buffer per mirrored source path.
+Each translation unit indexes edits by original source location. Backend
+variants copy only replacements inside the selected definition. They
+compose their own insertions before the file adds line markers.
 All visits to a computed include such as `#include HEADER` must keep
 the macro or require the same replacement. Use separate include lines
 when the expansions need different rewrites.

@@ -6,13 +6,11 @@
 #include <set>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/LangOptions.h"
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
-#include "clang/Rewrite/Core/Rewriter.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -30,30 +28,25 @@ namespace tapa::cc {
 // many earlier edits shifted the text physically.
 class TreeFileBuffer {
  public:
-  TreeFileBuffer(clang::Rewriter& rewriter, std::set<clang::FileID> files,
+  TreeFileBuffer(clang::ASTContext& ctx, std::set<clang::FileID> files,
                  std::string abs_path)
-      : sm_(rewriter.getSourceMgr()),
-        rewriter_(rewriter),
+      : sm_(ctx.getSourceManager()),
+        lang_(ctx.getLangOpts()),
         files_(std::move(files)),
         abs_path_(std::move(abs_path)) {}
 
   const std::set<clang::FileID>& files() const { return files_; }
 
   // True if the include, macro expansion or guard was applied to this file.
-  bool ReplaceWithLineResnap(clang::CharSourceRange range,
-                             llvm::StringRef text);
-
-  // Record an applied edit using original file locations in this buffer.
-  void ResnapAfterEdit(clang::SourceLocation begin, clang::SourceLocation end,
-                       llvm::StringRef text);
-
+  bool ReplaceWithLineResnap(clang::CharSourceRange range, llvm::StringRef text,
+                             bool after = true);
   // A generated block uses tapa:<physical path> at its anchor's presumed
   // line. A trailing line marker restores the user's original identity.
   std::string SyntheticLead(clang::SourceLocation begin,
                             llvm::StringRef text) const;
 
   bool UneditedCopyOf(llvm::StringRef content) const {
-    return !had_edits_ && sm_.getBufferData(*files_.begin()) == content;
+    return edits_.empty() && sm_.getBufferData(*files_.begin()) == content;
   }
 
   // The whole file: original bytes when unedited, else the rewritten text.
@@ -61,40 +54,41 @@ class TreeFileBuffer {
   std::optional<std::string> Render(std::string* error) const;
 
  private:
+  friend class EditSink;
+  void Append(std::string& text, clang::SourceLocation begin,
+              clang::SourceLocation end, clang::SourceLocation skip = {}) const;
   std::string LineMarker(clang::SourceLocation at, bool new_line,
                          llvm::StringRef generated = {}) const;
   clang::SourceManager& sm_;
-  clang::Rewriter& rewriter_;
+  const clang::LangOptions& lang_;
   std::set<clang::FileID> files_;
-  // Original offsets of the edits to merge in a repeatedly entered file.
+  // Replacing [at,end) retains insertions at both edges. An insertion
+  // needs no end and no replacement text.
   struct Edit {
-    unsigned begin, end;
-    clang::FileID file;
+    clang::SourceLocation end;
+    std::string prefix, text;
   };
-  std::vector<Edit> edits_;
+  std::map<clang::SourceLocation, Edit> edits_;
   std::string abs_path_;
-  bool had_edits_ = false;
 };
 
 using MirroredFiles = std::map<std::string, std::set<clang::FileID>>;
 
-// One translation unit shares a Rewriter, one buffer per mirrored source
+// One translation unit has one buffer per mirrored source
 // and one splice per edited macro invocation. Like clang::Rewriter,
 // mutation methods return true on failure.
 class EditSink {
  public:
   EditSink(clang::ASTContext& ctx, MirroredFiles files,
            const TokenRecording& recording);
-  using Replacement = std::pair<clang::CharSourceRange, std::string>;
-  // A variant inherits skipped-source edits inside its definition.
+  // A variant inherits replacements inside its definition.
   // The final replacement supplies its line markers.
-  EditSink(const EditSink& original, clang::CharSourceRange definition,
-           llvm::ArrayRef<Replacement> inherited);
+  EditSink(const EditSink& original, clang::CharSourceRange definition);
   EditSink(const EditSink&) = delete;
   EditSink& operator=(const EditSink&) = delete;
 
   TreeFileBuffer* BufferForPath(const std::string& path);
-  TreeFileBuffer* BufferForLocation(clang::SourceLocation loc);
+  TreeFileBuffer* BufferForLocation(clang::SourceLocation loc) const;
   const auto& buffers() const { return buffers_; }
   void FlushMacroSplices();
   llvm::ArrayRef<clang::SourceRange> SkippedRanges() const {
@@ -127,9 +121,10 @@ class EditSink {
 
   clang::ASTContext& getASTContext() const { return ctx_; }
   clang::CharSourceRange SpelledRange(clang::SourceRange range) const;
-  std::string getRewrittenText(clang::CharSourceRange range) const;
-  clang::SourceManager& getSourceMgr() const;
-  const clang::LangOptions& getLangOpts() const;
+  std::string getRewrittenText(clang::CharSourceRange range,
+                               bool stub = false) const;
+  clang::SourceManager& getSourceMgr() const { return ctx_.getSourceManager(); }
+  const clang::LangOptions& getLangOpts() const { return ctx_.getLangOpts(); }
 
  private:
   // A file location names a mirrored file (reports once when it does not).
@@ -137,19 +132,17 @@ class EditSink {
   // The splice a macro-owned location composes into; nullptr after
   // reporting the precise reason.
   ExpansionSplice* MacroSide(clang::SourceLocation loc);
-  auto EditedMacros(clang::SourceRange range = {}) const;
   void ReportSpliceReject(clang::SourceLocation loc, llvm::StringRef why);
   bool Insert(clang::SourceLocation loc, llvm::StringRef text, bool after);
   bool ViaSplice(SpliceEdit edit, clang::SourceRange range,
                  llvm::StringRef text);
 
   clang::ASTContext& ctx_;
-  clang::Rewriter rewriter_;
   const TokenRecording& recording_;
   std::map<clang::SourceLocation, ExpansionSplice> splices_;
   std::map<std::string, TreeFileBuffer> buffers_;
-  // All inclusions of a mirrored file point to the same buffer. A scratch
-  // variant tracks its one allowed FileID without emitting line markers.
+  // Inclusions of a mirrored file share a buffer. A scratch variant
+  // uses one FileID and an empty path to suppress its own markers.
   std::map<clang::FileID, TreeFileBuffer*> buffers_by_file_;
   std::string construct_ = "source construct";
 };

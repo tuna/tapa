@@ -369,8 +369,7 @@ void VisitAttributeLists(
 // Apply skipped attributes before a body can be replaced. Each guarded
 // copy of a definition starts with the same edits, without repeating the
 // diagnostic or scanning the skipped source again.
-std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
-  std::vector<EditSink::Replacement> attrs;
+void StripSkippedAttrs(EditSink& edits) {
   const auto skipped = edits.SkippedRanges();
   auto& ctx = edits.getASTContext();
   const clang::SourceManager& sm = ctx.getSourceManager();
@@ -418,10 +417,8 @@ std::vector<EditSink::Replacement> StripSkippedAttrs(EditSink& edits) {
           const auto span = clang::CharSourceRange::getCharRange(
               at, begin.getLocWithOffset(end));
           edits.ReplaceText(span, kept);
-          attrs.emplace_back(span, std::move(kept));
         });
   }
-  return attrs;
 }
 
 }  // namespace
@@ -459,12 +456,7 @@ std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
   const auto end =
       edits.getSourceMgr().getExpansionLoc(func->getBody()->getBeginLoc());
   auto signature = clang::CharSourceRange::getCharRange(begin, end);
-  // A neighboring declaration can end exactly where this one starts.
-  // Clang includes insertions at both ends of a range.
-  const auto prefix = clang::CharSourceRange::getCharRange(begin, begin);
-  auto text = edits.getRewrittenText(signature);
-  text.erase(0, edits.getRewrittenText(prefix).size());
-  return text + ";";
+  return edits.getRewrittenText(signature, /*stub=*/true) + ";";
 }
 
 clang::SourceRange DeclarationRange(const clang::FunctionDecl* func,
@@ -520,9 +512,9 @@ std::string GuardClosing(const std::string& fallback) {
 }
 
 template <typename Variants, typename Rewrite>
-void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
-                   clang::SourceRange definition, const Variants& variants,
-                   const Rewrite& rewrite, const TaskDecl* task = nullptr,
+void GuardVariants(EditSink& edits, clang::SourceRange definition,
+                   const Variants& variants, const Rewrite& rewrite,
+                   const TaskDecl* task = nullptr,
                    const std::string& owner = {}) {
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
@@ -531,11 +523,11 @@ void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
   // Inactive tasks need a declaration. A helper's fallback is its full
   // definition for the default backend.
   if (task) {
-    EditSink sink(edits, source, attrs);
+    EditSink sink(edits, source);
     fallback = CaptureStub(*task, source.getBegin(), sink);
   }
   for (const auto& [target, defines] : variants) {
-    EditSink sink(edits, source, attrs);
+    EditSink sink(edits, source);
     rewrite(target, sink);
     auto text = sink.getRewrittenText(source);
     if (task && task->signature.host_kernel && target == SynthTarget::HLS)
@@ -549,7 +541,9 @@ void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
   }
   guarded += GuardClosing(fallback);
   if (TreeFileBuffer* buffer = edits.BufferForLocation(source.getBegin())) {
-    buffer->ReplaceWithLineResnap(source, "\n" + guarded);
+    if (!buffer->ReplaceWithLineResnap(source, "\n" + guarded))
+      ErrorAt(edits.getASTContext(), source.getBegin(),
+              "cannot rewrite overlapping definitions");
   }
 }
 
@@ -572,7 +566,7 @@ void RewriteHelper(const clang::FunctionDecl* func, SynthTarget target,
 void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
                                       EditSink& edits) const {
   // Strip inactive attributes before copying any text into stubs or variants.
-  const auto attrs = StripSkippedAttrs(edits);
+  StripSkippedAttrs(edits);
   auto& ctx = edits.getASTContext();
 
   // A shared header must render identically even when its including TUs see
@@ -653,7 +647,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       LowerBody(task.def, target, sink, keep, mixed);
     };
     if (single) return rewrite(model.target, edits);
-    GuardVariants(edits, attrs, definition, variants, rewrite, &model, owner);
+    GuardVariants(edits, definition, variants, rewrite, &model, owner);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -751,7 +745,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
 
   for (const auto& group : mixed_helpers) {
     const auto& funcs = group.second;
-    GuardVariants(edits, attrs, DeclarationRange(funcs.front(), edits), guards,
+    GuardVariants(edits, DeclarationRange(funcs.front(), edits), guards,
                   [&](SynthTarget target, EditSink& sink) {
                     for (const auto* func : funcs)
                       RewriteHelper(func, target, sink, mixed);
