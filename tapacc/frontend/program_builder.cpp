@@ -8,6 +8,7 @@
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/QualTypeNames.h"
 #include "clang/Basic/SourceManager.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -596,11 +597,8 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   // Rules 4 and 5. Internal definitions cannot be tasks. The top must
   // resolve to one external function, and ordinary tasks need unique names.
   const Function* template_top = nullptr;
-  struct Candidates {
-    Function* first = nullptr;
-    Function* duplicate = nullptr;
-  };
-  std::map<std::string_view, Candidates> by_plain_name;
+  llvm::SmallDenseMap<llvm::StringRef, std::pair<Function*, Function*>, 8>
+      ordinary;
   for (auto& [key, def] : functions_) {
     if (!def.tu) continue;
     if (def.internal) {
@@ -614,14 +612,14 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     if (def.is_template_spec || def.pattern) {
       if (def.plain_name == top_ && !template_top) template_top = &def;
     } else {
-      auto& [first, second] = by_plain_name[def.plain_name];
+      auto& [first, second] = ordinary[def.name];
       if (!first)
         first = &def;
       else if (!second)
         second = &def;
     }
   }
-  const auto [found, duplicate] = by_plain_name[top_];
+  const auto [found, duplicate] = ordinary.lookup(top_);
   if (!found && template_top)
     return Fail("top-level task '" + top_ + "' (defined at " +
                 template_top->loc +
@@ -757,11 +755,9 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   // A specialization goes by its mangled name. A plain task and a
   // specialization may therefore share a name, but never a guard.
   for (Function& task : tasks_) {
-    const auto& name = task.plain_name;
-    const auto it = by_plain_name.find(name);
-    if (it != by_plain_name.end() && it->second.duplicate) {
-      const auto [first, second] = it->second;
-      return Fail("task '" + name + "' re-defined: " + second->Where() +
+    const auto [first, second] = ordinary.lookup(task.name);
+    if (second) {
+      return Fail("task '" + task.name + "' re-defined: " + second->Where() +
                   " and " + first->Where() +
                   "; task names must be unique across the program");
     }

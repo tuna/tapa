@@ -1104,7 +1104,8 @@ Only upper tasks have a graph of instances, streams and forwarded ports.
 Generated movers have no source declaration.
 
 Hierarchy checks use canonical declaration order and keep overloads
-distinct until name validation. The same invocation list supplies both
+distinct until name validation, which uses a specialization's generated
+name. The same invocation list supplies both
 the selected definitions and the calls that issue hardware instances.
 Only positive-count calls reachable from the top propagate synthesis
 targets and frame routes. Cycle checks also cover dormant definitions.

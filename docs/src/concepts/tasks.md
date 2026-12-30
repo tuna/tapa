@@ -155,6 +155,9 @@ visible body may return unless it is marked `[[noreturn]]`.
 
 ### Templates and generated names
 
+- An ordinary task needs a unique unqualified name among ordinary function
+  definitions with external linkage. A template specialization uses its
+  generated name. Ordinary helpers may overload its source name.
 - A leaf task can be a function template. Overloads such as `Scale<int>`
   and `Scale<2>` can use different definitions even when their port types
   match. An explicit specialization (`template <> void Scale<2>(...) {...}`)

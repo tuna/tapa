@@ -879,6 +879,8 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
         void X_Y(tapa::async_mmap<float>&);
         void tapa_mover_X_Y_src_reads(int n) {}
         void tapa_mangled_Z3FooIiEvT_(int y) {}
+        void Foo(int) {}
+        void Foo(long) {}
         template <class T>
         void Foo(T x) {}
         void Top(tapa::mmap<int> a, tapa::mmap<float> b) {
