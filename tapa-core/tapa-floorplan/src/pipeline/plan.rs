@@ -57,13 +57,12 @@ impl DirectedNet {
         1 + usize::from(self.kind == NetKind::LaunchReset)
     }
 
-    /// Launch and Reset share a path but own independent RTL registers.
-    fn channels(&self, graph: &FloorGraph) -> impl Iterator<Item = (RoutedChannel, u32)> {
+    /// Save the physical channel and, for Launch, a matching Reset path.
+    fn channels(&self, graph: &FloorGraph) -> (RoutedChannel, Option<RoutedChannel>) {
         let control = |child: usize, channel| RoutedChannel::Control {
             instance: graph.vertices[child].name.clone(),
             channel,
         };
-        let mut width = self.width;
         let mut reset = None;
         let first = match &self.kind {
             NetKind::Stream { storage, .. } => RoutedChannel::Stream {
@@ -75,13 +74,12 @@ impl DirectedNet {
                 channel: *channel,
             },
             NetKind::LaunchReset => {
-                width -= 1;
-                reset = Some((control(self.dst, ControlChannel::Reset), 1));
+                reset = Some(control(self.dst, ControlChannel::Reset));
                 control(self.dst, ControlChannel::Launch)
             }
             NetKind::Completion => control(self.src, ControlChannel::Completion),
         };
-        std::iter::once((first, width)).chain(reset)
+        (first, reset)
     }
 }
 
@@ -154,18 +152,26 @@ pub(crate) fn route_assignment(
         route_nets(nets, device, Some(&budget), solver, opts)?
     };
     let mut routes = Vec::with_capacity(outputs);
-    for (path, (_, edge)) in paths.into_iter().zip(cross_slot_nets(graph, regions)) {
+    for (path, (net, edge)) in paths.into_iter().zip(cross_slot_nets(graph, regions)) {
         let registers = pipeline_reg_cells(&path, scheme);
+        // Launch and Reset share all stages. Account for both before
+        // expanding the bundle into the two physical pipelines.
+        let (channel, reset) = edge.channels(graph);
+        edge.kind
+            .account(usage, net, &registers)
+            .map_err(|detail| PipelineError::Accounting {
+                link: channel_label(&channel).to_string(),
+                detail,
+            })?;
         let stages = std::iter::repeat_n((path, registers), edge.channel_count());
-        for ((channel, width), (route, reg_regions)) in edge.channels(graph).zip(stages) {
-            let route = PipelineRoute {
+        let channels = std::iter::once(channel).chain(reset);
+        for (channel, (route, reg_regions)) in channels.zip(stages) {
+            routes.push(PipelineRoute {
                 channel,
                 route,
                 scheme,
                 reg_regions,
-            };
-            edge.account(usage, regions, &route, width)?;
-            routes.push(route);
+            });
         }
     }
     validate_realized_usage(usage, device, caps)?;
@@ -188,86 +194,56 @@ pub(crate) fn channel_label(channel: &RoutedChannel) -> impl std::fmt::Display +
     })
 }
 
-impl DirectedNet {
+impl NetKind {
+    /// Charge one directed crossing at its routed width. The router
+    /// selects only paths with these endpoints and provides the Body slots.
     fn account(
         &self,
         usage: &mut BTreeMap<Cell, Area>,
-        regions: &[Cell],
-        route: &PipelineRoute,
-        width: u32,
-    ) -> Result<(), PipelineError> {
-        let error = |detail: &str| PipelineError::Accounting {
-            link: channel_label(&route.channel).to_string(),
-            detail: detail.to_string(),
-        };
-        let (src, dst) = (regions[self.src], regions[self.dst]);
-        for (endpoint, actual, placed) in [
-            ("Head", route.route.first(), src),
-            ("Tail", route.route.last(), dst),
-        ] {
-            let &actual =
-                actual.ok_or_else(|| error(&format!("route has no {endpoint} region")))?;
-            if actual != placed {
-                return Err(error(&format!(
-                    "{endpoint} route region `{actual:?}` differs from `{placed:?}`"
-                )));
-            }
-        }
-
+        RouteNet { src, dst, width }: RouteNet,
+        bodies: &[Cell],
+    ) -> Result<(), String> {
         // FIFO construction and compact AXI both include VALID and READY
         // in addition to a nonempty payload. Control nets have no handshake.
         // Only a stream has storage already charged to its destination.
-        let storage = match self.kind {
-            NetKind::Stream { depth, .. } => {
+        let storage = match *self {
+            Self::Stream { depth, .. } => {
                 let payload = width - 2;
                 let original = stream_storage_area(payload, depth);
                 let current = usage
                     .get_mut(&dst)
-                    .ok_or_else(|| error(&format!("missing baseline usage for `{dst:?}`")))?;
+                    .ok_or_else(|| format!("missing baseline usage for `{dst:?}`"))?;
                 *current = current.checked_sub(original).ok_or_else(|| {
-                    error(&format!(
-                        "baseline usage in `{dst:?}` does not contain its FIFO estimate"
-                    ))
+                    format!("baseline usage in `{dst:?}` does not contain its FIFO estimate")
                 })?;
                 Some((payload, depth))
             }
-            NetKind::Axi { .. } => Some((width - 2, AXI_PIPELINE_DEPTH)),
-            NetKind::LaunchReset | NetKind::Completion => None,
+            Self::Axi { .. } => Some((width - 2, AXI_PIPELINE_DEPTH)),
+            Self::LaunchReset | Self::Completion => None,
         };
-        let mut add = |region, area| {
-            let current = usage.entry(region).or_default();
-            *current = current
-                .checked_add(area)
-                .ok_or_else(|| error(&format!("resource count overflows in `{region:?}`")))?;
-            Ok::<_, PipelineError>(())
-        };
-
         // A handshake replaces the Tail with storage and qualifies VALID
         // at the Head. Control pipelines use registers at both ends.
-        if let Some((payload, depth)) = storage {
-            let level = route
-                .body_level()
-                .ok_or_else(|| error("Body level exceeds u32"))?;
-            let real_depth = handshake_tail_depth(depth, level)
-                .ok_or_else(|| error("Tail depth overflows u32"))?;
-            add(dst, fifo_area(payload, real_depth))?;
-        }
         let registers = Area {
             ff: u64::from(width),
             ..Area::default()
         };
-        add(
-            src,
-            Area {
-                lut: u64::from(storage.is_some()),
-                ..registers
-            },
-        )?;
-        for &region in &route.reg_regions {
-            add(region, registers)?;
-        }
-        if storage.is_none() {
-            add(dst, registers)?;
+        let mut head = registers;
+        let tail = if let Some((payload, depth)) = storage {
+            head.lut = 1;
+            let level = u32::try_from(bodies.len()).map_err(|_| "Body level exceeds u32")?;
+            let depth = handshake_tail_depth(depth, level).ok_or("Tail depth overflows u32")?;
+            fifo_area(payload, depth)
+        } else {
+            registers
+        };
+
+        let ends = [(dst, tail), (src, head)];
+        let body = bodies.iter().map(|&slot| (slot, registers));
+        for (region, area) in ends.into_iter().chain(body) {
+            let current = usage.entry(region).or_default();
+            *current = current
+                .checked_add(area)
+                .ok_or_else(|| format!("resource count overflows in `{region:?}`"))?;
         }
         Ok(())
     }
@@ -405,24 +381,23 @@ mod tests {
         usage
     }
 
-    /// Charge hand-built routes, including individual channels of a bus.
+    /// Charge the crossing nets with the specified Body locations.
+    /// The AXI tests check `ReadData` in isolation.
     fn realize_slot_usage(
         graph: &FloorGraph,
         regions: &[Cell],
         baseline: &BTreeMap<Cell, Area>,
-        routes: &[PipelineRoute],
+        bodies: &[Cell],
     ) -> Result<BTreeMap<Cell, Area>, PipelineError> {
         let mut usage = baseline.clone();
-        for route in routes {
-            let (edge, width) = cross_slot_nets(graph, regions)
-                .find_map(|(_, edge)| {
-                    let (_, width) = edge
-                        .channels(graph)
-                        .find(|(channel, _)| channel == &route.channel)?;
-                    Some((edge, width))
-                })
-                .expect("test route must name a crossing");
-            edge.account(&mut usage, regions, route, width)?;
+        for (net, edge) in cross_slot_nets(graph, regions) {
+            if matches!(edge.kind, NetKind::Axi { channel, .. } if channel != tapa_ir::AxiChannel::ReadData)
+            {
+                continue;
+            }
+            edge.kind
+                .account(&mut usage, net, bodies)
+                .expect("account net");
         }
         validate_realized_usage(
             &usage,
@@ -430,31 +405,6 @@ mod tests {
             ExactDseResourceCaps::new(MAX_USAGE_LIMIT, None),
         )?;
         Ok(usage)
-    }
-
-    fn read_data_route(scheme: PipelineScheme, reg_regions: Vec<Cell>) -> PipelineRoute {
-        let interface = mmap_interface();
-        PipelineRoute {
-            channel: RoutedChannel::Axi {
-                endpoint: interface.bus.endpoint,
-                bank: interface.bank,
-                channel: tapa_ir::AxiChannel::ReadData,
-            },
-            route: vec![(0, 0), (1, 0)],
-            scheme,
-            reg_regions,
-        }
-    }
-
-    fn stream_route(route: &[Cell], reg_regions: &[Cell]) -> PipelineRoute {
-        PipelineRoute {
-            channel: RoutedChannel::Stream {
-                fifo: "q_Top".to_string(),
-            },
-            route: route.to_vec(),
-            scheme: PipelineScheme::Single,
-            reg_regions: reg_regions.to_vec(),
-        }
     }
 
     #[test]
@@ -482,10 +432,10 @@ mod tests {
         for (fifo, width) in [("q32_Top", 35), ("q64_Top", 67)] {
             let expected = RoutedChannel::Stream { fifo: fifo.into() };
             assert!(
-                nets.iter().any(|(net, edge)| edge
-                    .channels(&graph)
-                    .eq([(expected.clone(), width)])
-                    && net.width == width),
+                nets.iter().any(
+                    |(net, edge)| edge.channels(&graph) == (expected.clone(), None)
+                        && net.width == width
+                ),
                 "{fifo}"
             );
         }
@@ -497,8 +447,7 @@ mod tests {
         let nets = cross_slot_nets(&graph, &regions).collect::<Vec<_>>();
         assert_eq!(nets.len(), 5);
         for (net, group) in nets {
-            let (RoutedChannel::Axi { channel, .. }, _) = group.channels(&graph).next().unwrap()
-            else {
+            let RoutedChannel::Axi { channel, .. } = group.channels(&graph).0 else {
                 panic!("expected AXI net")
             };
             match channel {
@@ -513,12 +462,11 @@ mod tests {
             }
         }
 
-        let route = read_data_route(PipelineScheme::Single, Vec::new());
         let realized = realize_slot_usage(
             &graph,
             &regions,
             &BTreeMap::from([((1, 0), logic_area(10, 20))]),
-            &[route],
+            &[],
         )
         .expect("account AXI pipeline");
         assert_eq!(
@@ -547,10 +495,13 @@ mod tests {
             instance: "worker#0".into(),
             channel,
         };
-        assert!(launch.channels(&graph).eq([
-            (control(ControlChannel::Launch), 34),
-            (control(ControlChannel::Reset), 1)
-        ]));
+        assert_eq!(
+            launch.channels(&graph),
+            (
+                control(ControlChannel::Launch),
+                Some(control(ControlChannel::Reset))
+            )
+        );
         assert_eq!((forward.src, forward.dst), ((0, 0), (0, 2)));
         assert_eq!((back.src, back.dst), ((0, 2), (0, 0)));
 
@@ -579,6 +530,21 @@ mod tests {
         assert_eq!(launch.route, reset.route);
         assert_eq!(launch.reg_regions, reset.reg_regions);
         assert_eq!(launch.scheme, reset.scheme);
+
+        let mut plan = tapa_ir::FloorplanResult {
+            device: "u280".to_owned(),
+            grid: (2, 3),
+            routes,
+            regions: graph.materialize_regions(&regions).unwrap(),
+            slot_usage: BTreeMap::new(),
+        };
+        plan.routed(None)
+            .expect("generated routes match their placements");
+        plan.routes[0].route.reverse();
+        let error = plan
+            .routed(None)
+            .expect_err("reversed control endpoints must fail");
+        assert!(error.contains("global controller placement"), "{error}");
     }
 
     #[test]
@@ -645,25 +611,11 @@ mod tests {
         let source = (0, 0);
         let body = (0, 1);
         let destination = (0, 2);
-        let control_route = |channel, route| PipelineRoute {
-            channel: RoutedChannel::Control {
-                instance: "worker#0".to_string(),
-                channel,
-            },
-            route,
-            scheme: PipelineScheme::Single,
-            reg_regions: vec![body],
-        };
-        let routes = [
-            control_route(ControlChannel::Launch, vec![source, body, destination]),
-            control_route(ControlChannel::Reset, vec![source, body, destination]),
-            control_route(ControlChannel::Completion, vec![destination, body, source]),
-        ];
         let realized = realize_slot_usage(
             &graph,
             &regions,
             &BTreeMap::from([(source, Area::default()), (destination, Area::default())]),
-            &routes,
+            &[body],
         )
         .expect("account control pipelines");
         for region in [&source, &body, &destination] {
@@ -673,12 +625,6 @@ mod tests {
                 "34 launch + reset + completion registers in {region:?}"
             );
         }
-
-        let mut invalid = routes[0].clone();
-        invalid.route.reverse();
-        let error = realize_slot_usage(&graph, &regions, &BTreeMap::new(), &[invalid])
-            .expect_err("reversed control endpoints must fail");
-        assert!(error.to_string().contains("Head route region"), "{error}");
     }
 
     #[test]
@@ -689,10 +635,9 @@ mod tests {
         let destination = (0, 2);
         let regions = stream_regions(&graph, destination);
         let baseline = baseline_usage(&graph, &regions);
-        let route = stream_route(&[source, body, destination], &[body]);
 
         let realized =
-            realize_slot_usage(&graph, &regions, &baseline, &[route]).expect("realized usage");
+            realize_slot_usage(&graph, &regions, &baseline, &[body]).expect("realized usage");
 
         assert_eq!(
             fifo_area(33, 128),
@@ -735,9 +680,8 @@ mod tests {
         )
         .ff;
         baseline.entry(source).or_default().ff = ff_limit - 34;
-        let route = stream_route(&[(0, 0), (1, 0)], &[]);
 
-        let error = realize_slot_usage(&graph, &regions, &baseline, &[route])
+        let error = realize_slot_usage(&graph, &regions, &baseline, &[])
             .expect_err("the Head exceeds the FF envelope");
         assert!(matches!(
             error,
@@ -832,13 +776,8 @@ mod tests {
             fifo_area(33, floorplanned_fifo_storage_depth(16)),
         );
 
-        let realized = realize_slot_usage(
-            &graph,
-            &regions,
-            &baseline,
-            &[stream_route(&[(0, 0), (1, 0)], &[])],
-        )
-        .expect("crossing usage");
+        let realized =
+            realize_slot_usage(&graph, &regions, &baseline, &[]).expect("crossing usage");
         assert_eq!(realized[&source], logic_area(1, 35));
         assert_eq!(
             realized[&destination],
@@ -945,7 +884,7 @@ mod tests {
             &graph,
             &regions,
             &baseline_usage(&graph, &regions),
-            &[stream_route(&[(0, 0), (0, 1), (0, 2)], &[(0, 1)])],
+            &[(0, 1)],
         )
         .expect("stream crossing");
         assert_eq!(
@@ -956,10 +895,9 @@ mod tests {
         // An AXI Double crossing of one hop: BODY_LEVEL 2. The Bodies add
         // only flip-flops, so the Tail shows in the LUT count.
         let (graph, regions) = one_mmap_graph();
-        let route = read_data_route(PipelineScheme::Double, vec![(0, 0), (1, 0)]);
         let baseline = baseline_usage(&graph, &regions);
-        let realized =
-            realize_slot_usage(&graph, &regions, &baseline, &[route]).expect("AXI crossing");
+        let realized = realize_slot_usage(&graph, &regions, &baseline, &[(0, 0), (1, 0)])
+            .expect("AXI crossing");
         assert_eq!(
             realized[&(1, 0)].lut - baseline[&(1, 0)].lut,
             area(

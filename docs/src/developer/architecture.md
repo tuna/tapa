@@ -303,7 +303,9 @@ source.
 directed endpoints share the candidate paths. `RegisterBudget` pairs the
 available flip-flops per slot with a `PipelineScheme`. Each scheme gives
 the number of Body registers in each slot for one bit of the net. The
-router and the published plan use that same count.
+router and the published plan use that same count. The planner charges
+each crossing at its directed width before writing the separate Launch
+and Reset paths to the saved plan.
 
 The planner validates ordinary utilization limits and exact DSE ranges
 before device selection. It resolves the partition strategy and
