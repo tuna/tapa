@@ -269,17 +269,19 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
         let name = text_of(field, src);
         let (dimension, width) = ty.and_then(|t| dimensions(t, src)).unzip();
         let port = Port::new(name, direction, width);
-        let vector_output = direction == Direction::Output && !port.has_opaque_type();
-        module.ports.push(port);
         let kind = match ty.map(first_token) {
             Some("supply1") => {
                 supply_high(module, name);
                 None
             }
-            Some("reg" | "var" | "logic" | "bit") if vector_output => Some(SignalKind::Reg),
+            _ if port.has_opaque_type() => None,
+            Some("reg" | "var" | "logic" | "bit") if direction == Direction::Output => {
+                Some(SignalKind::Reg)
+            }
             Some("wire" | "logic") => Some(SignalKind::Wire),
             _ => None,
         };
+        module.ports.push(port);
         let (_, last) = port_suffix(field);
         let start = field.start_byte();
         let ty = ty.map_or(start..start, |t| t.byte_range());

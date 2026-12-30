@@ -714,11 +714,12 @@ endmodule
             "output bit [3:0] b = 6",
             "output int n = 7",
             "output tri0 pd",
+            "input wire integer count [0:1]",
         ];
         for header in [
             format!("({input}, {regs}, {});", others.join(", ")),
             format!(
-                "(i,q,r,s,t,u,v,b,n,pd); {input}; {regs}; {};",
+                "(i,q,r,s,t,u,v,b,n,pd,count); {input}; {regs}; {};",
                 others.join("; ")
             ),
         ] {
