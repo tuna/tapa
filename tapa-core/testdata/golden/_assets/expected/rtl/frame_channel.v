@@ -155,32 +155,24 @@ generate
     assign if_dout = 0;
     assign if_empty_n = 1'b0;
   end else begin : consumer_stream
-    // Issue ahead into a two-entry buffer to sustain one element per
-    // cycle despite the memory's read latency.
-    reg pending;
-    reg [DATA_WIDTH-1:0] head, tail;
-    reg [1:0] count;
-    wire pop = if_read & (count != 0);
-    wire [2:0] next_count = {1'b0, count} + {2'b0, pending} - {2'b0, pop};
-    assign can_read = next_count < 3'd2;
+    // The registered RAM output holds the next word while the consumer
+    // stalls. Advance each stage only when its successor has room.
+    reg [DATA_WIDTH-1:0] head;
+    reg buffered, valid;
+    wire advance = ~valid | if_read;
+    assign can_read = ~buffered | advance;
     assign if_dout = {1'b0, head};
-    assign if_empty_n = count != 0;
+    assign if_empty_n = valid;
 
     always @(posedge clk) begin
       if (reset) begin
-        pending <= 1'b0;
-        count   <= 0;
+        buffered <= 1'b0;
+        valid <= 1'b0;
       end else begin
-        pending <= step[Read];
-        count   <= next_count[1:0];
+        if (can_read) buffered <= have[Read];
+        if (advance) valid <= buffered;
       end
-      if (pop) begin
-        head <= count == 2'd2 ? tail : rdata;
-        if (count == 2'd2) tail <= rdata;
-      end else if (pending) begin
-        if (count == 2'd0) head <= rdata;
-        else tail <= rdata;
-      end
+      if (advance && buffered) head <= rdata;
     end
   end
 endgenerate
