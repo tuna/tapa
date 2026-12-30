@@ -654,8 +654,9 @@ routed copy. Direct RTL generation keeps the instance names `q_send`,
 of its channel. A scalar named `out_w_buf_we0` can coexist with the
 writer's private frame strobe and storage called `out_fifo`.
 
-Flattening gives an internal queue a private base when its split frame
-bank would share a placement key with a task or another stream's storage.
+After resolving top-port collisions, flattening checks the resulting
+split frame bank names. A bank that would share a placement key with a
+task or another stream's storage needs a fresh queue base.
 For example, a ring named `q_Top_recv` keeps its name while the flattened
 queue `q_Top` moves. This prevents the bank's XDC pattern from also
 selecting the ring's unplaced element FIFO. Both queue endpoints and

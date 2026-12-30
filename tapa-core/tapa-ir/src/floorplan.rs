@@ -423,6 +423,8 @@ pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
     [rtl_identifier(top_port).as_ref(), "__m_axi"].concat()
 }
 
+pub(crate) const FRAME_BANK_SUFFIXES: [&str; 2] = ["_send", "_recv"];
+
 /// Deterministic generated instance names of the two halves of a frame
 /// channel split across floorplan slots.
 ///
@@ -432,7 +434,7 @@ pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
 #[must_use]
 pub fn frame_channel_half_instance_names(fifo: &str) -> [String; 2] {
     let base = crate::port::rtl_array_name(fifo);
-    ["_send", "_recv"].map(|suffix| [base.as_ref(), suffix].concat())
+    FRAME_BANK_SUFFIXES.map(|suffix| [base.as_ref(), suffix].concat())
 }
 
 /// Deterministic generated instance name for the global task controller.

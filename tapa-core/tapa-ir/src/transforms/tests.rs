@@ -203,6 +203,34 @@ fn flatten_keeps_a_declared_port_lane_beside_a_local_fifo() {
 }
 
 #[test]
+fn a_private_frame_bank_stays_distinct_from_a_nested_leaf() {
+    let mut port = stream("iframes", "in", 32);
+    port["frame"] = 4.into();
+    // The scalar forces q onto a private key. The receive bank for that
+    // key would have the same name as Reader inside recvFifo.
+    let graph = hls(
+        "recv",
+        json!({
+            "recv": {"level": "upper", "ports": [scalar("q_recv")],
+                "tasks": {
+                    "Writer": [{"args": {"n": arg("q_recv", "scalar"), "out": arg("q", "ostream")}}],
+                    "Nest": [{"name": "recvFifo", "args": {"in": arg("q", "istream")}}]
+                },
+                "fifos": {"q": crate::fixtures::fifo(8, ("Writer", 0), ("Nest", 0))}},
+            "Writer": {"level": "lower", "ports": [scalar("n"), stream("ostream", "out", 32)]},
+            "Nest": {"level": "upper", "ports": [stream("istream", "in", 32)],
+                "tasks": {"Reader": [{"name": "__tapa_fifo_q", "args": {"in": arg("in", "iframes")}}]}},
+            "Reader": {"level": "lower", "ports": [port]}
+        }),
+    );
+    let flat = flatten(&parse(&graph)).unwrap();
+    let reader = &flat.tasks["recv"].tasks["Reader"][0];
+    let fifo = reader.args["in"].name().unwrap();
+    let [_, bank] = crate::frame_channel_half_instance_names(fifo);
+    assert_ne!(reader.name.as_ref().unwrap(), &bank);
+}
+
+#[test]
 fn flatten_rejects_external_internal_fifo_name_collision() {
     let boundary_name = "fifo_VecAdd";
     let mut graph = vadd_with_input(boundary_name);
