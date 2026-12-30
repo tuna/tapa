@@ -399,12 +399,8 @@ end
 {% for arg in args.scalars %}
   .\{{ arg.port }} ({% if native %}parameters_ready ? {% endif %}{{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}{% if native %} : 0{% endif %}),
 {% endfor %}
-  .ap_clk(ap_clk),
-  .ap_rst_n(ap_rst_n),
-  .ap_start(ap_start),
-  .ap_done(ap_done),
-  .ap_ready(ap_ready){% if !native %},
-  .ap_idle(ap_idle){% endif %}
+{% for pin in self::hls_handshake(*native) %}  .{{ pin }}({{ pin }}){% if !loop.last %},
+{% endif %}{% endfor %}
 {% else %}
 {% for (pin, address, _) in control_ports() %}
 {%- let port %}{{ tapa_protocol::S_AXI_NAME }}{{ pin.suffix }}{% endlet -%}

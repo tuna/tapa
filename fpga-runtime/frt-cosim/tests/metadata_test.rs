@@ -632,6 +632,17 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
     for render in [verilator_wrapper, xsim::render_tb] {
         let tb = render(&spec, &CosimContext::default()).unwrap();
         assert!(tb.contains("f_dout"));
+        // A binding report cannot give a scalar the same physical pin.
+        for (pin, width) in [("f_dout", 32), ("f_empty_n", 1)] {
+            let mut clash = spec.clone();
+            clash.args.push(metadata::ArgSpec::new(
+                1,
+                pin.into(),
+                ArgKind::Scalar { width },
+            ));
+            let error = render(&clash, &CosimContext::default()).unwrap_err();
+            assert!(error.to_string().contains(pin), "{error}");
+        }
     }
     // Even a complete final group cannot override an earlier binding.
     let first = entry.replace(r#""f""#, r#""g""#);

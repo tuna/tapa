@@ -372,8 +372,8 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     Ok(())
 }
 
-fn claim<'a>(seen: &mut HashSet<&'a str>, kind: &str, key: &'a str) -> Result<()> {
-    seen.insert(key)
+fn unique_binding(fresh: bool, kind: &str, key: &str) -> Result<()> {
+    fresh
         .then_some(())
         .ok_or_else(|| CosimError::Metadata(format!("{kind} '{key}' is bound more than once")))
 }
@@ -391,12 +391,12 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
         let ArgKind::Stream { width, dir, .. } = arg.kind else {
             continue;
         };
-        claim(&mut hosts, "host stream", &arg.name)?;
+        unique_binding(hosts.insert(&arg.name), "host stream", &arg.name)?;
         if spec.mode == Mode::Hls {
             continue;
         }
         let base = arg.port.as_deref().unwrap_or(&arg.name);
-        claim(&mut ports, "AXIS port", base)?;
+        unique_binding(ports.insert(base), "AXIS port", base)?;
         let capacity = data_bytes(&arg.name, width)? * 8;
         base.clone_into(&mut name);
         for pin in axis_ports(dir == StreamDir::Out) {
@@ -466,6 +466,13 @@ struct Arguments<'a> {
 }
 
 impl Arguments<'_> {
+    fn direct_inputs(&self) -> impl Iterator<Item = &str> {
+        self.scalars
+            .iter()
+            .map(|arg| arg.port.as_str())
+            .chain(self.mmaps.iter().map(|arg| arg.offset_port.as_str()))
+    }
+
     /// Enable global and kernel-done interrupts, program every argument,
     /// then assert `ap_start`. AXI-Lite takes one little-endian word at a time.
     fn control_words(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -493,7 +500,20 @@ fn data_bytes(name: &str, bits: u32) -> Result<usize> {
         .ok_or_else(|| CosimError::Metadata(format!("zero data width for argument {name:?}")))
 }
 
-fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Result<Arguments<'a>> {
+// Only XSim connects the idle pin for its waveform.
+fn hls_handshake(native: bool) -> impl Iterator<Item = &'static str> {
+    use tapa_protocol::HANDSHAKE_IDLE;
+    tapa_protocol::task_handshake()
+        .filter(|&pin| pin != HANDSHAKE_IDLE)
+        .chain((!native).then_some(HANDSHAKE_IDLE))
+}
+
+fn classify_args<'a>(
+    spec: &'a KernelSpec,
+    ctx: &CosimContext,
+    dut: &Dut,
+    native: bool,
+) -> Result<Arguments<'a>> {
     check_streams(spec, dut)?;
     if !spec.rings.is_empty() {
         let (_, registers) = crate::metadata::ring_args(&spec.args)?;
@@ -520,14 +540,23 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
-    let mut claimed = HashSet::new();
-    let claim_fifo = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
+    let mut claimed = vec![false; if hls { dut.ports.len() } else { 0 }];
+    // Reuse the source index. Conditional direct inputs may have no declaration.
+    let mut implicit = HashSet::new();
+    let mut claim = |used: &mut [bool], name| match dut.ports.get_index_of(name) {
+        Some(i) => !std::mem::replace(&mut used[i], true),
+        None => implicit.insert(name),
+    };
+    let mut claim_fifo = |claimed: &mut [bool], [pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
             PinWidth::Signal(AxiWidth::Fixed(1), 0).check(dut.pin(name), dir)?;
+            if !name.is_empty() {
+                claim(claimed, name);
+            }
         }
-        claim(claimed, "HLS FIFO pin", pin)
+        unique_binding(claim(claimed, pin), "HLS FIFO pin", pin)
     };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
@@ -653,7 +682,11 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
     if hls {
         // Even an inferred primary owns its pins before any optional peek.
         let suffix = tapa_protocol::ISTREAM_PORTS[0].suffix;
-        let inputs = claimed.iter().filter_map(|pin| pin.strip_suffix(suffix));
+        let inputs = dut
+            .ports
+            .keys()
+            .zip(&claimed)
+            .filter_map(|(pin, &used)| used.then_some(*pin)?.strip_suffix(suffix));
         primaries.extend(inputs.map(|base| (base, false)));
         let peek = dut.fifo_groups(&pins, &fifos, &primaries);
         for stream in &mut args.inputs {
@@ -669,6 +702,11 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
                 )));
             }
             stream.peek = Some(pin.strip_suffix(suffix).unwrap().into());
+        }
+        // A reported FIFO keeps its pins even if a scalar lacks its own alias.
+        for name in args.direct_inputs() {
+            let fresh = claim(&mut claimed, name) && !hls_handshake(native).any(|pin| pin == name);
+            unique_binding(fresh, "direct HLS pin", name)?;
         }
     }
     args.required_control_width = tapa_protocol::control_register_end(registers)
@@ -740,7 +778,7 @@ fn render<T>(
             header,
             ..top.as_deref().map(Dut::parse).unwrap_or_default()
         };
-        args = classify_args(spec, ctx, &dut)?;
+        args = classify_args(spec, ctx, &dut, native)?;
         let required_control_width = args.required_control_width;
         let width = dut.pin("s_axi_control_AWADDR").and_then(|pin| pin.bits);
         if let Some(width) = width
@@ -813,8 +851,7 @@ fn mmap_buses<'a>(args: &'a Arguments<'a>, dut: &Dut, mode: &Mode) -> Result<Vec
     }
     if *mode == Mode::Hls {
         // Preserve diagnostics in master order, then channel order.
-        let clashes = args.scalars.iter().filter_map(|scalar| {
-            let pin = scalar.port.as_str();
+        let clashes = args.direct_inputs().filter_map(|pin| {
             let bus = groups.get_index_of(pin.rsplit_once('_')?.0)?;
             let signal = axi_signals().position(|p| pin.ends_with(p.suffix))?;
             Some((bus, signal, pin))
@@ -939,7 +976,7 @@ mod tests {
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
-        classify_args(spec, &CosimContext::default(), dut)
+        classify_args(spec, &CosimContext::default(), dut, false)
     }
 
     fn scalar_offset(spec: &KernelSpec) -> crate::error::Result<u32> {

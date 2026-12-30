@@ -1679,6 +1679,10 @@ on one M-AXI bus share its handshake and retain distinct base addresses,
 whether programmed through control registers or wired to direct HLS pins.
 AXIS arguments each need a distinct host queue name and a distinct
 resolved port. Two queues cannot share one stream handshake.
+In an HLS wrapper each scalar and memory address needs its own input.
+Cosimulation reports the pin if it also carries a task handshake, a
+selected FIFO or peek signal, or another direct argument. A FIFO binding
+report can select a group but cannot give it a second driver.
 
 For a scalar, an explicit bit width takes precedence. Otherwise the
 reader uses `hostSize` in bytes, capped by `size` when present. Without
