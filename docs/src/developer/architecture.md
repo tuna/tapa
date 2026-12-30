@@ -389,6 +389,8 @@ The `async_mmap` bridge transfers one element per AXI beat. The three-bit
 `ARSIZE` and `AWSIZE` fields encode the base-two logarithm of the byte
 count, so graph validation caps an element at 128 bytes (1024 bits).
 The minimum is one byte on PL and one 32-bit word on the AI Engine.
+The base must be beat-aligned so that a burst split at a 4 KiB boundary
+always has room for at least one beat.
 Loading a saved graph checks these limits even for definitions with
 no live calls.
 
@@ -1939,7 +1941,9 @@ name use one segment. The host takes the initial base of the first
 such argument in ID order and keeps only bits available on every
 attached bus. Each segment must fit the declared address width, even
 when it has its own bus. After binding, the host moves an overlapping
-segment to the next free 64-byte boundary on all its buses.
+segment to the next free boundary shared by all its buses. The alignment
+is at least 64 bytes and covers a full beat on the widest bus (128 bytes
+for a 1024-bit master).
 The host commits new addresses only after every segment fits.
 A resumed map must already fit without overlaps.
 

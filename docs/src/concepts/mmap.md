@@ -193,10 +193,11 @@ error if a task tries to bind an individual `mmap<T>` port to this array.
   directly. Declare buffers on the host and use them through the ports.
 - Make the transfer directions match the kernel accesses. Use
   `read_write_mmap` for a buffer that contains input and receives results.
-- Align each device base address to **64 bytes**. HLS assumes it can read a
-  512-bit `tapa::vec_t<float, 16>` as one bus word. TAPA, XRT and the
-  cosimulators provide this alignment. Systems programming kernel addresses
-  directly must supply it too.
+- Align each device base address to **64 bytes** and, for `async_mmap`,
+  to a whole element. A 512-bit `tapa::vec_t<float, 16>` needs 64 bytes of
+  alignment. A 1024-bit `async_mmap` needs 128 bytes. TAPA, XRT and the
+  cosimulators provide this alignment. Supply it too if you program kernel
+  addresses directly.
 
 ## Common mistakes
 

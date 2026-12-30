@@ -138,35 +138,40 @@ impl CosimContext {
     fn place_buffers(&mut self, spec: &KernelSpec, resume: bool) -> Result<()> {
         let mut regions = Vec::new();
         for arg in &spec.args {
-            if let ArgKind::Mmap { addr_width, .. } = arg.kind {
+            if let ArgKind::Mmap {
+                addr_width,
+                data_width,
+            } = arg.kind
+            {
                 let name = arg.name.as_str();
                 let buffer = self.buffers.get(name);
-                regions.push((buffer, name, addr_width, arg.memory_port(name)));
+                regions.push((buffer, name, addr_width, data_width, arg.memory_port(name)));
             }
         }
         // XML argument IDs can name one mapping on several buses. Place it
         // once after its predecessors on all of them, at their narrowest width.
-        regions.sort_unstable_by_key(|(b, name, width, _)| (b.map(|b| b.base_addr), *name, *width));
+        regions
+            .sort_unstable_by_key(|(b, name, width, ..)| (b.map(|b| b.base_addr), *name, *width));
         let mut ends = HashMap::new();
         let mut updates = Vec::new();
         for aliases in regions.chunk_by(|a, b| a.1 == b.1) {
-            let (buffer, name, width, _) = aliases[0];
+            let (buffer, name, width, ..) = aliases[0];
             let Some(buffer) = buffer else {
                 return Err(CosimError::Metadata(format!(
                     "missing shared AXI buffer {name:?}"
                 )));
             };
             let base = buffer.base_addr;
-            let prior = aliases
-                .iter()
-                .filter_map(|(_, _, _, port)| ends.get(port.as_ref()))
-                .copied()
-                .max()
-                .unwrap_or(0);
+            // Honor both the HLS minimum and a whole beat on the widest bus.
+            let mut alignment = 64;
+            let mut prior = 0;
+            for (_, _, _, bits, port) in aliases {
+                alignment = alignment.max(bits.div_ceil(8));
+                prior = prior.max(ends.get(port.as_ref()).copied().unwrap_or(0));
+            }
             let mut start = u128::from(base);
             if !resume && start < prior {
-                // Match the M-AXI alignment in run_hls.tcl.
-                start = prior.next_multiple_of(64);
+                start = prior.next_multiple_of(u128::from(alignment.next_power_of_two()));
             }
             let bytes = buffer.segment.byte_len();
             let end = start + bytes as u128;
@@ -175,7 +180,7 @@ impl CosimContext {
                     "shared AXI buffer {name:?} ({bytes} bytes) exceeds its {width}-bit address space"
                 )));
             }
-            for (_, _, _, port) in aliases {
+            for (.., port) in aliases {
                 if ends
                     .insert(port.as_ref(), end)
                     .is_some_and(|last| last > start)
@@ -299,6 +304,7 @@ mod tests {
     fn narrow_buses_share_one_placement_per_buffer() {
         let spec = crate::metadata::xo::parse_kernel_xml(
             r#"<kernel name="Top">
+            <port name="m_axi_y" mode="master" dataWidth="1024"/>
             <arg id="0" name="a" addressQualifier="1" port="m_axi_x" addrWidth="12"/>
             <arg id="1" name="b" addressQualifier="1" port="m_axi_x" addrWidth="12"/>
             <arg id="2" name="b" addressQualifier="1" port="m_axi_y" addrWidth="12"/>
@@ -308,11 +314,11 @@ mod tests {
         )
         .unwrap();
         let mut ctx = CosimContext::new(&spec).unwrap();
-        ctx.resize_buffer("a", 128).unwrap();
+        ctx.resize_buffer("a", 64).unwrap();
         ctx.resize_buffer("b", 64).unwrap();
         ctx.resize_buffer("c", 4096).unwrap();
         ctx.prepare_buffers(&spec).unwrap();
-        // Both buses must see the same disjoint ranges despite opposite ID order.
+        // Both buses must see the same ranges, aligned for the wider second bus.
         assert_eq!(ctx.buffers["a"].base_addr, 0);
         assert_eq!(ctx.buffers["b"].base_addr, 128);
         let mut saved: serde_json::Value = serde_json::from_str(&ctx.dpi_config_json()).unwrap();
