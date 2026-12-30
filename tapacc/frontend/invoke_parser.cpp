@@ -31,8 +31,10 @@ const Port& Endpoint::Formal() const { return task->ports.at(port.first); }
 int64_t Instance::Step() const { return invoke.step; }
 
 std::optional<std::string> Instance::Name() const {
-  if (!invoke.name || !invoke.repeat) return invoke.name;
-  return *invoke.name + "_" + std::to_string(lane);
+  const auto* name = std::get_if<std::string>(&invoke.name);
+  if (!name) return std::nullopt;
+  if (!invoke.repeat) return *name;
+  return *name + "_" + std::to_string(lane);
 }
 
 struct InvokeArguments::Error {
@@ -65,29 +67,30 @@ std::optional<NamedSource> StreamAlias(const clang::VarDecl* var) {
   return GetNamedSource(var->getInit(), &var->getASTContext());
 }
 
-constexpr InvokeArguments::Error kIndexedMmap{
+using Error = InvokeArguments::Error;
+constexpr Error kIndexedMmap{
     "a region of tapa::mmaps cannot be bound by index; "
     "pass the whole mmaps, which hands each invocation "
     "its next region"};
-constexpr InvokeArguments::Error kBadIndex{
+constexpr Error kBadIndex{
     "a channel array element bound to a task port "
     "needs an integer constant index inside the "
     "array; hardware binds one fixed channel"};
-constexpr InvokeArguments::Error kWideConstant{
+constexpr Error kWideConstant{
     "integer constant bound to a task port does not "
     "fit the task graph's 64-bit constant form"};
-constexpr InvokeArguments::Error kInvalidUtf8{
+constexpr Error kInvalidUtf8{
     "instance name must be valid UTF-8 in the task graph"};
-constexpr InvokeArguments::Error kNoStream{
+constexpr Error kNoStream{
     "a stream argument must name a port of the parent task "
     "or a channel declared in its body"};
-constexpr InvokeArguments::Error kOpaqueStream{
+constexpr Error kOpaqueStream{
     "cannot determine which stream this handle names; construct a channel "
     "directly in the parent task or select a known stream at compile time"};
-constexpr InvokeArguments::Error kInvalidSequence{
+constexpr Error kInvalidSequence{
     "cannot bind this tapa::seq. Use tapa::seq{} or std::move(next) "
     "with a statically selected local counter and a constant start"};
-constexpr InvokeArguments::Error kUnbound{
+constexpr Error kUnbound{
     "cannot bind a %0 here; each invoke argument after the task must "
     "be a stream or mmap channel, a scalar naming a parent task "
     "parameter, or an integer constant",
@@ -303,6 +306,7 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
           .getNonReferenceType()
           ->isArrayType()) {
     const auto* arg = invoke->getArg(first++)->IgnoreParenImpCasts();
+    std::optional<std::string> label;
     const auto* array = ctx.getAsConstantArrayType(arg->getType());
     if (array && !arg->isValueDependent() && !arg->HasSideEffects(ctx)) {
       // The host constructs a C string. Model the array decay locally:
@@ -313,18 +317,16 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
           ctx.getPointerType(array->getElementType()),
           clang::CK_ArrayToPointerDecay, const_cast<clang::Expr*>(arg),
           clang::VK_PRValue, {});
-      name = ptr.tryEvaluateString(ctx);
+      label = ptr.tryEvaluateString(ctx);
     }
-    if (!name || !llvm::json::isUTF8(*name)) {
+    if (!label || !llvm::json::isUTF8(*label)) {
       // A named array that cannot supply a graph string stays unnamed.
       if (!llvm::isa<clang::DeclRefExpr>(arg))
-        name_error = name ? &kInvalidUtf8 : &kUnbound;
-      name.reset();
+        name = label ? &kInvalidUtf8 : &kUnbound;
+    } else if (!label->empty() || (repeat && !array->getSize().isOne())) {
+      // Replication appends a suffix even after a leading null.
+      name = std::move(*label);
     }
-    // The builder appends a replica suffix when the array extent exceeds
-    // one, even when the first character is a null.
-    if (name && name->empty() && (!repeat || array->getSize().isOne()))
-      name.reset();
   }
   // Evaluate every argument before advancing any source. A temporary starts
   // at its source's initial position and advances independently.
@@ -587,8 +589,7 @@ Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
-  if (const auto* failure =
-          std::get_if<const InvokeArguments::Error*>(&binding)) {
+  if (const auto* failure = std::get_if<const Error*>(&binding)) {
     (*failure)->Report(uc.ctx, arg);
     return {};
   }
@@ -675,7 +676,8 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
               "never return")
         << task_fn->getNameAsString() << uc.func->getNameAsString();
   }
-  if (args.name_error) args.name_error->Report(uc.ctx, invoke->getArg(1));
+  if (const auto* failure = std::get_if<const Error*>(&args.name))
+    (*failure)->Report(uc.ctx, invoke->getArg(1));
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;

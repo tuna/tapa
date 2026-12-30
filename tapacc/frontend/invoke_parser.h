@@ -94,15 +94,14 @@ struct InvokeArguments {
   int64_t step = 0;
   // An explicit repeat count names each lane, even the only lane.
   std::optional<int64_t> repeat;
-  std::optional<std::string> name;
   // Empty and omitted names agree. An unsupported expression is distinct.
-  const Error* name_error = nullptr;
+  std::variant<std::monostate, std::string, const Error*> name;
   std::vector<Binding> ports;
   // The host loops over [0, n) for both named and unnamed replicas.
   int64_t Count() const { return std::max<int64_t>(0, repeat.value_or(1)); }
   bool operator==(const InvokeArguments& other) const {
     return step == other.step && repeat == other.repeat && name == other.name &&
-           name_error == other.name_error && ports == other.ports;
+           ports == other.ports;
   }
 };
 
