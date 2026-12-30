@@ -886,6 +886,10 @@ register initializers from the original body.
 
 Local FSMs and distributed controllers take their scalars and base
 addresses from the original invocation, even after datapath flattening.
+For an indexed scalar such as `p[0]` in a task graph, use the reported or
+exact input pin first, then the shell spelling `p_0` or its HLS alias.
+Distinct scalar inputs must keep distinct physical pins. Private argument
+wires retain subscripts using escaped Verilog identifiers.
 Distributed control requires a positive declared scalar width that
 agrees with any resolved RTL width. A local FSM forwards each scalar and
 base address through a one-cycle output register. The port and its parent

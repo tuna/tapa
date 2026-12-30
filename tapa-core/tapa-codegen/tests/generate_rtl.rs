@@ -225,6 +225,24 @@ fn overlapping_child_names_keep_separate_scalar_registers() {
     ]);
 }
 
+#[test]
+fn indexed_scalars_require_distinct_inputs() {
+    let args = ["p[0]", "p_0"];
+    let child = args.map(|name| (int_scalar(name), name));
+    let design = hls(bound_tasks("child", args.map(int_scalar), child, 1));
+    let pins = [HANDSHAKE, r"input wire [31:0] p_0, \p[0] "];
+    let top = module_src("top", &[HANDSHAKE, "input wire [31:0] p_0"]);
+    let mut state = prepare(design, &[&top, &module_src("child", &pins)]);
+    reject(&state, None, &["duplicate port name", "p_0"]);
+    replace_module(&mut state, &module_src("top", &pins));
+    rtl_file(&generate_manifest(&state), "top.v").assert_contains(&[
+        r".\p[0] (\__tapa_i0_p[0]_arg )",
+        ".p_0(__tapa_i0_p_0_arg)",
+        r".\__tapa_i0_p[0]_arg_in (\p[0] )",
+        ".__tapa_i0_p_0_arg_in(p_0)",
+    ]);
+}
+
 fn pe_design(arg: Value) -> tapa_ir::Design {
     let id = port("scalar", "pe_id", "uint32_t", 32);
     hls(bound_tasks("child", [], [(id, arg)], 1))

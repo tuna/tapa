@@ -16,7 +16,6 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
 
-use tapa_ir::port::sanitize_array_name;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task, TaskInstance};
@@ -60,6 +59,20 @@ fn plan_children<'a>(
         }
     }
 
+    let source = interfaces.get(task_name);
+    let control_s_axi = top && interfaces.control_s_axi;
+    // A subscript can lower to another scalar's name. Reserve physical
+    // inputs independently of the child instance namespace.
+    if let Some(ports) = source {
+        let mut inputs = std::collections::HashSet::new();
+        let module = (!control_s_axi).then_some(ports);
+        for port in task.ports.iter().filter(|p| p.cat.is_scalar()) {
+            let pin = ModulePorts::scalar_name(module, (&port.name).into());
+            if let Some(pin) = inputs.replace(pin) {
+                return Err(tapa_rtl::BuilderError::DuplicatePort(pin.into_owned()).into());
+            }
+        }
+    }
     let bindings = views.fifo_bindings(task_name)?;
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in &projection.occurrences {
@@ -68,11 +81,10 @@ fn plan_children<'a>(
             }
         }
     }
-    let source = interfaces.get(task_name);
     let mut wires = WireNames {
         top,
         bindings,
-        control_s_axi: top && interfaces.control_s_axi,
+        control_s_axi,
         floorplan: interfaces
             .floorplan
             .filter(|_| top)
@@ -118,19 +130,17 @@ impl WireNames<'_> {
 
     // AXI-Lite has its own physical pin names. Only a direct input
     // must share the spelling of a port in the enclosing module.
-    fn input(&self, ports: Option<&ModulePorts<'_>>, name: String) -> String {
+    fn input(&self, ports: Option<&ModulePorts<'_>>, name: Cow<'_, str>) -> String {
         if self.control_s_axi {
-            self.register(&name)
+            self.register(&rtl_array_name(&name))
         } else {
-            ports
-                .and_then(|p| p.scalar_name(&name))
-                .map_or(name, str::to_owned)
+            ModulePorts::scalar_name(ports, name).into_owned()
         }
     }
 
     fn offset(&self, ports: Option<&ModulePorts<'_>>, base: &str) -> String {
         let name = ports.map_or_else(|| format!("{base}_offset"), |p| p.controls.offset(base));
-        self.input(ports, name)
+        self.input(ports, name.into())
     }
 }
 
@@ -462,13 +472,10 @@ impl ControlSource<'_, '_> {
             if arg.cat.is_scalar() {
                 let driver = match &arg.arg {
                     ArgSource::Literal(value) => Expr::lit(value.to_string()),
-                    ArgSource::Name(name) => {
-                        let name = sanitize_array_name(name);
-                        Expr::ident(match self {
-                            Self::Parent(ports, wires) => wires.input(ports, name),
-                            Self::Scope(owner, _) => owner.scalar_name(&name),
-                        })
-                    }
+                    ArgSource::Name(name) => Expr::ident(match self {
+                        Self::Parent(ports, wires) => wires.input(ports, name.into()),
+                        Self::Scope(owner, _) => owner.scalar_name(name),
+                    }),
                 };
                 let width = ControlWidth {
                     name: port,

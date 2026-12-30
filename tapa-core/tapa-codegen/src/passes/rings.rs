@@ -108,7 +108,7 @@ pub(super) fn instantiate_rings(
         mm.require_wire(&base, AXI_ADDR_WIDTH)?;
         ports.push(PortArg::signal("base", base));
         let registers = controls.ring_registers(&ring.port).map(|mut register| {
-            register.name = wires.input(None, register.name);
+            register.name = wires.input(None, register.name.into());
             register
         });
         for (register, port) in registers

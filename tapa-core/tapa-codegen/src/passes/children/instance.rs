@@ -44,7 +44,7 @@ impl ChildInstance<'_, '_> {
         let (child, _, call) = self.call;
         for (port, arg) in &call.args {
             if arg.cat.is_scalar() {
-                let pin = self.ports.and_then(|p| p.scalar_name(port)).unwrap_or(port);
+                let pin = ModulePorts::scalar_name(self.ports, port.into());
                 ports.push(PortArg::signal(pin, self.sig.scalar_name(port)));
             } else if let Some(wire) = arg.name() {
                 if arg.cat.is_mmap_like() {

@@ -49,7 +49,9 @@ impl<'a> InstanceSignals<'a> {
     }
 
     pub fn scalar_name(&self, port: &str) -> String {
-        [self.wire_base.as_str(), port, "_arg"].concat()
+        // Keep the logical argument distinct from a literal p_0.
+        let escape = if port.contains('[') { "\\" } else { "" };
+        [escape, &self.wire_base, port, "_arg"].concat()
     }
 
     pub fn name(&self, pin: &str) -> String {

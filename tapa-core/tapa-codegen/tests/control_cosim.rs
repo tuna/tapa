@@ -676,18 +676,18 @@ fn detached_design() -> tapa_ir::Design {
     let value = |arg: &str| json!({"cat": "scalar", "arg": arg});
     let top = json!({
         "Worker": [{"name": "w", "step": -1, "args": {"value": value("value")}}],
-        "Group": [{"name": "g", "step": -1, "args": {"captured": value("value")}}],
+        "Group": [{"name": "g", "step": -1, "args": {"captured[0]": value("value")}}],
         "Finish": [{"name": "f", "args": {}}]
     });
     let group = json!({
-        "Worker": [{"name": "inner", "args": {"value": value("captured")}}]
+        "Worker": [{"name": "inner", "args": {"value": value("captured[0]")}}]
     });
     design(
         "Top",
         "xilinx-hls",
         [
             scalar_task("Top", "upper", "value", top),
-            scalar_task("Group", "upper", "captured", group),
+            scalar_task("Group", "upper", "captured[0]", group),
             scalar_task("Worker", "lower", "value", json!({})),
             plain("Finish", "lower"),
         ],
@@ -697,7 +697,7 @@ fn detached_design() -> tapa_ir::Design {
 const DETACHED_GROUP: &str = "
 module Group(input wire ap_clk, input wire ap_rst_n, input wire ap_start,
              output wire ap_done, output wire ap_ready, output wire ap_idle,
-             input wire [31:0] captured);
+             input wire [31:0] captured_0_r);
 endmodule
 ";
 /// A sequential `ap_ctrl_hs` leaf, as Vitis HLS builds one: it takes its

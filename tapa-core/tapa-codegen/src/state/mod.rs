@@ -259,15 +259,32 @@ impl<'a> ModulePorts<'a> {
         self.by_name.get(identifier(name)).map(|entry| entry.0)
     }
 
-    /// A named port connection keeps the source spelling. Control slave
-    /// outputs can instead be internal wires.
-    pub fn scalar_name(&self, name: &str) -> Option<&str> {
-        let pin = self.pins.scalar(name)?;
-        Some(self.pin(pin).map_or(pin, |p| p.name.as_str()))
+    /// Prefer the reported or exact pin, including escaped identifiers.
+    /// Only then lower an indexed name to the shell's channel spelling.
+    pub fn scalar(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
+        let pin = self.pins.scalar(name).unwrap_or(name);
+        self.pin_with_width(pin).or_else(|| {
+            let Cow::Owned(base) = tapa_ir::port::rtl_array_name(pin) else {
+                return None;
+            };
+            self.pin_with_width(self.pins.scalar(&base).unwrap_or(&base))
+                .or_else(|| self.pin_with_width(self.pins.renamed_input(&base)?))
+        })
     }
 
-    pub fn scalar(&self, name: &str) -> Option<(&'a Port, Option<u32>)> {
-        self.pin_with_width(self.pins.scalar(name).unwrap_or(name))
+    pub fn scalar_name<'b>(module: Option<&'b Self>, mut name: Cow<'b, str>) -> Cow<'b, str> {
+        if let Some(ports) = module {
+            if let Some((pin, _)) = ports.scalar(&name) {
+                return Cow::Borrowed(&pin.name);
+            }
+            if let Some(pin) = ports.pins.scalar(&name) {
+                name = Cow::Borrowed(pin);
+            }
+        }
+        match tapa_ir::port::rtl_array_name(&name) {
+            Cow::Owned(base) => Cow::Owned(base),
+            Cow::Borrowed(_) => name,
+        }
     }
 
     pub fn pin_width(&self, name: &str) -> Option<u32> {
