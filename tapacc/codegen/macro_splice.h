@@ -41,6 +41,10 @@ struct TokenRecording {
   std::vector<clang::SourceRange> skipped;
   std::multimap<clang::SourceLocation, ExpansionPragma> pragmas;
 
+  // Both directions, sorted by the directive being edited.
+  std::vector<std::pair<clang::SourceLocation, clang::SourceLocation>>
+      branches{};
+
   // An alias can name another macro whose arguments follow in the file.
   // Clang records the entire invocation even for an edit in the prefix.
   auto ExpansionAt(clang::SourceLocation begin) const {

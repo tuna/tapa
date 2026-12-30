@@ -108,12 +108,19 @@ class SourceRecorder final : public clang::PPCallbacks {
       rewrite_->tokens = std::move(*rewrite_->collector).consume();
       rewrite_->collector.reset();
       rewrite_->pending = nullptr;
+      llvm::sort(rewrite_->branches);
     }
     inspect(ctx, log_, rewrite_);
   }
 
  private:
   explicit SourceRecorder(clang::Preprocessor& pp) : pp_(pp) {}
+
+  void Endif(clang::SourceLocation end, clang::SourceLocation begin) override {
+    if (!rewrite_ || !rewrite_->collector) return;
+    rewrite_->branches.emplace_back(begin, end);
+    rewrite_->branches.emplace_back(end, begin);
+  }
 
   void SourceRangeSkipped(clang::SourceRange range,
                           clang::SourceLocation) override {

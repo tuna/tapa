@@ -1330,6 +1330,14 @@ Insertions and replacements share token boundaries inside an expansion.
 Each original token can be replaced once, and the expansion retains its
 `_Pragma` operators.
 
+A conditional can select a task signature and share the body after
+`#endif`. When a replacement or generated guard would split a conditional,
+the rewriter moves the affected directives and skipped alternatives
+around that edit. Complete groups inside the body or signature keep
+their position. Use the same selectors for split declarations in analysis
+and synthesis. Keep device-dependent alternatives in complete declarations
+or inside the task body.
+
 At a shared token boundary, a task's closing guard and generated wrappers
 precede the next declaration. Its leading attribute lists start at the
 expanded opening brackets, even when a macro supplies only the name.

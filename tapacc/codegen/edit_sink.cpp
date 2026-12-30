@@ -276,6 +276,88 @@ ExpansionSplice* EditSink::MacroSide(clang::SourceLocation loc) {
   return &splices_.emplace_hint(it, key, std::move(*splice))->second;
 }
 
+auto EditSink::BranchesIn(clang::SourceRange span) const {
+  const auto at = [&](clang::SourceLocation loc) {
+    return llvm::lower_bound(recording_.branches,
+                             std::pair{loc, clang::SourceLocation()});
+  };
+  return llvm::make_range(at(span.getBegin()),
+                          at(span.getEnd().getLocWithOffset(1)));
+}
+
+// A condition copied with a signature or body can expand __LINE__
+// or __FILE__ through a macro. Keep its original source identity.
+std::string EditSink::GuardCopy(clang::SourceRange span, std::string text) {
+  if (!BranchesIn(span).empty())
+    if (auto* file = BufferForLocation(span.getBegin()))
+      text.insert(0, file->LineMarker(span.getBegin(), false));
+  return text;
+}
+
+// Conditional signatures and bodies can share text. Lift each partial
+// preprocessing group around the generated definition and its stub,
+// moving the skipped alternatives with their directives.
+std::pair<std::string, std::string> EditSink::LiftBranches(
+    clang::SourceRange definition, clang::SourceLocation brace) {
+  const auto source = SpelledRange(definition).getAsRange();
+  auto* file = BufferForLocation(source.getBegin());
+  if (!file) return {};
+  auto& sm = getSourceMgr();
+  brace = sm.getExpansionLoc(brace);
+  // Clang includes the directives in each skipped range. An active
+  // opener or a final #endif needs only its own logical line.
+  const auto detach = [&](clang::SourceLocation keyword, bool opening) {
+    auto take = [&](clang::SourceRange range) {
+      const auto span = clang::CharSourceRange::getCharRange(range);
+      auto text = getRewrittenText(span);
+      if (!file->ReplaceWithLineResnap(span, {}))
+        ErrorAt(ctx_, keyword,
+                "cannot move overlapping preprocessing directives");
+      if (opening && !file->abs_path_.empty())
+        text = file->LineMarker(range.getBegin(), false) + text;
+      return text + "\n";
+    };
+    const auto skipped = llvm::lower_bound(
+        recording_.skipped, keyword, [&](auto range, auto at) {
+          return sm.isBeforeInTranslationUnit(range.getEnd(), at);
+        });
+    if (skipped != recording_.skipped.end() && skipped->fullyContains(keyword))
+      return take(*skipped);
+    const auto tokens = TokensAt(keyword);
+    const auto i = tokens.IndexAt(keyword);
+    if (!i || i == tokens.size() || tokens[i - 1].kind() != clang::tok::hash) {
+      ErrorAt(ctx_, keyword, "cannot locate the preprocessing directive for %0")
+          << construct_;
+      return std::string();
+    }
+    const auto start = tokens[i - 1].location();
+    const auto [id, offset] = sm.getDecomposedLoc(start);
+    const auto data = sm.getBufferData(id);
+    clang::Lexer lexer(sm.getLocForStartOfFile(id), getLangOpts(), data.data(),
+                       data.data() + offset, data.end());
+    lexer.setParsingPreprocessorDirective(true);
+    clang::Token token;
+    do {
+      lexer.LexFromRawLexer(token);
+    } while (!token.isOneOf(clang::tok::eod, clang::tok::eof));
+    return take({start, token.getLocation()});
+  };
+
+  std::string before, after;
+  for (const auto& [here, other] : BranchesIn(source)) {
+    if (source.fullyContains(other) && (here < brace) == (other < brace))
+      continue;
+    const auto next = file->edits_.lower_bound(here);
+    if (next != file->edits_.begin() && std::prev(next)->second.end > here)
+      continue;
+    if (here < other)
+      before += detach(here, true);
+    else
+      after += "\n" + detach(here, false);
+  }
+  return {std::move(before), std::move(after)};
+}
+
 bool EditSink::CanRewrite(clang::SourceRange range) {
   const auto begin = range.getBegin(), end = range.getEnd();
   // Each end needs a home (a mirrored file or an invocation's splice); the
@@ -347,6 +429,14 @@ bool EditSink::ReplaceText(clang::CharSourceRange range, llvm::StringRef text) {
   if (begin.isMacroID() || end.isMacroID())
     return ViaSplice(SpliceEdit::kReplace, {begin, end}, text);
   if (!CanRewrite({begin, end})) return true;
+  std::string moved;
+  if (begin != end) {
+    const auto [before, after] = LiftBranches({begin, end}, {});
+    if (!before.empty() || !after.empty()) {
+      moved = ("\n" + before + text + "\n" + after).str();
+      text = moved;
+    }
+  }
   if (BufferForLocation(begin)->ReplaceWithLineResnap(range, text))
     return false;
   ErrorAt(ctx_, begin, "cannot rewrite %0: expected a range in one source file")

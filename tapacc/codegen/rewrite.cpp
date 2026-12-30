@@ -447,7 +447,7 @@ void ProgramBuilder::ReportLeakedAttrs(const std::string& file,
 namespace {
 
 std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
-                        EditSink& edits) {
+                        EditSink& edits, EditSink& original) {
   const auto* func = task.def;
   // The declaration stub has no body to hold pragmas. Consume its
   // signature attributes before copying the text shared by both branches.
@@ -456,7 +456,9 @@ std::string CaptureStub(const TaskDecl& task, clang::SourceLocation begin,
   const auto end =
       edits.getSourceMgr().getExpansionLoc(func->getBody()->getBeginLoc());
   auto signature = clang::CharSourceRange::getCharRange(begin, end);
-  return edits.getRewrittenText(signature, /*stub=*/true) + ";";
+  return original.GuardCopy(
+      signature.getAsRange(),
+      edits.getRewrittenText(signature, /*stub=*/true) + ";");
 }
 
 clang::SourceRange DeclarationRange(const clang::FunctionDecl* func,
@@ -519,17 +521,21 @@ void GuardVariants(EditSink& edits, clang::SourceRange definition,
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
   const auto source = edits.SpelledRange(definition);
+  auto [prefix, suffix] =
+      edits.LiftBranches(definition, task ? task->def->getBody()->getBeginLoc()
+                                          : clang::SourceLocation());
   std::string guarded, fallback;
   // Inactive tasks need a declaration. A helper's fallback is its full
   // definition for the default backend.
   if (task) {
     EditSink sink(edits, source);
-    fallback = CaptureStub(*task, source.getBegin(), sink);
+    fallback = CaptureStub(*task, source.getBegin(), sink, edits);
   }
   for (const auto& [target, defines] : variants) {
     EditSink sink(edits, source);
     rewrite(target, sink);
-    auto text = sink.getRewrittenText(source);
+    auto text =
+        edits.GuardCopy(source.getAsRange(), sink.getRewrittenText(source));
     if (task && task->signature.host_kernel && target == SynthTarget::HLS)
       text = kExternOpen + text + kExternClose;
     if (defines.empty()) {
@@ -541,7 +547,8 @@ void GuardVariants(EditSink& edits, clang::SourceRange definition,
   }
   guarded += GuardClosing(fallback);
   if (TreeFileBuffer* buffer = edits.BufferForLocation(source.getBegin())) {
-    if (!buffer->ReplaceWithLineResnap(source, "\n" + guarded))
+    if (!buffer->ReplaceWithLineResnap(source,
+                                       "\n" + prefix + guarded + suffix))
       ErrorAt(edits.getASTContext(), source.getBegin(),
               "cannot rewrite overlapping definitions");
   }
@@ -614,6 +621,10 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     // One backend can keep the original line mapping. Multiple targets
     // need independent edits in scratch buffers and a shared fallback.
     const bool single = variants.size() == 1;
+    const auto branches =
+        single ? edits.LiftBranches(definition,
+                                    model.def->getBody()->getBeginLoc())
+               : std::pair<std::string, std::string>();
     const auto rewrite = [&](SynthTarget target, EditSink& sink) {
       const TaskDecl task{model.signature, model.def, model.invoker, target};
       const Backend backend(task);
@@ -625,7 +636,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       if (target == SynthTarget::HLS) RemoveInline(task.def, sink);
       backend.RewriteSignature(sink, definition.getBegin());
       if (single) {
-        const auto stub = CaptureStub(task, definition.getBegin(), sink);
+        const auto stub = CaptureStub(task, definition.getBegin(), sink, edits);
         sink.Describe("definition of task '" + name + "'");
         auto open = GuardOpening(variants.begin()->second, owner);
         auto close = GuardClosing(stub);
@@ -635,9 +646,9 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
           close += kExternClose;
         }
         if (!sink.CanRewrite(definition) ||
-            sink.InsertTextAfter(definition.getBegin(), open))
+            sink.InsertTextAfter(definition.getBegin(), branches.first + open))
           return;
-        tails[definition.getEnd()] = std::move(close);
+        tails[definition.getEnd()] = close + branches.second;
       }
       const bool keep = backend.RewriteTaskFunc(sink);
       // The AI Engine top already diagnosed this body before its PL shell.

@@ -1451,18 +1451,22 @@ TEST(Rewrite, FramedSpecializationKeepsItsNamespaceInsideTheGuard) {
 
 // Adjacent endings and starts use the same Clang insertion offset. Check
 // every emitted branch with the source and task orders in disagreement.
+// Relay also shares its body across conditional signatures.
 TEST(Rewrite, AdjacentTaskGuardsSelectOneBody) {
-  const auto run =
-      Analyze("adjacent",
-              "#define TARGET tapa::target(\"hls\")\n"
-              "#line 42 \"header.hpp\"\n"
-              "void Z(){}void A(){}[[maybe_unused]] void Top();"
-              "[[TARGET]]void Top(){tapa::task().invoke(A).invoke(Z);}"
-              "void Top();static int Helper(){return 0;}"
-              "static_assert(__LINE__ == 42);\n",
-              "Top", {}, FlowTarget::kXilinxVitis);
+  const auto run = Analyze(
+      "adjacent",
+      "#define TARGET tapa::target(\"hls\")\n"
+      "void Relay();\n"
+      "#line 42 \"header.hpp\"\n"
+      "void Z(){}void A(){}[[maybe_unused]] void Top();"
+      "[[TARGET]]void Top(){tapa::task().invoke(A).invoke(Z).invoke(Relay);}"
+      "void Top();static int Helper(){return 0;}"
+      "static_assert(__LINE__ == 42);\n"
+      "#if 1\nvoid Relay(){\n#else\nvoid Relay(void){\n#endif\n"
+      "tapa::task().invoke(A); }\n",
+      "Top", {}, FlowTarget::kXilinxVitis);
   ASSERT_TRUE(run.ok);
-  const std::string tasks[] = {"A", "Top", "Z"};
+  const std::string tasks[] = {"A", "Relay", "Top", "Z"};
   for (const auto& selected : tasks) {
     auto unit = clang::tooling::buildASTFromCodeWithArgs(
         run.files.at("adjacent.cpp"),

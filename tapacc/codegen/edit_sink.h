@@ -97,6 +97,9 @@ class EditSink {
 
   void Describe(std::string construct) { construct_ = std::move(construct); }
   bool CanRewrite(clang::SourceRange range);
+  std::string GuardCopy(clang::SourceRange span, std::string text);
+  std::pair<std::string, std::string> LiftBranches(
+      clang::SourceRange definition, clang::SourceLocation brace);
 
   bool ReplaceText(clang::SourceRange range, llvm::StringRef text) {
     return ReplaceText(clang::CharSourceRange::getTokenRange(range), text);
@@ -129,6 +132,7 @@ class EditSink {
  private:
   // A file location names a mirrored file (reports once when it does not).
   bool Mirrored(clang::SourceLocation loc);
+  auto BranchesIn(clang::SourceRange span) const;
   // The splice a macro-owned location composes into; nullptr after
   // reporting the precise reason.
   ExpansionSplice* MacroSide(clang::SourceLocation loc);
