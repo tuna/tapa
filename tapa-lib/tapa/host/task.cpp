@@ -359,9 +359,23 @@ std::vector<recorded_invoke> record_invokes(
         tasks.front().name.empty())
       << "hybrid execution requires a compiler host plan; rebuild the kernel "
          "with TAPA";
-  const bool replaying = aie == frt::AieSimulation::kReplay;
-  const bool live = aie == frt::AieSimulation::kLive;
+  const auto in_software = [aie](FrtTaskKind kind) {
+    if (kind == FrtTaskKind::Inline) return false;
+    if (kind == FrtTaskKind::Aie) return aie != frt::AieSimulation::kLive;
+    return aie != frt::AieSimulation::kNone;
+  };
+  // Each entry replaces the top call with its immediate children. Size
+  // both vectors from the plan without reserving a slot per ancestor.
+  size_t peak = 1, waiting = 1, kept = 0;
+  for (const auto& task : tasks) {
+    if (!waiting) break;
+    waiting = waiting - 1 + task.invokes;
+    peak = std::max(peak, waiting);
+    kept += in_software(task.kind);
+  }
   std::vector<recorded_invoke> pending, software, added;
+  pending.reserve(std::min(peak, tasks.size()));
+  software.reserve(kept);
   pending.push_back({false, body, {}, {}});
   for (const auto& task : tasks) {
     CHECK(!pending.empty())
@@ -375,9 +389,9 @@ std::vector<recorded_invoke> record_invokes(
       for (size_t i = 0; i < task.streams.size(); ++i) {
         invoke.uses[i].crossing = &task.streams[i];
       }
-      const bool on_aie = task.kind == FrtTaskKind::Aie;
-      if (on_aie) cross_memories(invoke, task.memories, aie, added);
-      if (replaying || on_aie != live) software.push_back(std::move(invoke));
+      if (task.kind == FrtTaskKind::Aie)
+        cross_memories(invoke, task.memories, aie, added);
+      if (in_software(task.kind)) software.push_back(std::move(invoke));
       continue;
     }
 
