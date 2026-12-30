@@ -88,3 +88,6 @@ mod fixtures;
 #[cfg(all(test, unix))]
 #[path = "../tests/common/relative.rs"]
 mod relative;
+#[cfg(test)]
+#[path = "../tests/common/tools.rs"]
+mod testutil;

@@ -331,8 +331,7 @@ mod tests {
     }
 
     fn mock_aie_compile(work: &Path, program_bytes: u64) -> MockToolRunner {
-        let runner = MockToolRunner::new();
-        runner.push_ok("aiecompiler", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("aiecompiler");
         let graph = crate::aie::dir(work, "hw");
         runner.attach_download(graph.join("unverified.a"), b"compiled graph");
         for (name, contents) in aie_reports("Add_0", program_bytes) {

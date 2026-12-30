@@ -286,8 +286,7 @@ mod tests {
         let rtl = TopologyWithRtl::from(fixtures::vadd_design());
         let sources = fixtures::staged(work, &rtl.design);
         let run = |part: &str| {
-            let runner = MockToolRunner::new();
-            runner.push_ok("vivado", ToolOutput::default());
+            let runner = crate::testutil::successful_tool("vivado");
             // Vivado can spell the top like its RTL declaration, even when
             // the selected top is a case alias. The Add job owns its report.
             runner.attach_output(sample_rpt("ADD", 100));
@@ -427,8 +426,7 @@ mod tests {
             } else {
                 fs::remove_file(tree.join("Add.h")).expect("remove header");
             }
-            let runner = MockToolRunner::new();
-            runner.push_ok("vivado", ToolOutput::default());
+            let runner = crate::testutil::successful_tool("vivado");
             runner.attach_output(sample_rpt("Add", 100));
             emit_post_synth_util(work, rtl.clone(), part, None, &runner, &sources)
                 .expect("changed header must rerun post-synth utilization");

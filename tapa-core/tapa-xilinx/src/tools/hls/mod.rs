@@ -562,8 +562,7 @@ mod tests {
         job.srcs = vec![src_dir.join("k1.cpp"), src_dir.join("k2.cpp")];
         job.cflags = vec![format!("-I{inc_dir}")];
 
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vitis_hls");
         let stage = tempfile::tempdir().unwrap();
         let stage_path = utf8(stage.path());
         write_synthesis(&stage_path, "");

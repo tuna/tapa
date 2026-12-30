@@ -46,8 +46,7 @@ mod tests {
 
     #[test]
     fn run_vivado_builds_expected_invocation() {
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vivado");
         run_vivado(&runner, "puts hi\nexit", ToolInvocation::new("vivado")).unwrap();
         let call = &runner.calls()[0];
         assert_eq!(call.program, "vivado");

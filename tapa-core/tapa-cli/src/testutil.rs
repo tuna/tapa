@@ -17,6 +17,9 @@ pub use floorplan::{control_floorplan, empty_floorplan as mock_floorplan_result}
 #[path = "../../tapa-ir/tests/common/tasks.rs"]
 mod tasks;
 pub use tasks::{graph, port, task};
+#[path = "../../tapa-xilinx/tests/common/tools.rs"]
+mod tools;
+pub use tools::{successful_tool, timing_report, zip_bytes};
 
 pub fn aie_compiler_report(kernel: &str) -> serde_json::Value {
     serde_json::json!({
@@ -40,20 +43,6 @@ pub fn aie_reports(kernel: &str, bytes: u64) -> [(&'static str, String); 2] {
             format!("Memory map for memory 'PM':\n  Width = 8 bits\n  Used = {bytes}\n"),
         ),
     ]
-}
-
-/// Build the ZIP bytes for a tool result or an on-disk input fixture.
-#[track_caller]
-pub fn zip_bytes<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
-    use std::io::{Cursor, Write as _};
-
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in entries {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .expect("start ZIP entry");
-        zip.write_all(bytes).expect("write ZIP entry");
-    }
-    zip.finish().expect("finish ZIP").into_inner()
 }
 
 /// A Vitis checkpoint with the declared interface and child bindings.

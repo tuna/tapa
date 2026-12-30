@@ -208,14 +208,7 @@ pub fn copy_tree(
 /// Test fixtures for platform and kernel archives.
 #[cfg(test)]
 pub fn zip_bytes(entries: &[(&str, &str)]) -> Vec<u8> {
-    use std::io::Write as _;
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for &(name, body) in entries {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(body.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
+    crate::testutil::zip_bytes(entries.iter().map(|&(name, text)| (name, text.as_bytes())))
 }
 
 #[cfg(test)]

@@ -451,7 +451,6 @@ pub fn compile(runner: &dyn ToolRunner, job: &AiePlControlJob) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MockToolRunner, ToolOutput};
 
     const VCK5000: &str = "xilinx_vck5000_gen4x8_qdma_2_202220_1";
 
@@ -507,8 +506,7 @@ mod tests {
             tile,
             vec![step(tile, 0x1_DE00, Some(2)), step(tile, 0x1_E0A0, None)],
         );
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         runner.attach_download(job.output.clone(), b"controller".to_vec());
         compile(&runner, &job).expect("compile");
         let calls = runner.calls();
@@ -712,8 +710,7 @@ mod tests {
             control((25, 0), 0, 0),
             Vec::new(),
         );
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         compile(&runner, &job).expect("compile");
         let args = runner.calls()[0].local_args();
         let output = args.iter().skip_while(|arg| *arg != "--output").nth(1);

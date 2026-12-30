@@ -399,8 +399,7 @@ mod tests {
     fn mock_writes_attached_downloads() {
         let tmp = tempfile::tempdir().unwrap();
         let dl = crate::util::utf8(tmp.path().join("nested").join("out.txt"));
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vitis_hls");
         runner.attach_download(&dl, b"hello".to_vec());
         runner.run(&ToolInvocation::new("vitis_hls")).unwrap();
         assert_eq!(std::fs::read(&dl).unwrap(), b"hello");

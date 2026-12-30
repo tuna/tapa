@@ -285,8 +285,7 @@ mod tests {
         std::fs::write(hdl_dir.join("top.v"), b"// stub RTL\n").unwrap();
         let staged = dir.join("staged.xo");
         crate::util::write_xo(&staged, DATED_XO);
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vivado");
         runner.attach_output(std::fs::read(staged).unwrap());
         let out = pack_xo(&runner, &minimal_inputs(hdl_dir), requested).unwrap();
         assert_eq!(out, expected);
@@ -315,8 +314,7 @@ mod tests {
         let output = &dir.join("kernel.xo");
         crate::util::write_xo(output, &[("previous.txt", "ok")]);
         let previous = std::fs::read(output).unwrap();
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vivado");
         let missing = pack_xo(&runner, &inputs, output).unwrap_err().to_string();
         assert!(missing.contains("is missing") && missing.contains(output.as_str()));
         runner.push_ok("vivado", ToolOutput::default());
@@ -454,8 +452,7 @@ mod tests {
         let hdl = Utf8PathBuf::from_path_buf(dir.path().join("hdl")).unwrap();
         std::fs::create_dir(&hdl).unwrap();
         let inputs = minimal_inputs(hdl);
-        let missing = MockToolRunner::new();
-        missing.push_ok("vivado", ToolOutput::default());
+        let missing = crate::testutil::successful_tool("vivado");
         let error = pack_ip(&missing, &inputs).unwrap_err();
         assert!(error.to_string().contains("component.xml"));
         assert!(!missing.calls()[0].cwd.as_ref().unwrap().exists());

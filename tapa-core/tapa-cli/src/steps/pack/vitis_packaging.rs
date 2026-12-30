@@ -672,7 +672,7 @@ mod tests {
     use crate::testutil::{arg, state_with_top, top_task, typed_port, vitis_state, zip_bytes};
     use std::io::Read as _;
     use tapa_ir::{Target, TaskLevel};
-    use tapa_xilinx::{MockToolRunner, ToolOutput};
+    use tapa_xilinx::MockToolRunner;
 
     fn pl_only_state() -> WorkState {
         let mut state = state_with_top(Target::XilinxVitis, top_task(TaskLevel::Upper));
@@ -709,8 +709,7 @@ mod tests {
     }
 
     fn mock_pack_runner() -> MockToolRunner {
-        let runner = MockToolRunner::new();
-        runner.push_ok("vivado", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vivado");
         runner.attach_output(zip_bytes([("ip/stub.txt", b"stub".as_slice())]));
         runner
     }

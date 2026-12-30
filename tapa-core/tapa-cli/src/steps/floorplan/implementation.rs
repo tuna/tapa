@@ -510,23 +510,6 @@ mod tests {
     use tapa_ir::{Area, ClockPeriod, TaskLevel};
     use tapa_xilinx::{MockToolRunner, ToolInvocation, ToolOutput};
 
-    const TIMING_REPORT: &[u8] = b"
-| Clock Summary
-| -------------
-
-Clock   Waveform(ns)         Period(ns)      Frequency(MHz)
------   ------------         ----------      --------------
-ap_clk  {0.000 1.667}        3.333           300.030
-
-| Intra Clock Table
-| -----------------
-
-Clock             WNS(ns)      TNS(ns)
------             -------      -------
-ap_clk              0.400        0.000
-
-";
-
     struct SlashZipPackRunner;
 
     impl ToolRunner for SlashZipPackRunner {
@@ -620,7 +603,7 @@ ap_clk              0.400        0.000
         runner.push_ok("v++", ToolOutput::default());
         runner.attach_download(
             job.artifacts_dir().join("timing_summary.rpt"),
-            TIMING_REPORT,
+            crate::testutil::timing_report(0.4, 0.0),
         );
     }
 
@@ -868,8 +851,7 @@ ap_clk              0.400        0.000
         .unwrap();
 
         for index in [0, 1] {
-            let runner = MockToolRunner::new();
-            runner.push_ok("v++", ToolOutput::default());
+            let runner = crate::testutil::successful_tool("v++");
             runner.attach_output(b"controller");
             let job = vitis_job_for(work, index, &state, &runner, true);
             let root = crate::aie::dir(&candidate_root(work, index), "pl-control");

@@ -306,8 +306,7 @@ mod tests {
 
     #[track_caller]
     fn expect_rebuild(work: &Path) {
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vitis_hls");
         run_leaf(work, &runner, &[SKIP]).expect_err("no mock report");
         let calls = runner.calls();
         assert_eq!(calls.len(), 1, "expected one HLS run, got {calls:?}");
@@ -508,8 +507,7 @@ mod tests {
             return;
         }
 
-        let runner = MockToolRunner::new();
-        runner.push_ok("vitis_hls", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("vitis_hls");
         let result = run_leaf(
             work,
             &runner,

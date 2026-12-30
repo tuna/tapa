@@ -623,8 +623,7 @@ mod tests {
         let mut job = job(&crate::util::utf8(temp.path()), SlashLinkMode::Hardware);
         let report = routed_timing_report(&job.output).unwrap();
         fs_err::create_dir_all(report.parent().unwrap()).unwrap();
-        let runner = MockToolRunner::new();
-        runner.push_ok(&job.slashkit, ToolOutput::default());
+        let runner = crate::testutil::successful_tool(&job.slashkit);
         let vbin = fs_err::read(fixture("vadd-gzip.vbin")).unwrap();
         runner.attach_download(&job.output, vbin.clone());
 

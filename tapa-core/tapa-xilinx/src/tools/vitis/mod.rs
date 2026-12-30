@@ -771,23 +771,7 @@ mod tests {
     }
 
     fn timing_report() -> Vec<u8> {
-        b"
-| Clock Summary
-| -------------
-
-Clock   Waveform(ns)         Period(ns)      Frequency(MHz)
------   ------------         ----------      --------------
-ap_clk  {0.000 1.667}        3.333           300.030
-
-| Intra Clock Table
-| -----------------
-
-Clock             WNS(ns)      TNS(ns)
------             -------      -------
-ap_clk             -0.100       -1.000
-
-"
-        .to_vec()
+        crate::testutil::timing_report(-0.1, -1.0)
     }
 
     #[test]
@@ -914,8 +898,7 @@ ap_clk             -0.100       -1.000
             .parent()
             .expect("work parent")
             .join("published/Top.xclbin");
-        let runner = MockToolRunner::new();
-        runner.push_ok("custom-vpp", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("custom-vpp");
         runner.attach_download(&fixture.job.output_xclbin, b"xclbin".to_vec());
         runner.attach_download(fixture.timing_report(), timing_report());
 
@@ -1322,8 +1305,7 @@ ap_clk             -0.100       -1.000
         fs_err::create_dir_all(fixture.job.artifacts_dir()).expect("create artifacts");
         fs_err::write(&fixture.job.output_xclbin, b"old xclbin").expect("seed xclbin");
         fs_err::write(fixture.timing_report(), b"old timing").expect("seed timing");
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
 
         let error = run_vitis_link(&runner, &fixture.job).expect_err("stale output must not pass");
         assert!(error.to_string().contains("did not produce timing report"));
@@ -1384,13 +1366,11 @@ io_clk_ddr4_01                                                                  
 "
         .to_vec();
         let fixture = Fixture::new();
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         runner.attach_download(fixture.timing_report(), report.clone());
         run_vitis_link(&runner, &fixture.job).expect_err("the DDR clock has no setup columns");
 
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         runner.attach_download(fixture.timing_report(), report);
         runner.attach_download(
             fixture.job.artifacts_dir().join(KERNEL_CLOCK_NAME),
@@ -1410,14 +1390,12 @@ io_clk_ddr4_01                                                                  
     #[test]
     fn zero_exit_requires_a_fresh_parseable_timing_report() {
         let fixture = Fixture::new();
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         let error = run_vitis_link(&runner, &fixture.job).expect_err("missing report must fail");
         assert!(error.to_string().contains("did not produce timing report"));
 
         let fixture = Fixture::new();
-        let runner = MockToolRunner::new();
-        runner.push_ok("v++", ToolOutput::default());
+        let runner = crate::testutil::successful_tool("v++");
         runner.attach_download(fixture.timing_report(), b"not a timing report".to_vec());
         run_vitis_link(&runner, &fixture.job).expect_err("unparseable report must fail");
     }
