@@ -853,6 +853,13 @@ impl TaskGraph {
     }
 }
 
+pub(crate) fn undeclared_child(owner: &str, child: &str) -> ParseError {
+    ParseError::Schema {
+        path: format!("tasks.{owner}.tasks.{child}"),
+        message: format!("task `{owner}` invokes undeclared task `{child}`"),
+    }
+}
+
 fn arg_path(task: &str, (child, index, _): Invocation<'_>, port: &str) -> String {
     format!("tasks.{task}.tasks.{child}[{index}].args.{port}")
 }
@@ -869,10 +876,7 @@ impl<'g> PortDeclarations<'g> {
     ) -> Result<(), ParseError> {
         let require = |child: &str| {
             if source.is_some_and(|g| !g.tasks.contains_key(child)) {
-                return Err(ParseError::Schema {
-                    path: format!("tasks.{owner}.tasks.{child}"),
-                    message: format!("task `{owner}` invokes undeclared task `{child}`"),
-                });
+                return Err(undeclared_child(owner, child));
             }
             Ok(())
         };

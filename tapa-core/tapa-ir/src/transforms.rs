@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap, HashSet};
 
 use crate::graph::TaskGraph;
@@ -117,15 +117,6 @@ pub enum TransformError {
     /// Invalid hierarchy or insufficient space for the expanded task instances.
     #[error("{0}")]
     Hierarchy(String),
-
-    /// Inlining would change when a task runs: a sequential invoke orders
-    /// its task against its siblings, which the parent's scope cannot keep.
-    #[error("cannot inline the upper task `{task}` into `{parent}`: {reason}")]
-    Inline {
-        parent: String,
-        task: String,
-        reason: String,
-    },
 }
 
 type ExpansionCounts<'g> = BTreeMap<&'g str, (&'g Task, u64)>;
@@ -247,7 +238,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
     visit_instances(
         top_def.invocations(),
-        (OccurrenceId(0), resolve, BTreeMap::<&str, Arg>::new()),
+        (OccurrenceId(0), resolve, Vec::<(&str, Arg)>::new()),
         |(owner, resolve, bindings), (child, index, instance)| {
             let checked = |i| u32::try_from(i).expect("flat_definitions checked endpoint indices");
             let at_top = *owner == OccurrenceId(0);
@@ -334,56 +325,6 @@ pub(crate) fn append_scope(path: &mut String, local: &str) {
         path.push('_');
     }
     path.push_str(local);
-}
-
-/// Inline every invoke of `child`, qualifying each FIFO and inner call with
-/// the instance name. Detach propagates. A sequential invoke at either
-/// level is an error, even on calls to an empty body.
-pub(crate) fn expand(
-    parent: &str,
-    owner: &mut Task,
-    child: &str,
-    def: Option<&Task>,
-) -> Result<(), TransformError> {
-    let refuse = |reason: String| TransformError::Inline {
-        parent: parent.to_string(),
-        task: child.to_string(),
-        reason,
-    };
-    let calls = owner.tasks.remove(child).expect("selected child");
-    for (index, instance) in calls.iter().enumerate() {
-        if instance.step > 0 {
-            return Err(refuse(format!(
-                "it is invoked sequentially (step {})",
-                instance.step
-            )));
-        }
-        let Some(def) = def else { continue };
-        let scope = instance.canonical_name(child, index);
-        let resolve = lift_fifos(def, &mut owner.fifos, &scope, false, scoped_name)?;
-        let global = |name: &str| resolve(&scope, name);
-        let detached = instance.is_autorun();
-        for (grandchild, group) in def.call_groups() {
-            let lifted = owner.tasks.entry(grandchild.clone()).or_default();
-            lifted.reserve(group.len());
-            for (i, inner) in group.iter().enumerate() {
-                if inner.step > 0 {
-                    return Err(refuse(format!(
-                        "it invokes `{grandchild}` sequentially (step {})",
-                        inner.step
-                    )));
-                }
-                let name = inner.canonical_name(grandchild, i);
-                lifted.push(TaskInstance {
-                    name: Some(scoped_name(&scope, &name)),
-                    args: scoped_args(inner, global, &instance.args),
-                    step: if detached { -1 } else { inner.step },
-                    position: instance.position,
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 impl Task {
@@ -541,7 +482,7 @@ impl Task {
 /// Use the same naming rule when lifting declarations and resolving arguments.
 /// Nested external FIFOs forward a port binding. Keep each lifted end's
 /// presence until backfill resolves its new index.
-fn lift_fifos<'g>(
+pub(crate) fn lift_fifos<'g>(
     task: &'g Task,
     destination: &mut BTreeMap<String, InterconnectDefinition>,
     scope: &str,
@@ -565,23 +506,24 @@ fn lift_fifos<'g>(
     Ok(move |path: &str, name: &str| lifted(path, name, task.fifos.get(name)?))
 }
 
-/// Both physical flattening and selective inlining substitute one scope at
-/// a time. A constant must survive any number of forwarded port bindings.
-/// Upper scopes borrow the child port names. Only materialized calls own them.
-fn scoped_args<'g, K: Ord + From<&'g str>>(
+/// Substitute a single scope. Each upper scope keeps the original port
+/// keys in map order. Only a materialized invocation needs to own them.
+pub(crate) fn scoped_args<'g, K: From<&'g str>, A: Default + Extend<(K, Arg)>>(
     instance: &'g TaskInstance,
     global: impl Fn(&str) -> Option<String>,
-    bindings: &BTreeMap<impl Borrow<str> + Ord, Arg>,
-) -> BTreeMap<K, Arg> {
-    let mut args = BTreeMap::new();
-    for (port, binding) in &instance.args {
+    bindings: &[(&str, Arg)],
+) -> A {
+    let mut args = A::default();
+    args.extend(instance.args.iter().map(|(port, binding)| {
         let arg = match (binding.name(), binding.cat.is_stream()) {
             (Some(name), true) if let Some(local) = global(name) => ArgSource::Name(local),
-            (Some(name), _) if let Some(bound) = bindings.get(name) => bound.arg.clone(),
+            (Some(name), _) if let Ok(i) = bindings.binary_search_by_key(&name, |b| b.0) => {
+                bindings[i].1.arg.clone()
+            }
             _ => binding.arg.clone(),
         };
-        args.insert(port.as_str().into(), Arg { arg, ..*binding });
-    }
+        (port.as_str().into(), Arg { arg, ..*binding })
+    }));
     args
 }
 

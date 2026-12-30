@@ -1986,14 +1986,21 @@ that argument. All three indices start at zero. The runtime writes
 
 #### Mixed PL and AI Engine partitions
 
-The compiler inlines mixed task bodies once to derive both the AI Engine
-partition and the physical PL kernel. It rewrites only direct callers of
-mixed tasks and borrows other bodies from the source graph. It checks
-tile pins and PLIO annotations across the complete source graph. PLIO width
-requests follow the original stream bindings. If no crossing enters a
-subtree, the compiler visits it only to lift internal FIFOs. A retained
-AI Engine scope emits no net for a FIFO with neither endpoint. Inlining
-a mixed PL scope lifts even unused local FIFOs and checks their names.
+The compiler walks mixed bodies in depth-first graph order to derive the
+AI Engine partition and physical PL kernel. It rewrites only retained
+callers of mixed tasks. Direct calls keep their indices within a child
+definition. Lifted calls append to those lists. For each rewritten owner,
+ranges into the lists preserve the original graph order for kernel
+generation and tile pins. The host still follows C++ invoke positions.
+A lifted call inherits the outer position and any enclosing detach.
+An illegal sequential step names the original caller and callee.
+
+The compiler checks tile pins and PLIO annotations across the complete
+source graph. PLIO width requests follow the original stream bindings.
+If no crossing enters a subtree, the compiler visits it only to lift
+internal FIFOs. A retained AI Engine scope emits no net for a FIFO with
+neither endpoint. Inlining a mixed PL scope lifts even unused local
+FIFOs and checks their names.
 The hierarchy check also resolves forwarded scalar names in empty
 AI Engine subtrees. The compiler can skip those bodies during inlining.
 A forwarded stream or memory can still require a binding at the top.

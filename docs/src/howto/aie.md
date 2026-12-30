@@ -506,6 +506,14 @@ of `tasks` in `tapacc.json` first. Otherwise the exact C++ spelling in
 If two overloads share a spelling, use the task key even when only one
 overload runs on the AI Engine.
 
+Count `INSTANCE` in the original graph in `tapacc.json`. Start at the
+top task. Visit child task keys in lexicographic order and calls under
+each key in list order. Follow each call through all its children before
+moving to the next call. Count only occurrences of the selected leaf.
+For example, if the top calls `Group` and `Leaf` and `Group` also calls
+`Leaf`, instance zero is `Group_0_Leaf_0`. This holds even when the top
+invokes `Leaf` first in C++ or the compiler inlines `Group`.
+
 ### PLIO beats
 
 The stream depth, frame length and loop count all count C++ elements.

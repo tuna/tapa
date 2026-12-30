@@ -3380,10 +3380,6 @@ pub mod tapa_ir::transforms
 pub enum tapa_ir::transforms::TransformError
 pub tapa_ir::transforms::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::transforms::TransformError::Hierarchy(alloc::string::String)
-pub tapa_ir::transforms::TransformError::Inline
-pub tapa_ir::transforms::TransformError::Inline::parent: alloc::string::String
-pub tapa_ir::transforms::TransformError::Inline::reason: alloc::string::String
-pub tapa_ir::transforms::TransformError::Inline::task: alloc::string::String
 pub tapa_ir::transforms::TransformError::MissingTop(alloc::string::String)
 pub tapa_ir::transforms::TransformError::TopIsLeaf(alloc::string::String)
 impl core::error::Error for tapa_ir::transforms::TransformError
@@ -4864,10 +4860,6 @@ pub fn tapa_ir::aie::TopFrames::from(T) -> T
 pub enum tapa_ir::TransformError
 pub tapa_ir::TransformError::FifoNameCollision(alloc::string::String)
 pub tapa_ir::TransformError::Hierarchy(alloc::string::String)
-pub tapa_ir::TransformError::Inline
-pub tapa_ir::TransformError::Inline::parent: alloc::string::String
-pub tapa_ir::TransformError::Inline::reason: alloc::string::String
-pub tapa_ir::TransformError::Inline::task: alloc::string::String
 pub tapa_ir::TransformError::MissingTop(alloc::string::String)
 pub tapa_ir::TransformError::TopIsLeaf(alloc::string::String)
 impl core::error::Error for tapa_ir::transforms::TransformError

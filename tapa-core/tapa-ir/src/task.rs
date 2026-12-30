@@ -120,19 +120,26 @@ pub type Invocation<'g> = (&'g str, usize, &'g TaskInstance);
 
 /// Depth-first preorder over the calls in each scope. A visitor descends
 /// by supplying the child scope and its calls, in graph or source order.
-pub(crate) fn visit_instances<'g, I: Iterator<Item = Invocation<'g>>, S, E>(
+pub(crate) fn visit_instances<I: Iterator, S, E>(
     calls: I,
     root: S,
-    mut visit: impl FnMut(&mut S, Invocation<'g>) -> Result<Option<(I, S)>, E>,
+    mut visit: impl FnMut(&mut S, I::Item) -> Result<Option<(I, S)>, E>,
 ) -> Result<(), E> {
-    // A scope with no nested calls needs no heap stack.
-    let mut root = (calls, root);
+    // Only an owner with a later sibling needs a stack slot. In particular,
+    // a deep chain of single calls keeps no enclosing argument maps alive.
+    let mut root = (calls.peekable(), root);
     let mut stack = Vec::new();
     loop {
-        let (children, scope) = stack.last_mut().unwrap_or(&mut root);
+        let frame = stack.last_mut().unwrap_or(&mut root);
+        let (children, scope) = frame;
         if let Some(call) = children.next() {
-            if let Some(next) = visit(scope, call)? {
-                stack.push(next);
+            if let Some((calls, scope)) = visit(scope, call)? {
+                let next = (calls.peekable(), scope);
+                if children.peek().is_some() {
+                    stack.push(next);
+                } else {
+                    *frame = next;
+                }
             }
         } else if stack.pop().is_none() {
             return Ok(());
