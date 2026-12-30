@@ -75,6 +75,18 @@ TEST(VendorParity, HostVectorCapturesVendorSelections) {
   };
   check(ap_int<9>(0));
   check(ap_ufixed<9, 9>(0));
+
+  vec_t<ap_fixed<96, 96>, 2> wide;
+  wide.set(0);
+  wide[0][70] = true;
+  vec_t<ap_uint<80>, 2> mixed;
+  mixed.set(0);
+  mixed += wide[0](95, 0);
+  EXPECT_TRUE(static_cast<bool>(mixed[1][70]));
+
+  wide += wide[0](95, 0);
+  EXPECT_TRUE(static_cast<bool>(wide[0][71]));
+  EXPECT_TRUE(static_cast<bool>(wide[1][70]));
 }
 
 // A deterministic bit source: the same sequence on every host and every run,

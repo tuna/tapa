@@ -69,7 +69,7 @@ struct lane_value<
 
 // A vector of the same length supplies lanes. Everything else broadcasts,
 // including an entire inner vector whose length differs from the outer one.
-template <typename T, int N, typename Lane = void>
+template <typename T, int N, typename Lane = void, typename = void>
 struct vec_operand : lane_value<T> {
   static constexpr bool scalar = !std::is_base_of<std::ios_base, T>::value;
   template <typename U>
@@ -78,6 +78,36 @@ struct vec_operand : lane_value<T> {
     return value;
   }
 };
+
+// Match the vendor types by their injected class names. User-defined
+// lanes, including derived classes, can overload on the original proxy.
+template <typename T>
+std::is_same<T, struct T::ap_fixed> vendor_number(int);
+template <typename T>
+std::is_same<T, struct T::ap_ufixed> vendor_number(int);
+template <typename T>
+std::is_same<T, struct T::ap_int> vendor_number(int);
+template <typename T>
+std::is_same<T, struct T::ap_uint> vendor_number(int);
+template <typename T>
+std::is_same<T, struct T::ap_fixed_base> vendor_number(...);
+template <typename T>
+std::is_same<T, struct T::ap_int_base> vendor_number(...);
+
+// Vitis converts a fixed-point range to a 64-bit scalar in arithmetic.
+// Capture the unsigned bits directly for wider ranges in numeric updates.
+template <typename Ref, int N, typename Lane>
+struct vec_operand<
+    Ref, N, Lane,
+    std::enable_if_t<std::is_same<Ref, struct Ref::af_range_ref>::value &&
+                     (selection_value<Ref>::width > 64) &&
+                     decltype(vendor_number<Lane>(0))::value>>
+    : vec_operand<Ref, N> {
+  using snapshot = typename lane_value<selection_value<Ref>>::snapshot;
+};
+template <typename Ref, int N, typename T, int M>
+struct vec_operand<Ref, N, vec_t<T, M>> : vec_operand<Ref, N, T> {};
+
 template <typename T, int N, typename Lane>
 struct vec_operand<vec_t<T, N>, N, Lane> {
   static constexpr bool scalar = false;

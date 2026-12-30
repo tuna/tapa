@@ -749,6 +749,8 @@ Scalar compound assignments capture the scalar once before updating any lane.
 This includes bits and ranges of the same vector's integer or fixed-point
 lanes, even when a host program uses Vitis types directly. For example,
 `v += v[0][0]` adds the original low bit of the first lane to every lane.
+With `tapa::fixed<96, 96>` lanes, `v += v[0](95, 0)` adds all 96 original
+bits on both the host and HLS.
 `shift(val)` discards the first element and appends the value of `val`
 captured before the shift.
 
