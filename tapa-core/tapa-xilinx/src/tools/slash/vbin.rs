@@ -1,7 +1,6 @@
 //! Plain/gzip vbin metadata reading and in-place clock derating in Rust.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
 
 use camino::Utf8Path;
 use flate2::Compression;
@@ -41,28 +40,41 @@ fn open_vbin(path: &Utf8Path) -> Result<(Vbin, bool)> {
 }
 
 pub(super) fn read_system_map(path: &Utf8Path) -> Result<SystemMap> {
-    let (mut archive, _) = open_vbin(path)?;
-    let mut xml = None;
+    visit_archive(open_vbin(path)?.0, |_, _| Ok(()))
+}
+
+// Select the same unique regular file by basename as the VRT loader. Both
+// validation and rewriting must agree even for PAX paths and subdirectories.
+fn visit_archive(
+    mut archive: Vbin,
+    mut visit: impl FnMut(&mut tar::Entry<'_, Box<dyn Read>>, Option<&str>) -> Result<()>,
+) -> Result<SystemMap> {
+    let mut map = None;
     for entry in archive.entries()? {
         let mut entry = entry?;
-        if entry.path()? == Path::new("system_map.xml") {
-            if xml.is_some() {
+        if entry.header().entry_type().is_file()
+            && entry.path()?.file_name() == Some("system_map.xml".as_ref())
+        {
+            if map.is_some() {
                 return Err(slash_error(
                     "vbin contains duplicate system_map.xml members",
                 ));
             }
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            xml = Some(bytes);
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml)?;
+            let parsed: SystemMap = quick_xml::de::from_str(&xml).map_err(|error| {
+                slash_error(format!("cannot parse vbin system_map.xml: {error}"))
+            })?;
+            if parsed.clock_hz == 0 {
+                return Err(slash_error("vbin ClockFrequency must be positive"));
+            }
+            map = Some(parsed);
+            visit(&mut entry, Some(&xml))?;
+        } else {
+            visit(&mut entry, None)?;
         }
     }
-    let xml = xml.ok_or_else(|| slash_error("vbin has no system_map.xml member"))?;
-    let parsed: SystemMap = quick_xml::de::from_reader(xml.as_slice())
-        .map_err(|error| slash_error(format!("cannot parse vbin system_map.xml: {error}")))?;
-    if parsed.clock_hz == 0 {
-        return Err(slash_error("vbin ClockFrequency must be positive"));
-    }
-    Ok(parsed)
+    map.ok_or_else(|| slash_error("vbin has no system_map.xml member"))
 }
 
 /// Rewrite only ClockFrequency, preserving every other archive member and
@@ -88,30 +100,20 @@ pub(super) fn rewrite_clock(path: &Utf8Path, recorded_hz: u64) -> Result<()> {
     Ok(())
 }
 
-fn rewrite_archive<W: Write>(mut archive: Vbin, writer: W, recorded_hz: u64) -> Result<W> {
+fn rewrite_archive<W: Write>(archive: Vbin, writer: W, recorded_hz: u64) -> Result<W> {
     let mut builder = tar::Builder::new(writer);
-    let mut maps = 0_u32;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let is_map = entry.path()? == Path::new("system_map.xml");
-        let mut header = copy_extensions(&mut builder, &mut entry, is_map)?;
-        if is_map {
-            maps += 1;
-            let mut xml = Vec::new();
-            entry.read_to_end(&mut xml)?;
-            let xml = rewrite_system_map(&xml, recorded_hz)?;
+    visit_archive(archive, |entry, map| {
+        let mut header = copy_extensions(&mut builder, entry, map.is_some())?;
+        if let Some(xml) = map {
+            let xml = rewrite_system_map(xml, recorded_hz)?;
             header.set_size(xml.len() as u64);
             header.set_cksum();
             builder.append(&header, xml.as_slice())?;
         } else {
-            builder.append(&header, &mut entry)?;
+            builder.append(&header, entry)?;
         }
-    }
-    if maps != 1 {
-        return Err(slash_error(format!(
-            "expected one vbin system_map.xml while rewriting, found {maps}"
-        )));
-    }
+        Ok(())
+    })?;
     Ok(builder.into_inner()?)
 }
 
@@ -159,22 +161,18 @@ fn copy_extensions(
     Ok(header)
 }
 
-fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
-    let text = std::str::from_utf8(xml)
-        .map_err(|error| slash_error(format!("vbin system_map.xml is not UTF-8: {error}")))?;
-    // Validate before changing the archive so malformed metadata cannot be
-    // hidden by the event-level rewrite below.
-    let _: SystemMap = quick_xml::de::from_str(text)
-        .map_err(|error| slash_error(format!("cannot parse vbin system_map.xml: {error}")))?;
-
+fn rewrite_system_map(text: &str, recorded_hz: u64) -> Result<Vec<u8>> {
     let mut reader = quick_xml::Reader::from_str(text);
-    let mut writer = quick_xml::Writer::new(Vec::new());
+    let mut writer = quick_xml::Writer::new(Vec::with_capacity(text.len()));
+    if text.starts_with('\u{feff}') {
+        writer.write_bom()?;
+    }
     let mut depth = 0_usize;
     let mut in_clock = false;
     loop {
         let event = reader.read_event()?;
         match &event {
-            Event::Eof => break,
+            Event::Eof => return Err(slash_error("vbin has no system ClockFrequency to rewrite")),
             Event::Start(start) => {
                 depth += 1;
                 if depth == 2 {
@@ -184,7 +182,9 @@ fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
             Event::End(_) => {
                 if depth == 2 && in_clock {
                     writer.write_event(Event::Text(BytesText::new(&recorded_hz.to_string())))?;
-                    in_clock = false;
+                    writer.write_event(event)?;
+                    writer.get_mut().extend_from_slice(reader.get_ref());
+                    return Ok(writer.into_inner());
                 }
                 depth -= 1;
             }
@@ -194,14 +194,13 @@ fn rewrite_system_map(xml: &[u8], recorded_hz: u64) -> Result<Vec<u8>> {
         }
         writer.write_event(event)?;
     }
-    Ok(writer.into_inner())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use camino::Utf8PathBuf;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn fixture(name: &str) -> Utf8PathBuf {
         Utf8PathBuf::from(format!(
@@ -260,7 +259,7 @@ mod tests {
         let xml = fs_err::read(fixture("vadd-system_map.xml"))?;
         let size = xml.len().to_string();
         archive.append_pax_extensions([
-            ("path", b"system_map.xml".as_slice()),
+            ("path", b"bundle/system_map.xml".as_slice()),
             ("size", size.as_bytes()),
         ])?;
         header.set_size(xml.len() as u64);
@@ -274,16 +273,39 @@ mod tests {
         let image = entries.next().expect("PDI")?;
         assert_eq!(image.path()?, Path::new(&pdi));
         let map = entries.next().expect("map")?;
+        assert_eq!(map.path()?, Path::new("bundle/system_map.xml"));
         assert_eq!(map.size(), map.header().entry_size()?);
         Ok(())
     }
 
     #[test]
+    fn duplicate_system_maps_leave_the_archive_intact() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = crate::util::utf8(temp.path().join("ambiguous.vbin"));
+        let mut archive = tar::Builder::new(Vec::new());
+        for name in ["system_map.xml", "subdir/system_map.xml"] {
+            archive.append_path_with_name(fixture("vadd-system_map.xml"), name)?;
+        }
+        let bytes = archive.into_inner()?;
+        fs_err::write(&path, &bytes)?;
+        for error in [
+            read_system_map(&path).expect_err("ambiguous map"),
+            rewrite_clock(&path, 1).expect_err("ambiguous rewrite"),
+        ] {
+            assert!(error.to_string().contains("duplicate system_map.xml"));
+        }
+        assert_eq!(fs_err::read(&path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
     fn rewrites_only_the_system_clock_as_one_value() {
-        let xml = br#"<SystemMap xmlns:s="urn:s"><Platform>Hardware</Platform>
+        let xml = r#"<SystemMap xmlns:s="urn:s"><Platform>Hardware</Platform>
             <s:ClockFrequency>3<!--clock--><![CDATA[0]]>&#48;000000</s:ClockFrequency>
             <Kernel><ClockFrequency>123</ClockFrequency></Kernel></SystemMap>"#;
-        let rewritten = rewrite_system_map(xml, 210_526_315).expect("rewrite XML");
+        let rewritten =
+            rewrite_system_map(&format!("\u{feff}{xml}"), 210_526_315).expect("rewrite XML");
+        assert!(rewritten.starts_with(b"\xef\xbb\xbf"));
         let map: SystemMap = quick_xml::de::from_reader(rewritten.as_slice()).expect("read map");
         assert_eq!(map.clock_hz, 210_526_315);
         let text = String::from_utf8(rewritten).expect("UTF-8");
@@ -293,7 +315,7 @@ mod tests {
 
     #[test]
     fn clock_rewrite_does_not_relocate_kernel() {
-        let xml = fs_err::read(fixture("vadd-system_map.xml")).expect("read system map");
+        let xml = fs_err::read_to_string(fixture("vadd-system_map.xml")).expect("read system map");
         let rewritten = rewrite_system_map(&xml, 200_000_000).expect("rewrite XML");
         let text = String::from_utf8(rewritten).expect("UTF-8");
         assert!(text.contains("<BaseAddress>0x20200000000</BaseAddress>"));
