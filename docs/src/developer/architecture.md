@@ -804,10 +804,11 @@ other dimensions and initializers stay with inline net and register ports
 and standalone signals, including names grouped under one type.
 Standalone signals also retain synthesis attributes. For non-ANSI ports,
 separate nets and variables such as `tri`, `logic`, `var logic` and `bit`
-stay in the body with their port declarations. Declare variable inputs
-such as `input logic` in an ANSI header. Only standalone `wire` and `reg`
-declarations enter the editable signal list. A port with separate storage
-supplies its own width.
+stay in the body with their port declarations. Emission rejects an added
+wire or register that redeclares storage still in the body. Declare
+variable inputs such as `input logic` in an ANSI header. Only standalone
+`wire` and `reg` declarations enter the editable signal list. A port with
+separate storage supplies its own width.
 
 Custom RTL shells and local controllers start from typed ports with
 `MutableModule::from_ports`. Module and pin names must be nonempty.

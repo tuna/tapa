@@ -49,48 +49,56 @@ fn hls_artifact(node: Node, src: &str) -> bool {
     })
 }
 
+const HEADER: &str = "module Body();\n";
+
+/// An empty port list lets the grammar see non-ANSI body ports.
+pub(super) fn with_body<T>(body: &str, inspect: impl FnOnce(Node, &str) -> Option<T>) -> Option<T> {
+    if body.trim().is_empty() {
+        return None;
+    }
+    let source = format!("{HEADER}{body}\nendmodule\n");
+    let tree = parse_tree(&source).ok()?;
+    let module = modules(tree.root_node()).next()?;
+    inspect(module, &source)
+}
+
 /// Drop whole module items so multiline instances, nested blocks and
 /// neighboring statements on the same line keep their syntax intact.
 pub fn clean_hls_body(body: &str) -> Option<String> {
-    const HEADER: &str = "module Body();\n";
-    if body.is_empty() {
-        return None;
-    }
-    let source = format!("{HEADER}{body}\nendmodule");
-    let tree = parse_tree(&source).ok()?;
-    let module = modules(tree.root_node()).next()?;
-    let mut result = String::new();
-    let mut start = HEADER.len();
-    let end = start + body.len();
-    for item in children_of(module).filter(|n| n.kind() == "module_item") {
-        if item.end_byte() > end || !hls_artifact(item, &source) {
-            continue;
-        }
-        result.push_str(&source[start..item.start_byte()]);
-        // A single assign or declaration can own several independent names.
-        if let Some(list) = children_of(item).flat_map(children_of).find(|n| {
-            matches!(
-                n.kind(),
-                "list_of_net_assignments"
-                    | "list_of_net_decl_assignments"
-                    | "list_of_variable_decl_assignments"
-                    | "list_of_param_assignments"
-            )
-        }) {
-            let kept = children_of(list)
-                .filter(|n| n.kind().ends_with("_assignment") && !hls_artifact(*n, &source))
-                .map(|n| text_of(n, &source))
-                .collect::<Vec<_>>();
-            if !kept.is_empty() {
-                result.push_str(&source[item.start_byte()..list.start_byte()]);
-                result.push_str(&kept.join(", "));
-                result.push_str(&source[list.end_byte()..item.end_byte()]);
+    with_body(body, |module, source| {
+        let mut result = String::new();
+        let mut start = HEADER.len();
+        let end = start + body.len();
+        for item in children_of(module).filter(|n| n.kind() == "module_item") {
+            if item.end_byte() > end || !hls_artifact(item, source) {
+                continue;
             }
+            result.push_str(&source[start..item.start_byte()]);
+            // A single assign or declaration can own several independent names.
+            if let Some(list) = children_of(item).flat_map(children_of).find(|n| {
+                matches!(
+                    n.kind(),
+                    "list_of_net_assignments"
+                        | "list_of_net_decl_assignments"
+                        | "list_of_variable_decl_assignments"
+                        | "list_of_param_assignments"
+                )
+            }) {
+                let kept = children_of(list)
+                    .filter(|n| n.kind().ends_with("_assignment") && !hls_artifact(*n, source))
+                    .map(|n| text_of(n, source))
+                    .collect::<Vec<_>>();
+                if !kept.is_empty() {
+                    result.push_str(&source[item.start_byte()..list.start_byte()]);
+                    result.push_str(&kept.join(", "));
+                    result.push_str(&source[list.end_byte()..item.end_byte()]);
+                }
+            }
+            start = item.end_byte();
         }
-        start = item.end_byte();
-    }
-    result.push_str(&source[start..end]);
-    Some(result)
+        result.push_str(&source[start..end]);
+        Some(result)
+    })
 }
 
 /// Plain zero literals, with optional parentheses. Each wrapper must

@@ -6,7 +6,7 @@
 //! both the structured interface and the raw body text.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::builder::{Expr, ModuleInstance, NamedArg};
@@ -365,11 +365,8 @@ impl MutableModule {
         attribute: Option<&str>,
     ) -> Result<String, BuilderError> {
         self.check_instances()?;
-        if let Some(name) = self.declared_in_body() {
-            return Err(BuilderError::DeclaredInBody {
-                module: self.inner.name.clone(),
-                name,
-            });
+        if let Some(error) = self.inner.body_conflict(&self.body_text) {
+            return Err(error);
         }
         let mut out = crate::emit::declarations(&self.inner, self.preserve_syntax).to_string();
         let body = self.body_text.trim();
@@ -439,21 +436,6 @@ impl MutableModule {
             }
         }
         Ok(())
-    }
-
-    /// A name `inner` declares that the body also declares at module scope,
-    /// found by parsing the body as a module of its own; its port list is
-    /// empty rather than absent, or tree-sitter does not read non-ANSI port
-    /// declarations.
-    fn declared_in_body(&self) -> Option<String> {
-        if self.body_text.trim().is_empty() {
-            return None;
-        }
-        let body = format!("module Body();\n{}\nendmodule\n", self.body_text);
-        let body = VerilogModule::parse(&body).ok()?;
-        let declared = LazyCell::new(|| self.inner.declared_names().collect::<BTreeSet<_>>());
-        let found = body.declared_names().find(|name| declared.contains(name));
-        found.map(str::to_owned)
     }
 }
 
@@ -752,7 +734,7 @@ endmodule
     #[test]
     fn separate_logic_storage_keeps_non_ansi_port_declarations() {
         let body = "logic [3:0] q = -1, r = 0; var logic [3:0] s; always @* s = q >>> 1;";
-        let edit = mutable(&format!(
+        let mut edit = mutable(&format!(
             "module Stage(q,r,s); output signed [3:0] q,r; output [3:0] s; {body} endmodule"
         ));
         assert!(edit.inner.signals.is_empty());
@@ -762,6 +744,14 @@ endmodule
             "{rtl}"
         );
         assert!(rtl.contains(body), "{rtl}");
+
+        edit.declarations().require_wire(r"\q", 4).unwrap();
+        assert!(matches!(
+            edit.emit(),
+            Err(BuilderError::DuplicateSignal(name)) if name == "q"
+        ));
+        edit.body_text.clear();
+        edit.emit().unwrap();
     }
 
     #[test]

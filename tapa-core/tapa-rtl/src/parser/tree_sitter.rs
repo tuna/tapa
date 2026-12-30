@@ -587,6 +587,39 @@ fn new_module(name: &str, ports: Vec<Port>, original: OriginalSource) -> Verilog
     }
 }
 
+fn extract_declarations<'a>(
+    module: Node<'a>,
+    src: &'a str,
+    parsed: &mut VerilogModule,
+    non_ansi: bool,
+) -> Result<BTreeSet<&'a str>, ParseError> {
+    // Attribute nodes precede their declarations. Carry their start across
+    // comments so each declaration needs no backward scan over siblings.
+    let mut attributes = None;
+    let mut body_storage = BTreeSet::new();
+    for (parent, node) in declarations(module).filter(|&(_, node)| !is_comment(node)) {
+        let start = attributes.take().unwrap_or_else(|| node.start_byte());
+        match node.kind() {
+            "attribute_instance" => attributes = Some(start),
+            "list_of_param_assignments" => {
+                extract_parameters(parent, node, src, &mut parsed.parameters);
+            }
+            "list_of_port_declarations" | "port_declaration" => {
+                extract_ports(node, src, parsed);
+            }
+            "net_declaration" | "data_declaration" => {
+                let names = non_ansi.then_some(&mut body_storage);
+                extract_signals(node, start, src, parsed, names)?;
+            }
+            "ERROR" if signal_kind_of(node).is_some() => {
+                return Err(malformed_signal(&parsed.name, node, src));
+            }
+            _ => {}
+        }
+    }
+    Ok(body_storage)
+}
+
 fn extract_module(
     root: Node,
     module: Node,
@@ -614,30 +647,7 @@ fn extract_module(
         },
     );
     let non_ansi = children_of(header).find(|n| n.kind() == "list_of_ports");
-    // Attribute nodes precede their declarations. Carry their start across
-    // comments so each declaration needs no backward scan over siblings.
-    let mut attributes = None;
-    let mut body_storage = BTreeSet::new();
-    for (parent, node) in declarations(module).filter(|&(_, node)| !is_comment(node)) {
-        let start = attributes.take().unwrap_or_else(|| node.start_byte());
-        match node.kind() {
-            "attribute_instance" => attributes = Some(start),
-            "list_of_param_assignments" => {
-                extract_parameters(parent, node, src, &mut parsed.parameters);
-            }
-            "list_of_port_declarations" | "port_declaration" => {
-                extract_ports(node, src, &mut parsed);
-            }
-            "net_declaration" | "data_declaration" => {
-                let names = non_ansi.is_some().then_some(&mut body_storage);
-                extract_signals(node, start, src, &mut parsed, names)?;
-            }
-            "ERROR" if signal_kind_of(node).is_some() => {
-                return Err(malformed_signal(&parsed.name, node, src));
-            }
-            _ => {}
-        }
-    }
+    let body_storage = extract_declarations(module, src, &mut parsed, non_ansi.is_some())?;
     // For positional connections the header fixes the order, even when
     // the body groups declarations by direction or type.
     if let Some(list) = non_ansi {
@@ -669,6 +679,32 @@ fn extract_module(
 }
 
 impl VerilogModule {
+    /// A body net may back a port, but not a second net.
+    pub(crate) fn body_conflict(&self, body: &str) -> Option<crate::BuilderError> {
+        use crate::BuilderError;
+        super::inspection::with_body(body, |node, src| {
+            let mut parsed = new_module("", Vec::new(), OriginalSource::default());
+            let storage = extract_declarations(node, src, &mut parsed, true).ok()?;
+            let declared =
+                std::cell::LazyCell::new(|| self.declared_names().collect::<BTreeSet<_>>());
+            if let Some(name) = parsed.declared_names().find(|name| declared.contains(name)) {
+                return Some(BuilderError::DeclaredInBody {
+                    module: self.name.clone(),
+                    name: name.into(),
+                });
+            }
+            if storage.is_empty() {
+                return None;
+            }
+            let name = self
+                .signals
+                .iter()
+                .map(|s| identifier(&s.name))
+                .find(|name| storage.contains(name))?;
+            Some(BuilderError::DuplicateSignal(name.into()))
+        })
+    }
+
     /// Start a generated interface with uniquely named ports. Contextual
     /// keywords and escaped identifiers require checking in their declaration.
     pub(crate) fn generated(name: &str, ports: Vec<Port>) -> Result<Self, ParseError> {
