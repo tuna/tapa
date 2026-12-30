@@ -8,7 +8,6 @@
 #include <set>
 #include <string>
 #include <variant>
-#include <vector>
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ExprCXX.h"
@@ -96,7 +95,7 @@ struct InvokeArguments {
   std::optional<int64_t> repeat;
   // Empty and omitted names agree. An unsupported expression is distinct.
   std::variant<std::monostate, std::string, const Error*> name;
-  std::vector<Binding> ports;
+  llvm::SmallVector<Binding, 0> ports;
   // The host loops over [0, n) for both named and unnamed replicas.
   int64_t Count() const { return std::max<int64_t>(0, repeat.value_or(1)); }
   bool operator==(const InvokeArguments& other) const {

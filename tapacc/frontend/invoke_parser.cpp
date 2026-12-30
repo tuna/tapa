@@ -4,7 +4,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
@@ -585,7 +584,7 @@ Arg BindScalar(const clang::ASTContext& ctx, uint32_t lane, const Port& param,
 
 Arg BindPort(UpperTaskContext& uc, const Instance& instance, Endpoint endpoint,
              clang::QualType type, const clang::Expr* arg) {
-  const auto& binding = instance.invoke.ports.at(endpoint.port.first);
+  const auto& binding = instance.invoke.ports[endpoint.port.first];
   const auto& param = endpoint.Formal();
   const auto& port = param.name;
   const auto loc = arg->getBeginLoc();
