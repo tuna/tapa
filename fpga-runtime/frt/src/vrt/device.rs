@@ -185,7 +185,9 @@ impl VrtDevice {
         this.program_clock(recorded_hz)?;
         let bar = this.bar.insert(this.open_bar()?);
         let kernel = vbin.metadata.kernel;
-        kernel.validate_registers(|addr| bar.register_ptr(addr))?;
+        kernel
+            .validate_registers(|addr| bar.register_ptr(addr))
+            .map_err(FrtError::Vrt)?;
         Ok(Control::new(kernel, this))
     }
 
@@ -242,7 +244,7 @@ impl VrtDevice {
             .bar
             .as_ref()
             .ok_or_else(|| FrtError::Vrt("BAR0 is closed".into()))?;
-        Ok((bar, bar.register_ptr(address)?))
+        Ok((bar, bar.register_ptr(address).map_err(FrtError::Vrt)?))
     }
 }
 
@@ -280,20 +282,18 @@ impl BarFile {
         }
     }
 
-    fn register_ptr(&self, address: u64) -> Result<*mut u32> {
+    fn register_ptr(&self, address: u64) -> std::result::Result<*mut u32, String> {
         if self.map.is_null() || self.len < 4 || !range_fits(self.map.cast(), self.len) {
-            return Err(FrtError::Vrt(
-                "vrtd returned an invalid BAR0 mapping".into(),
-            ));
+            return Err("vrtd returned an invalid BAR0 mapping".into());
         }
         // vrtd wraps absolute addresses into BAR0. Validate the resulting
         // word too, since a wrap need not preserve the original alignment.
         let offset = (address % self.len as u64) as usize;
         let ptr = self.map.wrapping_byte_add(offset).cast::<u32>();
         if offset > self.len - 4 || !address.is_multiple_of(4) || !ptr.is_aligned() {
-            return Err(FrtError::Vrt(format!(
+            return Err(format!(
                 "BAR address {address:#x} does not map to an aligned 32-bit word"
-            )));
+            ));
         }
         Ok(ptr)
     }

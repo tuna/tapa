@@ -5,125 +5,65 @@
 
 use flate2::read::GzDecoder;
 use quick_xml::de::from_str;
-use serde::Deserialize;
-use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use tar::{Archive, EntryType};
 use tempfile::TempDir;
 
+use tapa_ir::vbin::SystemMap;
+pub(super) use tapa_ir::vbin::{ArgKind, Kernel, MemoryTarget, Platform};
+
 use crate::error::{FrtError, Result};
 
-pub(super) use tapa_ir::vbin::Platform;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum ArgKind {
-    /// Register value once the host has bound the scalar.
-    Scalar(Option<u64>),
-    /// Resolved memory destination and binding slot, in argument ID order.
-    Buffer(MemoryTarget, usize),
-    /// Unresolved AXI port, possibly absent. Fail only if the host binds it.
-    UnconnectedBuffer(String),
+fn position(kernel: &Kernel, index: u32) -> Result<usize> {
+    kernel
+        .args
+        .binary_search_by_key(&index, |arg| arg.index)
+        .map_err(|_insertion| FrtError::Vrt(format!("unknown VRT argument index {index}")))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum MemoryTarget {
-    Ddr,
-    Hbm(u8),
-    /// SLASH's allocator-selected HBM target (`HBM`, `HBM_VNOC`, or `MEM`).
-    HbmVnoc,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Arg {
-    pub(super) index: u32,
-    pub(super) name: String,
-    pub(super) kind: ArgKind,
-    /// Absolute address of the first 32-bit word.
-    pub(super) address: u64,
-    pub(super) bits: u32,
-    pub(super) writable: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Kernel {
-    pub(super) name: String,
-    pub(super) base_address: u64,
-    pub(super) args: Box<[Arg]>,
-    pub(super) buffer_count: usize,
-}
-
-impl Kernel {
-    /// START and every writable argument word must be distinct, both in
-    /// the system map and after the board maps addresses into BAR0.
-    pub(super) fn validate_registers<T: Ord>(
-        &self,
-        locate: impl Fn(u64) -> Result<T>,
-    ) -> Result<()> {
-        let mut used = BTreeSet::from([locate(self.base_address)?]);
-        for arg in self.args.iter().filter(|arg| arg.writable) {
-            for word in 0..arg.bits.div_ceil(32) {
-                let address = arg.address + u64::from(word) * 4;
-                if !used.insert(locate(address)?) {
-                    return Err(FrtError::Vrt(format!(
-                        "argument {} (`{}`) overlaps another writable register at {address:#x}",
-                        arg.index, arg.name
-                    )));
-                }
-            }
-        }
-        Ok(())
+/// Zero-pad one scalar to its register image before staging it.
+pub(super) fn bind_scalar(kernel: &mut Kernel, index: u32, value: &[u8]) -> Result<()> {
+    let pos = position(kernel, index)?;
+    let arg = &mut kernel.args[pos];
+    let ArgKind::Scalar(slot) = &mut arg.kind else {
+        return Err(FrtError::Vrt(format!(
+            "argument {index} (`{}`) is not a scalar",
+            arg.name
+        )));
+    };
+    if value.len() > arg.bits.div_ceil(8) as usize {
+        return Err(FrtError::Vrt(format!(
+            "{}-byte value does not fit the {}-bit register at {:#x}",
+            value.len(),
+            arg.bits,
+            arg.address
+        )));
     }
+    let bytes = frt_cosim::metadata::scalar_register(arg.bits, value);
+    *slot = Some(u64::from_le_bytes(bytes));
+    Ok(())
+}
 
-    fn position(&self, index: u32) -> Result<usize> {
-        self.args
-            .binary_search_by_key(&index, |arg| arg.index)
-            .map_err(|_insertion| FrtError::Vrt(format!("unknown VRT argument index {index}")))
-    }
-
-    /// Zero-pad one scalar to its register image before staging it.
-    pub(super) fn bind_scalar(&mut self, index: u32, value: &[u8]) -> Result<()> {
-        let pos = self.position(index)?;
-        let arg = &mut self.args[pos];
-        let ArgKind::Scalar(slot) = &mut arg.kind else {
-            return Err(FrtError::Vrt(format!(
-                "argument {index} (`{}`) is not a scalar",
-                arg.name
-            )));
-        };
-        if value.len() > arg.bits.div_ceil(8) as usize {
-            return Err(FrtError::Vrt(format!(
-                "{}-byte value does not fit the {}-bit register at {:#x}",
-                value.len(),
-                arg.bits,
-                arg.address
-            )));
-        }
-        let bytes = frt_cosim::metadata::scalar_register(arg.bits, value);
-        *slot = Some(u64::from_le_bytes(bytes));
-        Ok(())
-    }
-
-    /// Validate the argument before either backend stages an allocation.
-    pub(super) fn buffer_target(&self, index: u32) -> Result<(MemoryTarget, usize)> {
-        let arg = &self.args[self.position(index)?];
-        match (&arg.kind, arg.bits) {
-            (ArgKind::Buffer(target, slot), 64) => Ok((*target, *slot)),
-            (ArgKind::UnconnectedBuffer(port), 64) => Err(FrtError::Vrt(if port.is_empty() {
-                format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
-            } else {
-                format!(
-                    "kernel `{}` has no memory connection for port `{port}`",
-                    self.name
-                )
-            })),
-            _ => Err(FrtError::Vrt(format!(
-                "argument {index} (`{}`) is not a 64-bit buffer pointer",
-                arg.name
-            ))),
-        }
+/// Validate the argument before either backend stages an allocation.
+pub(super) fn buffer_target(kernel: &Kernel, index: u32) -> Result<(MemoryTarget, usize)> {
+    let arg = &kernel.args[position(kernel, index)?];
+    match (&arg.kind, arg.bits) {
+        (ArgKind::Buffer(target, slot), 64) => Ok((*target, *slot)),
+        (ArgKind::UnconnectedBuffer(port), 64) => Err(FrtError::Vrt(if port.is_empty() {
+            format!("buffer argument {index} (`{}`) has no AXI port", arg.name)
+        } else {
+            format!(
+                "kernel `{}` has no memory connection for port `{port}`",
+                kernel.name
+            )
+        })),
+        _ => Err(FrtError::Vrt(format!(
+            "argument {index} (`{}`) is not a 64-bit buffer pointer",
+            arg.name
+        ))),
     }
 }
 
@@ -132,7 +72,7 @@ impl Kernel {
 pub(super) struct Vbin {
     /// Owns every extracted path for as long as a backend needs them.
     pub(super) temp_dir: TempDir,
-    pub(super) metadata: Metadata,
+    pub(super) metadata: SystemMap,
     pub(super) pdi_paths: Vec<PathBuf>,
     /// Path to the extracted `vpp_sim`, when present.
     pub(super) simulation_executable: Option<PathBuf>,
@@ -264,198 +204,15 @@ fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>> {
     Ok((!clean.as_os_str().is_empty()).then_some(clean))
 }
 
-pub(super) type Metadata = tapa_ir::vbin::SystemMap<Kernel>;
-
-/// Borrow temporary XML values. Keep argument names and ports for binding.
-#[derive(Deserialize)]
-struct RawKernel<'a> {
-    #[serde(rename = "Name", borrow)]
-    name: Cow<'a, str>,
-    #[serde(rename = "BaseAddress", borrow)]
-    base_address: Cow<'a, str>,
-    #[serde(rename = "functional_args", default, borrow)]
-    args: RawArgs<'a>,
-    #[serde(rename = "connection", default, borrow)]
-    connections: Vec<RawConnection<'a>>,
-}
-
-#[derive(Default, Deserialize)]
-struct RawArgs<'a> {
-    #[serde(rename = "arg", default, borrow)]
-    entries: Vec<RawArg<'a>>,
-}
-
-#[derive(Deserialize)]
-struct RawArg<'a> {
-    #[serde(rename = "@idx", borrow)]
-    index: Cow<'a, str>,
-    #[serde(rename = "@name")]
-    name: String,
-    #[serde(rename = "@type", borrow)]
-    kind: Cow<'a, str>,
-    #[serde(rename = "@offset", borrow)]
-    offset: Cow<'a, str>,
-    #[serde(rename = "@range", default, borrow)]
-    range: Cow<'a, str>,
-    #[serde(rename = "@w", default, borrow)]
-    writable: Cow<'a, str>,
-    #[serde(rename = "@port", default, borrow)]
-    port: Cow<'a, str>,
-}
-
-#[derive(Deserialize)]
-struct RawConnection<'a> {
-    #[serde(rename = "@port", borrow)]
-    port: Cow<'a, str>,
-    #[serde(rename = "@target", borrow)]
-    target: Cow<'a, str>,
-}
-
-fn parse_system_map(xml: &str) -> Result<Metadata> {
-    let raw: tapa_ir::vbin::SystemMap<RawKernel<'_>> = from_str(xml)
-        .map_err(|error| FrtError::Vrt(format!("cannot parse system_map.xml: {error}")))?;
-    let raw_kernel = raw.kernel;
-    let name = raw_kernel.name.trim().to_owned();
-    if name.is_empty() {
-        return Err(FrtError::Vrt(
-            "system_map.xml has an empty kernel name".into(),
-        ));
-    }
-    let base_address = tapa_ir::vbin::number(&raw_kernel.base_address, "Kernel BaseAddress")
-        .map_err(FrtError::Vrt)?;
-    if !base_address.is_multiple_of(4) {
-        return Err(FrtError::Vrt(format!(
-            "kernel `{name}` base address {base_address:#x} is not 32-bit aligned"
-        )));
-    }
-    let mut args = raw_kernel
-        .args
-        .entries
-        .into_iter()
-        .map(|arg| parse_arg(arg, base_address))
-        .collect::<Result<Box<[_]>>>()?;
-    args.sort_unstable_by_key(|arg| arg.index);
-    if let Some([a, _]) = args.array_windows().find(|[a, b]| a.index == b.index) {
-        return Err(FrtError::Vrt(format!(
-            "kernel `{name}` has duplicate argument index {}",
-            a.index
-        )));
-    }
-    let mut connections = BTreeMap::new();
-    for RawConnection { port, target } in &raw_kernel.connections {
-        let target = parse_memory_target(target)?;
-        if connections.insert(port.as_ref(), target).is_some() {
-            return Err(FrtError::Vrt(format!(
-                "kernel `{name}` has duplicate connection for port `{port}`"
-            )));
-        }
-    }
-    let mut buffer_count = 0;
-    for arg in &mut args {
-        if let ArgKind::UnconnectedBuffer(port) = &arg.kind {
-            if let Some(&target) = connections.get(port.as_str()).filter(|_| !port.is_empty()) {
-                arg.kind = ArgKind::Buffer(target, buffer_count);
-                buffer_count += 1;
-            }
-        }
-    }
-    let kernel = Kernel {
-        name,
-        base_address,
-        args,
-        buffer_count,
-    };
-    kernel.validate_registers(Ok)?;
-    Ok(Metadata {
-        shell: raw.shell,
-        platform: raw.platform,
-        clock_hz: raw.clock_hz,
-        kernel,
-    })
-}
-
-fn parse_arg(raw: RawArg<'_>, base: u64) -> Result<Arg> {
-    let index = parse_u32(&raw.index, "argument idx")?;
-    let kind = match raw.kind.trim() {
-        "scalar" => ArgKind::Scalar(None),
-        "buffer" => ArgKind::UnconnectedBuffer(raw.port.trim().to_owned()),
-        other => {
-            return Err(FrtError::Vrt(format!(
-                "argument {index} has unsupported type `{other}`"
-            )));
-        }
-    };
-    let offset = parse_u32(&raw.offset, "argument offset")?;
-    if !offset.is_multiple_of(4) {
-        return Err(FrtError::Vrt(format!(
-            "argument {index} offset {offset:#x} is not 32-bit aligned"
-        )));
-    }
-    let bits = match parse_u32_or_zero(&raw.range, "argument range")? {
-        0 => 32,
-        bits @ 1..=64 => bits,
-        bits => {
-            return Err(FrtError::Vrt(format!(
-                "argument {index} is {bits} bits wide; VRT supports at most 64"
-            )))
-        }
-    };
-    // Both the relative offset and the last absolute word have to fit
-    // before either backend can start issuing register writes.
-    let last = offset
-        .checked_add(if bits > 32 { 4 } else { 0 })
-        .ok_or_else(|| FrtError::Vrt("register offset overflow".into()))?;
-    base.checked_add(u64::from(last))
-        .ok_or_else(|| FrtError::Vrt("kernel register address overflow".into()))?;
-    Ok(Arg {
-        index,
-        name: raw.name,
-        kind,
-        address: base + u64::from(offset),
-        bits,
-        writable: parse_u32_or_zero(&raw.writable, "argument w")? != 0,
-    })
-}
-
-fn parse_memory_target(target: &str) -> Result<MemoryTarget> {
-    let target = target.trim();
-    if matches!(target, "MEM" | "HBM" | "HBM_VNOC") {
-        return Ok(MemoryTarget::HbmVnoc);
-    }
-    if let Some(bank) = target.strip_prefix("HBM") {
-        return bank
-            .parse::<u8>()
-            .ok()
-            .filter(|bank| *bank <= 63)
-            .map(MemoryTarget::Hbm)
-            .ok_or_else(|| FrtError::Vrt(format!("invalid HBM memory target `{target}`")));
-    }
-    if target.strip_prefix("DDR").is_some_and(|bank| {
-        bank.bytes().all(|digit| digit.is_ascii_digit()) && bank.parse::<u32>().is_ok()
-    }) {
-        return Ok(MemoryTarget::Ddr);
-    }
-    Err(FrtError::Vrt(format!(
-        "unsupported memory target `{target}`"
-    )))
-}
-
-fn parse_u32(text: &str, field: &str) -> Result<u32> {
-    let value = tapa_ir::vbin::number(text, field).map_err(FrtError::Vrt)?;
-    u32::try_from(value)
-        .map_err(|error| FrtError::Vrt(format!("invalid {field} value `{text}`: {error}")))
-}
-
-fn parse_u32_or_zero(text: &str, field: &str) -> Result<u32> {
-    if text.trim().is_empty() {
-        return Ok(0);
-    }
-    parse_u32(text, field)
+fn parse_system_map(xml: &str) -> Result<SystemMap> {
+    from_str(xml).map_err(|error| FrtError::Vrt(format!("cannot parse system_map.xml: {error}")))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_memory_target, parse_system_map, ArgKind, MemoryTarget, Platform, Vbin};
+    use super::{
+        bind_scalar, buffer_target, parse_system_map, ArgKind, MemoryTarget, Platform, Vbin,
+    };
     use crate::vrt::tests::vbin_bytes;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
@@ -534,9 +291,11 @@ mod tests {
         let kernel = parse_system_map(&xml).expect("parse metadata").kernel;
         assert_eq!(kernel.args[0].name, "n");
         assert_eq!(kernel.args[2].name, "a");
-        assert_eq!(kernel.buffer_target(2).unwrap(), (MemoryTarget::HbmVnoc, 0));
-        assert!(kernel
-            .buffer_target(1)
+        assert_eq!(
+            buffer_target(&kernel, 2).unwrap(),
+            (MemoryTarget::HbmVnoc, 0)
+        );
+        assert!(buffer_target(&kernel, 1)
             .expect_err("only binding the disconnected port should fail")
             .to_string()
             .contains("no memory connection for port `missing`"));
@@ -581,19 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn ddr_targets_need_a_decimal_bank() {
-        for target in ["DDR0", "DDR10", "DDR11"] {
-            assert_eq!(
-                parse_memory_target(target).expect(target),
-                MemoryTarget::Ddr
-            );
-        }
-        for target in ["DDR", "DDRx", "DDR1x"] {
-            assert!(parse_memory_target(target).is_err(), "{target}");
-        }
-    }
-
-    #[test]
     fn extraction_rejects_unsafe_paths() {
         for (member, expected) in [("../escape", "unsafe path"), ("/absolute", "absolute path")] {
             let temp = tempfile::tempdir().expect("temp dir");
@@ -610,15 +356,12 @@ mod tests {
         for (bits, bytes) in [(0, 4), (16, 2), (32, 4), (33, 5), (64, 8)] {
             let xml = VADD_MAP.replace(r#"range="64""#, &format!(r#"range="{bits}""#));
             let mut kernel = parse_system_map(&xml).expect("valid register width").kernel;
-            kernel.bind_scalar(2, &[0x34, 0x12]).expect("u16 scalar");
+            bind_scalar(&mut kernel, 2, &[0x34, 0x12]).expect("u16 scalar");
             assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(0x1234)));
-            kernel
-                .bind_scalar(2, &[0xff; 8][..bytes])
-                .expect("value fits");
+            bind_scalar(&mut kernel, 2, &[0xff; 8][..bytes]).expect("value fits");
             let mask = u64::MAX >> (64 - kernel.args[2].bits);
             assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(mask)));
-            assert!(kernel
-                .bind_scalar(2, &[1; 9][..=bytes])
+            assert!(bind_scalar(&mut kernel, 2, &[1; 9][..=bytes])
                 .expect_err("wide scalar")
                 .to_string()
                 .contains("does not fit"));

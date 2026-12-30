@@ -3,7 +3,7 @@
 use std::mem::MaybeUninit;
 use std::time::{Duration, Instant};
 
-use super::vbin::{ArgKind, Kernel, MemoryTarget};
+use super::vbin::{self, ArgKind, Kernel, MemoryTarget};
 use crate::device::{BufferAccess, Device, ExecutionState, HostBuffer};
 use crate::elapsed_ns;
 use crate::error::{FrtError, Result};
@@ -85,13 +85,13 @@ impl<B: Backend> Device for Control<B> {
     fn set_scalar_arg(&mut self, index: u32, value: &[u8]) -> Result<()> {
         self.state
             .ensure_not_running("change an argument", B::LABEL)?;
-        self.kernel.bind_scalar(index, value)
+        vbin::bind_scalar(&mut self.kernel, index, value)
     }
 
     fn set_buffer_arg(&mut self, index: u32, host: HostBuffer) -> Result<()> {
         self.state
             .ensure_not_running("change an argument", B::LABEL)?;
-        let (target, pos) = self.kernel.buffer_target(index)?;
+        let (target, pos) = vbin::buffer_target(&self.kernel, index)?;
         let size = u64::try_from(host.allocation_bytes())
             .map_err(|error| FrtError::Vrt(format!("buffer argument {index}: {error}")))?;
         let slot = &mut self.buffers[pos];

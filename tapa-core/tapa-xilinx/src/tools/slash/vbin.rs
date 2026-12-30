@@ -5,12 +5,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use camino::Utf8Path;
 use flate2::Compression;
 use quick_xml::events::{BytesText, Event};
+use tapa_ir::vbin::SystemMap;
 
 use crate::error::Result;
 
 use super::slash_error;
-
-pub(super) type SystemMap = tapa_ir::vbin::SystemMap<serde::de::IgnoredAny>;
 
 type Vbin = tar::Archive<Box<dyn Read>>;
 
@@ -285,9 +284,12 @@ mod tests {
     fn rewrites_only_the_system_clock_as_one_value() {
         let xml = r#"<SystemMap xmlns:s="urn:s"><Platform> Hardware </Platform>
             <s:ClockFrequency>0x<!--clock--><![CDATA[11e1a3]]>&#48;0</s:ClockFrequency>
-            <Kernel><ClockFrequency>123</ClockFrequency></Kernel></SystemMap>"#;
+            <Kernel><Name>k</Name><BaseAddress>0</BaseAddress><ClockFrequency>123</ClockFrequency></Kernel></SystemMap>"#;
         let before: SystemMap = quick_xml::de::from_str(xml).expect("read system map");
         assert_eq!(before.clock_hz, 300_000_000);
+        let misaligned = xml.replace("<BaseAddress>0", "<BaseAddress>3");
+        let error = quick_xml::de::from_str::<SystemMap>(&misaligned).expect_err("bad base");
+        assert!(error.to_string().contains("not 32-bit aligned"));
         let rewritten =
             rewrite_system_map(&format!("\u{feff}{xml}"), 210_526_315).expect("rewrite XML");
         assert!(rewritten.starts_with(b"\xef\xbb\xbf"));
@@ -295,7 +297,7 @@ mod tests {
         assert_eq!(map.clock_hz, 210_526_315);
         let text = String::from_utf8(rewritten).expect("UTF-8");
         assert!(text.contains("<!--clock-->"));
-        assert!(text.contains("<Kernel><ClockFrequency>123</ClockFrequency></Kernel>"));
+        assert!(text.contains("<ClockFrequency>123</ClockFrequency>"));
     }
 
     #[test]

@@ -1432,10 +1432,11 @@ host and kernel objects linked into the executable and relink it.
   released directories untouched.
 
 The linker and VRT deserialize the same `tapa_ir::vbin::SystemMap`.
-The schema defines one kernel, the execution platform, the shell (service
-by default) and the positive clock frequency in hertz. The linker checks
-these fields when it reads and updates the vbin. VRT also decodes the
-kernel's register and memory bindings before opening a device.
+It contains one kernel, the execution platform, the shell (service by
+default) and the positive clock frequency in hertz. Both readers
+validate the kernel address, arguments and memory connections. VRT
+binds the scalar values and buffers. On hardware, it checks writable
+register addresses again after mapping them into BAR0.
 
 #### SLASH completion and cleanup
 
