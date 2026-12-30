@@ -1899,6 +1899,12 @@ holds one stream index and, for an output ring, the index of its
 count PLIO. The wrapper writes the count when the producer returns.
 The count uses a physical output without taking a host argument slot.
 
+In Rust, `Port::aie_movers` holds a boxed pair of optional mover names
+only on ports that carry this metadata. The graph JSON keeps the same
+`aie_movers` object. Once the partition binds a memory, its top argument
+and the names in `AieMemoryReads` and `AieMemoryWrites` are fixed-length
+strings (`Box<str>`).
+
 The `value` of `AiePortKind::Scalar` keeps the argument resolved through
 the enclosing tasks. `ArgSource::Name` selects a top-level runtime
 parameter. ADF names each use `rtp_<argument>_<kernel>_<input>`.

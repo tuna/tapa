@@ -977,7 +977,7 @@ fn an_async_mmap_port_is_served_by_pl_movers_over_plio() {
     let AiePortKind::Memory(memory) = &kernel.ports[0].kind else {
         panic!("memory port: {:?}", kernel.ports[0]);
     };
-    assert_eq!(memory.memory, "buf");
+    assert_eq!(memory.memory.as_ref(), "buf");
     let ports = [
         ("buf", Mmap, 32, None),
         ("n", Scalar, 32, None),

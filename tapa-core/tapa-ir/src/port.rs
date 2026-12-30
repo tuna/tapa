@@ -373,7 +373,7 @@ pub struct Port {
     /// one per direction its body uses. tapacc stamps them; the AI Engine
     /// partition instantiates them in the PL kernel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aie_movers: Option<AieMovers>,
+    pub aie_movers: Option<Box<AieMovers>>,
     /// A stream argument of a Vitis top that reaches a frame port: the
     /// frame slots of the device-memory ring that carries it on XRT
     /// (`[[tapa::ring(S)]]`, default 4). The ring replaces the argument's

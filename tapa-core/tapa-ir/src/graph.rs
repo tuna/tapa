@@ -656,7 +656,7 @@ impl TaskGraph {
     ) -> impl Iterator<Item = (&'g str, &'g Task)> {
         task.ports
             .iter()
-            .filter_map(|port| port.aie_movers.as_ref())
+            .filter_map(|port| port.aie_movers.as_deref())
             .flat_map(crate::AieMovers::names)
             .filter_map(|name| Some((name.as_str(), self.tasks.get(name)?)))
     }

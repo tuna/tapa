@@ -144,7 +144,7 @@ pub enum AiePortKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieMemoryPort {
     /// The top task's memory argument the port is bound to.
-    pub memory: String,
+    pub memory: Box<str>,
     pub reads: Option<AieMemoryReads>,
     pub writes: Option<AieMemoryWrites>,
 }
@@ -153,7 +153,7 @@ pub struct AieMemoryPort {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieMemoryReads {
     /// The PL task serving them.
-    pub mover: String,
+    pub mover: Box<str>,
     /// Requests, from the AI Engine to the PL.
     pub requests: usize,
     /// Data, from the PL to the AI Engine.
@@ -165,7 +165,7 @@ pub struct AieMemoryReads {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieMemoryWrites {
     /// The PL task serving them.
-    pub mover: String,
+    pub mover: Box<str>,
     /// Requests, each followed by its data, from the AI Engine to the PL.
     pub requests: usize,
     /// Acknowledgements, from the PL to the AI Engine, when the body reads
@@ -195,14 +195,14 @@ impl AieMemoryPort {
             .map(|pin| pin.map(|(_, pin, i)| (i, pin.cat.is_output_stream())))
     }
 
-    fn pins(&self) -> [Option<(&String, MoverPort, usize)>; 4] {
+    fn pins(&self) -> [Option<(&str, MoverPort, usize)>; 4] {
         let reads = self.reads.as_ref();
         let writes = self.writes.as_ref();
         [
-            reads.map(|r| (&r.mover, REQUESTS, r.requests)),
-            reads.map(|r| (&r.mover, DATA, r.data)),
-            writes.map(|w| (&w.mover, REQUESTS, w.requests)),
-            writes.and_then(|w| w.responses.map(|i| (&w.mover, RESPONSES, i))),
+            reads.map(|r| (r.mover.as_ref(), REQUESTS, r.requests)),
+            reads.map(|r| (r.mover.as_ref(), DATA, r.data)),
+            writes.map(|w| (w.mover.as_ref(), REQUESTS, w.requests)),
+            writes.and_then(|w| w.responses.map(|i| (w.mover.as_ref(), RESPONSES, i))),
         ]
     }
 }
@@ -774,7 +774,7 @@ impl AiePartition {
                 }
             }
             self.memories().find_map(|(.., mem)| {
-                Some((&mem.memory, owners.get(mem.memory.as_str())?.to_string()))
+                Some((&mem.memory, owners.get(mem.memory.as_ref())?.to_string()))
             })
         });
         for (kernel, _, port, memory) in memories {
@@ -959,13 +959,13 @@ impl AiePartition {
             let Some((mover_name, ..)) = requests else {
                 continue;
             };
-            let calls = top.tasks.entry(mover_name.clone()).or_default();
+            let calls = top.tasks.entry(mover_name.to_owned()).or_default();
             let endpoint = EndpointRef(
-                mover_name.clone(),
+                mover_name.to_owned(),
                 EndpointRef::checked_index(mover_name, calls.len()).map_err(AieError)?,
             );
-            let mut args =
-                BTreeMap::from([(MEM.name.to_string(), Arg::named(&memory.memory, MEM.cat))]);
+            let mem = Arg::named(memory.memory.as_ref(), MEM.cat);
+            let mut args = BTreeMap::from([(MEM.name.into(), mem)]);
             for (_, pin, index) in [requests, reply].into_iter().flatten() {
                 let (stream, width) = self.memory_plio(pin, index)?;
                 let pl_port = pin.resolve(graph, mover_name, stream.words * u32::BITS)?;
@@ -1866,7 +1866,7 @@ impl<'g> Builder<'g> {
         let request_bits = 2 * i64::BITS;
         let reads = match &movers.reads {
             Some(mover) => Some(AieMemoryReads {
-                mover: mover.clone(),
+                mover: mover.as_str().into(),
                 requests: channel(mover, REQUESTS, "read_addr", request_bits)?,
                 data: channel(mover, DATA, "read_data", port.width)?,
             }),
@@ -1878,7 +1878,7 @@ impl<'g> Builder<'g> {
                 // when a malformed declaration gives it the wrong name.
                 let respond = task(graph, mover)?.ports.len() == 3;
                 Some(AieMemoryWrites {
-                    mover: mover.clone(),
+                    mover: mover.as_str().into(),
                     requests: channel(mover, REQUESTS, "write", port.width.min(request_bits))?,
                     responses: respond
                         .then(|| channel(mover, RESPONSES, "write_resp", u32::BITS))
@@ -1888,7 +1888,7 @@ impl<'g> Builder<'g> {
             None => None,
         };
         Ok(AieMemoryPort {
-            memory: memory.to_owned(),
+            memory: memory.into(),
             reads,
             writes,
         })

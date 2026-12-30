@@ -693,7 +693,7 @@ pub unsafe fn tapa_ir::aie::AieKernelPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::from(T) -> T
 pub struct tapa_ir::aie::AieMemoryPort
-pub tapa_ir::aie::AieMemoryPort::memory: alloc::string::String
+pub tapa_ir::aie::AieMemoryPort::memory: alloc::boxed::Box<str>
 pub tapa_ir::aie::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
 pub tapa_ir::aie::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
 impl tapa_ir::aie::AieMemoryPort
@@ -737,7 +737,7 @@ impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::from(T) -> T
 pub struct tapa_ir::aie::AieMemoryReads
 pub tapa_ir::aie::AieMemoryReads::data: usize
-pub tapa_ir::aie::AieMemoryReads::mover: alloc::string::String
+pub tapa_ir::aie::AieMemoryReads::mover: alloc::boxed::Box<str>
 pub tapa_ir::aie::AieMemoryReads::requests: usize
 impl core::clone::Clone for tapa_ir::aie::AieMemoryReads
 pub fn tapa_ir::aie::AieMemoryReads::clone(&self) -> tapa_ir::aie::AieMemoryReads
@@ -777,7 +777,7 @@ pub unsafe fn tapa_ir::aie::AieMemoryReads::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryReads
 pub fn tapa_ir::aie::AieMemoryReads::from(T) -> T
 pub struct tapa_ir::aie::AieMemoryWrites
-pub tapa_ir::aie::AieMemoryWrites::mover: alloc::string::String
+pub tapa_ir::aie::AieMemoryWrites::mover: alloc::boxed::Box<str>
 pub tapa_ir::aie::AieMemoryWrites::requests: usize
 pub tapa_ir::aie::AieMemoryWrites::responses: core::option::Option<usize>
 impl core::clone::Clone for tapa_ir::aie::AieMemoryWrites
@@ -3061,7 +3061,7 @@ pub fn tapa_ir::port::HlsLeafPorts::borrow_mut(&mut self) -> &mut T
 impl<T> core::convert::From<T> for tapa_ir::port::HlsLeafPorts
 pub fn tapa_ir::port::HlsLeafPorts::from(T) -> T
 pub struct tapa_ir::port::Port
-pub tapa_ir::port::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
+pub tapa_ir::port::Port::aie_movers: core::option::Option<alloc::boxed::Box<tapa_ir::port::AieMovers>>
 pub tapa_ir::port::Port::aie_plio: core::option::Option<u32>
 pub tapa_ir::port::Port::cat: tapa_ir::port::ArgCategory
 pub tapa_ir::port::Port::chan_count: core::option::Option<u32>
@@ -4835,7 +4835,7 @@ pub unsafe fn tapa_ir::aie::AieKernelPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::from(T) -> T
 pub struct tapa_ir::AieMemoryPort
-pub tapa_ir::AieMemoryPort::memory: alloc::string::String
+pub tapa_ir::AieMemoryPort::memory: alloc::boxed::Box<str>
 pub tapa_ir::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
 pub tapa_ir::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
 impl tapa_ir::aie::AieMemoryPort
@@ -4879,7 +4879,7 @@ impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::from(T) -> T
 pub struct tapa_ir::AieMemoryReads
 pub tapa_ir::AieMemoryReads::data: usize
-pub tapa_ir::AieMemoryReads::mover: alloc::string::String
+pub tapa_ir::AieMemoryReads::mover: alloc::boxed::Box<str>
 pub tapa_ir::AieMemoryReads::requests: usize
 impl core::clone::Clone for tapa_ir::aie::AieMemoryReads
 pub fn tapa_ir::aie::AieMemoryReads::clone(&self) -> tapa_ir::aie::AieMemoryReads
@@ -4919,7 +4919,7 @@ pub unsafe fn tapa_ir::aie::AieMemoryReads::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryReads
 pub fn tapa_ir::aie::AieMemoryReads::from(T) -> T
 pub struct tapa_ir::AieMemoryWrites
-pub tapa_ir::AieMemoryWrites::mover: alloc::string::String
+pub tapa_ir::AieMemoryWrites::mover: alloc::boxed::Box<str>
 pub tapa_ir::AieMemoryWrites::requests: usize
 pub tapa_ir::AieMemoryWrites::responses: core::option::Option<usize>
 impl core::clone::Clone for tapa_ir::aie::AieMemoryWrites
@@ -6233,7 +6233,7 @@ impl<T> core::convert::From<T> for tapa_ir::floorplan::PipelineRoute
 pub fn tapa_ir::floorplan::PipelineRoute::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::floorplan::PipelineRoute where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::Port
-pub tapa_ir::Port::aie_movers: core::option::Option<tapa_ir::port::AieMovers>
+pub tapa_ir::Port::aie_movers: core::option::Option<alloc::boxed::Box<tapa_ir::port::AieMovers>>
 pub tapa_ir::Port::aie_plio: core::option::Option<u32>
 pub tapa_ir::Port::cat: tapa_ir::port::ArgCategory
 pub tapa_ir::Port::chan_count: core::option::Option<u32>
