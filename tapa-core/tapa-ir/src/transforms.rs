@@ -502,6 +502,13 @@ pub(crate) fn lift_fifos<'g>(
     Ok(move |path: &str, name: &str| lifted(path, name, task.fifos.get(name)?))
 }
 
+/// Bindings copied from a call keep its formal names in map order.
+pub(crate) fn argument<'a, T>(args: &'a [(&str, T)], name: &str) -> Option<&'a T> {
+    args.binary_search_by_key(&name, |b| b.0)
+        .ok()
+        .map(|i| &args[i].1)
+}
+
 /// Substitute a single scope. Each upper scope keeps the original port
 /// keys in map order. Only a materialized invocation needs to own them.
 pub(crate) fn scoped_args<'g, K: From<&'g str>, A: Default + Extend<(K, Arg)>>(
@@ -513,9 +520,7 @@ pub(crate) fn scoped_args<'g, K: From<&'g str>, A: Default + Extend<(K, Arg)>>(
     args.extend(instance.args.iter().map(|(port, binding)| {
         let arg = match (binding.name(), binding.cat.is_stream()) {
             (Some(name), true) if let Some(local) = global(name) => ArgSource::Name(local),
-            (Some(name), _) if let Ok(i) = bindings.binary_search_by_key(&name, |b| b.0) => {
-                bindings[i].1.arg.clone()
-            }
+            (Some(name), _) if let Some(parent) = argument(bindings, name) => parent.arg.clone(),
             _ => binding.arg.clone(),
         };
         (port.as_str().into(), Arg { arg, ..*binding })

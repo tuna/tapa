@@ -28,8 +28,8 @@ use crate::port::{
 use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
 use crate::transforms::{
-    append_scope, backfill_endpoints, expansion_counts, instance_list, lift_fifos, scoped_args,
-    scoped_name, with_tasks,
+    append_scope, argument, backfill_endpoints, expansion_counts, instance_list, lift_fifos,
+    scoped_args, scoped_name, with_tasks,
 };
 use crate::{ring_count_plio, ring_plio, PortBinding, TaskGraph};
 
@@ -1733,11 +1733,21 @@ fn unique<T>(
     Ok(items.into_iter().map(|(item, _)| item).collect())
 }
 
+#[derive(Default)]
 struct Scope<'g> {
     task: &'g str,
     prefix: IdentifierPrefix,
     source_end: usize,
-    bindings: BTreeMap<&'g str, Binding<'g>>,
+    arguments: Vec<(&'g str, Binding<'g>)>,
+    local: BTreeMap<&'g str, Binding<'g>>,
+}
+
+impl<'g> Scope<'g> {
+    fn get(&self, key: &str) -> Option<&Binding<'g>> {
+        self.local
+            .get(key)
+            .or_else(|| argument(&self.arguments, key))
+    }
 }
 
 struct Builder<'g> {
@@ -1771,7 +1781,7 @@ impl<'g> Builder<'g> {
         };
         let parent = scope.task;
         if parent != self.graph.top {
-            return scope.bindings.get(name).copied().ok_or_else(|| {
+            return scope.get(name).copied().ok_or_else(|| {
                 AieError(format!(
                     "`{name}` bound to `{child}.{port}` in the AI Engine task \
                      `{parent}` is neither a stream it declares nor one of its ports"
@@ -1782,12 +1792,11 @@ impl<'g> Builder<'g> {
             return Ok(Binding::Scalar(&arg.arg));
         }
         if arg.cat.is_stream() {
-            if let Some(&binding) = scope.bindings.get(name) {
-                return Ok(binding);
-            }
-            let binding = self.top_stream(child, port, name)?;
-            scope.bindings.insert(name, binding);
-            return Ok(binding);
+            use std::collections::btree_map::Entry;
+            return Ok(match scope.local.entry(name) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(self.top_stream(child, port, name)?),
+            });
         }
         // An upper task's `mmap` reaches each of its tasks as their own
         // `async_mmap`, as on the PL.
@@ -1950,10 +1959,11 @@ impl<'g> Builder<'g> {
     fn visit(&mut self) -> Result<(), AieError> {
         let root = Scope {
             task: &self.graph.top,
-            prefix: IdentifierPrefix::default(),
-            source_end: 0,
-            bindings: BTreeMap::new(),
+            ..Scope::default()
         };
+        // A kernel consumes the arguments immediately. Only an upper
+        // call needs to retain them while its children are visited.
+        let mut scope = Scope::default();
         let calls = self.expanded.calls(&self.graph.top, self.top);
         visit_instances(calls, root, |parent, (child, index, instance)| {
             let step = instance.step;
@@ -1964,34 +1974,33 @@ impl<'g> Builder<'g> {
                 )));
             }
             self.source.truncate(parent.source_end);
-            let mut bindings = BTreeMap::new();
+            let bindings = &mut scope.arguments;
+            bindings.clear();
+            bindings.reserve_exact(instance.args.len());
             for (port, arg) in &instance.args {
-                bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
+                bindings.push((port.as_str(), self.binding(parent, child, port, arg)?));
             }
             let def = self.expanded.body(self.graph, child)?;
             if def.level == TaskLevel::Upper && self.expanded.live[child].body != Body::Active {
                 return Ok(None);
             }
             let name = instance.canonical_name(child, index);
-            let prefix = parent.prefix.append(&mut self.path, &name);
+            scope.prefix = parent.prefix.append(&mut self.path, &name);
             if !self.source.is_empty() {
                 self.source.push('/');
             }
             self.source.push_str(&name);
-            let mut scope = Scope {
-                task: child,
-                prefix,
-                source_end: self.source.len(),
-                bindings,
-            };
+            scope.task = child;
+            scope.source_end = self.source.len();
             if def.level == TaskLevel::Lower {
-                let kernel = self.kernel(def, scope)?;
+                let kernel = self.kernel(def, &scope)?;
                 let source = (self.source != kernel.name).then(|| self.source.clone());
                 self.kernels.push((kernel, source));
                 Ok(None)
             } else {
                 self.bind_nets(def, &mut scope)?;
-                Ok(Some((self.expanded.calls(child, def), scope)))
+                let calls = self.expanded.calls(child, def);
+                Ok(Some((calls, std::mem::take(&mut scope))))
             }
         })
     }
@@ -1999,9 +2008,10 @@ impl<'g> Builder<'g> {
     /// A declared FIFO shadows a forwarded port. A depthless endpoint
     /// on the port itself keeps the binding from its enclosing scope.
     fn bind_nets(&mut self, def: &'g Task, scope: &mut Scope<'g>) -> Result<(), AieError> {
-        let local = def.fifos.iter().filter(|(name, fifo)| {
-            fifo.depth.is_some() || !scope.bindings.contains_key(name.as_str())
-        });
+        let local = def
+            .fifos
+            .iter()
+            .filter(|(name, fifo)| fifo.depth.is_some() || scope.get(name).is_none());
         let nets = self
             .declarations
             .logical_fifos(scope.task, def, local, false);
@@ -2020,22 +2030,19 @@ impl<'g> Builder<'g> {
                 frame,
                 AieStreamKind::net(fifo_name, fifo.definition, words)?,
             );
-            scope
-                .bindings
-                .insert(fifo_name, Binding::Stream(stream, None));
+            scope.local.insert(fifo_name, Binding::Stream(stream, None));
         }
         Ok(())
     }
 
-    fn kernel(&mut self, def: &Task, scope: Scope<'_>) -> Result<AieKernel, AieError> {
+    fn kernel(&mut self, def: &Task, scope: &Scope<'_>) -> Result<AieKernel, AieError> {
         let task_name = scope.task;
-        let bindings = scope.bindings;
         let name = self.path.clone();
-        let mut ports = Vec::with_capacity(def.ports.len().min(bindings.len()));
+        let mut ports = Vec::with_capacity(def.ports.len().min(scope.arguments.len()));
         for port in &def.ports {
             let kind = if port.cat.is_stream() {
                 let mut bind = |channel: &str| {
-                    let Some(&Binding::Stream(index, count)) = bindings.get(channel) else {
+                    let Some(&Binding::Stream(index, count)) = scope.get(channel) else {
                         return Err(AieError(format!(
                             "stream port `{channel}` of the AI Engine task `{task_name}` \
                              is not bound to a stream"
@@ -2066,7 +2073,7 @@ impl<'g> Builder<'g> {
                     frame_words: frame_words(&port.name, port.frame, words)?,
                 }
             } else if port.cat.is_scalar() {
-                let Some(&Binding::Scalar(value)) = bindings.get(port.name.as_str()) else {
+                let Some(&Binding::Scalar(value)) = scope.get(&port.name) else {
                     return Err(AieError(format!(
                         "scalar port `{}` of the AI Engine task `{task_name}` is not bound to \
                          a top-task scalar or a constant",
@@ -2079,7 +2086,7 @@ impl<'g> Builder<'g> {
                     value: value.clone(),
                 }
             } else if let (ArgCategory::AsyncMmap, Some(Binding::Memory(memory))) =
-                (port.cat, bindings.get(port.name.as_str()))
+                (port.cat, scope.get(&port.name))
             {
                 AiePortKind::Memory(self.memory_port(task_name, scope.prefix, port, memory)?)
             } else {

@@ -2129,6 +2129,11 @@ generation and tile pins. The host still follows C++ invoke positions.
 A lifted call inherits the outer position and any enclosing detach.
 An illegal sequential step names the original caller and callee.
 
+Like hierarchy flattening, the partitioner keeps call arguments in formal
+name order for lookup. Local FIFOs take precedence over those bindings.
+A leaf consumes its arguments immediately. An upper call keeps its own
+list until all its children have been visited.
+
 The compiler checks tile pins and PLIO annotations across the complete
 source graph. PLIO width requests follow the original stream bindings.
 If no crossing enters a subtree, the compiler visits it only to lift
