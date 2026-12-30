@@ -185,7 +185,11 @@ renderer always renders without placement.
 
 Staging checks each task's Verilog against the source used to resolve its
 pins. A change to a leaf or upper module during a sweep fails staging
-before the compiler replaces the published RTL.
+before the compiler replaces the published RTL. Before implementation,
+floorplan also copies each unparsed HLS input to a private temporary file.
+Candidate workers and the final RTL render read the same helper modules,
+IP generators and data. The input table owns these copies until staging
+finishes.
 
 A SLASH sweep stamps the cosimulation ports once. Each candidate borrows
 this checkpoint and its own placement to write the ZIP's `tapa.json`

@@ -23,7 +23,7 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use crate::state::{json, work as work_io};
 use crate::steps::pack::{vitis_packaging::slash_bindings, with_package_state};
-use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, stage_rtl_tree};
+use crate::steps::synth::rtl_codegen::{collect_hdl_inputs, snapshot_helpers, stage_rtl_tree};
 
 mod implementation;
 
@@ -367,7 +367,7 @@ pub(crate) fn run_from(
             let design = projected.as_ref().unwrap_or(&state.graph);
             let projection = flatten_with_origins(design)
                 .map_err(|e| CliError::Floorplan(format!("cannot flatten the task graph: {e}")))?;
-            let (mut rtl_state, hdl_inputs) = collect_hdl_inputs(&ctx.work_dir, design)?;
+            let (mut rtl_state, mut hdl_inputs) = collect_hdl_inputs(&ctx.work_dir, design)?;
             rtl_state.flat_projection = Some(projection);
             let top = &rtl_state.data_design().top;
 
@@ -396,6 +396,7 @@ pub(crate) fn run_from(
             let (result, implemented) = if let Some(target) = implementation_target.as_ref() {
                 let candidates = implementation_candidates(state, &options, &inputs, dse, &widths)
                     .map_err(|error| CliError::Floorplan(error.to_string()))?;
+                snapshot_helpers(&ctx.work_dir, &mut hdl_inputs)?;
                 let (plan, winner) = ctx.with_tool_runner(|runner| {
                     implementation::Implementation {
                         runner,

@@ -150,6 +150,11 @@ Look in `work.out/` for three results.
 | `floorplan-timing.rpt` | The post-implementation critical paths |
 | `floorplan.xclbin` or `floorplan.vbin` | Hardware bitstream for Vitis or SLASH, respectively |
 
+Both `--run-impl` and `--dse` take a temporary copy of each HLS helper
+module, IP generator and data file before implementation. The published
+RTL uses those same copies. Keep the task modules unchanged until the
+command finishes.
+
 ### How a candidate is selected
 
 Every Vitis candidate must meet setup timing to enter the ranking. SLASH

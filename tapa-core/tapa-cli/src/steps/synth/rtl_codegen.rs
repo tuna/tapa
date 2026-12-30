@@ -18,7 +18,8 @@ use crate::error::{CliError, Result};
 
 use camino::Utf8PathBuf;
 
-pub type TaskHdlInputs = BTreeMap<String, Vec<Utf8PathBuf>>;
+type HdlInput = (Utf8PathBuf, Option<tempfile::TempPath>);
+pub type TaskHdlInputs = BTreeMap<String, Vec<HdlInput>>;
 
 /// The interface that validates a cache entry is also the code generator's input.
 pub(super) fn read_module(
@@ -29,7 +30,7 @@ pub(super) fn read_module(
     top: &str,
     target: Target,
     missing: impl FnOnce() -> CliError,
-) -> Result<(VerilogModule, Vec<Utf8PathBuf>)> {
+) -> Result<(VerilogModule, Vec<HdlInput>)> {
     let module_path = files
         .iter()
         .find(|f| verilog_stem(f.as_std_path()) == Some(task_name))
@@ -53,7 +54,7 @@ pub(super) fn read_module(
             result => result?,
         }
     }
-    Ok((parsed, files))
+    Ok((parsed, files.into_iter().map(|path| (path, None)).collect()))
 }
 
 // Older HLS versions and saved fixtures can lack the aggregate report.
@@ -189,14 +190,15 @@ pub fn stage_rtl_tree<'a>(
             .tasks
             .get(task_name)
             .is_some_and(|task| task.synth == SynthTarget::Hls && task.level == TaskLevel::Upper);
-        for src in files {
+        for (src, frozen) in files {
             let Some(name) = src.file_name() else {
                 continue;
             };
             let parsed = header.filter(|_| verilog_stem(src.as_std_path()) == Some(task_name));
             let dest = crate::util::source_path(&rtl_dir, name, &mut buf);
+            let input = frozen.as_deref().unwrap_or(src.as_std_path());
             let bytes = if dest.try_exists()? {
-                let bytes = fs::read(src)?;
+                let bytes = fs::read(input)?;
                 if !(upper && parsed.is_some()) && bytes != fs::read(dest)? {
                     return Err(CliError::Codegen(format!(
                         "conflicting HDL files for `rtl/{name}`: `{src}` differs from the staged file"
@@ -204,7 +206,7 @@ pub fn stage_rtl_tree<'a>(
                 }
                 bytes
             } else {
-                tapa_xilinx::copy_file(src, dest)?;
+                tapa_xilinx::copy_file(input, dest)?;
                 if parsed.is_none() {
                     continue;
                 }
@@ -218,6 +220,21 @@ pub fn stage_rtl_tree<'a>(
         }
     }
     Ok(StagedRtl { work_dir, staged })
+}
+
+/// Keep unparsed files fixed from the first implementation through
+/// publication. The parsed modules already carry their original source.
+pub fn snapshot_helpers(work_dir: &Path, inputs: &mut TaskHdlInputs) -> Result<()> {
+    for (task, files) in inputs {
+        for (src, frozen) in files {
+            if verilog_stem(src.as_std_path()) != Some(task) {
+                let private = tempfile::NamedTempFile::new_in(work_dir)?.into_temp_path();
+                tapa_xilinx::copy_file(src, &private)?;
+                *frozen = Some(private);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Recover the parsed modules and all generator sidecars for floorplanning.
@@ -327,7 +344,7 @@ mod tests {
         hdl_inputs
             .get_mut("Add")
             .unwrap()
-            .push(write_stub_module(dir.path(), "fifo"));
+            .push((write_stub_module(dir.path(), "fifo"), None));
         let Err(err) = emit(dir.path(), &state, &hdl_inputs) else {
             panic!("conflicting HDL files must fail generation");
         };
@@ -345,15 +362,15 @@ mod tests {
             write_stub_module(&hdl_dir, task_name);
         }
         let generator = work_dir.join("hls/Add/verilog/Add_sort_ip.tcl");
-        fs::write(&generator, "create_ip -module_name Add_sort_ip\n")
-            .expect("write generator sidecar");
+        let script = b"create_ip -module_name Add_sort_ip\n";
+        fs::write(&generator, script).expect("write generator sidecar");
         let shared = work_dir.join("hls/VecAdd/verilog/Add_sort_ip.tcl");
         fs::copy(&generator, &shared).unwrap();
 
         let (state, inputs) =
             collect_hdl_inputs(&work_dir, fixtures::vadd_design()).expect("collect HLS outputs");
         assert!(
-            inputs["Add"].iter().any(|path| path == &generator),
+            inputs["Add"].iter().any(|(path, _)| path == &generator),
             "reconstructed inputs must retain non-Verilog generator assets"
         );
 
@@ -364,17 +381,23 @@ mod tests {
         emit(&candidate_dir, &state, &inputs).expect("emit candidate RTL");
         assert!(generator.is_file());
         assert!(!work_dir.join("Add_sort_ip.tcl").exists());
-        assert_eq!(
-            fs::read_to_string(candidate_dir.join("rtl/Add_sort_ip.tcl"))
-                .expect("read copied generator sidecar"),
-            "create_ip -module_name Add_sort_ip\n"
-        );
+        let packaged = candidate_dir.join("rtl/Add_sort_ip.tcl");
+        assert_eq!(fs::read(&packaged).unwrap(), script);
+
+        let (planned, mut sweep) = collect_hdl_inputs(&work_dir, fixtures::vadd_design()).unwrap();
+        snapshot_helpers(&work_dir, &mut sweep).unwrap();
+
         // A helper with a shared basename must agree across HLS runs.
         fs::write(&shared, "create_ip -module_name Other\n").unwrap();
         let Err(err) = emit(&candidate_dir, &state, &inputs) else {
             panic!("conflicting HDL files must fail generation");
         };
         assert!(err.to_string().contains("rtl/Add_sort_ip.tcl"), "{err}");
+
+        // Publishing the winner must still use the implementation's generator.
+        fs::copy(&shared, &generator).unwrap();
+        emit(&candidate_dir, &planned, &sweep).unwrap();
+        assert_eq!(fs::read(&packaged).unwrap(), script);
 
         // Rerunning after HLS drops an IP must also drop its packaged sidecar.
         fs::remove_file(&generator).unwrap();
@@ -383,7 +406,7 @@ mod tests {
         fs::create_dir_all(candidate_dir.join("template")).unwrap();
         fs::write(candidate_dir.join("template/Removed.v"), "old shell").unwrap();
         emit(&candidate_dir, &state, &inputs).unwrap();
-        assert!(!candidate_dir.join("rtl/Add_sort_ip.tcl").exists());
+        assert!(!packaged.exists());
         assert!(!candidate_dir.join("template/Removed.v").exists());
         assert!(candidate_dir.join("rtl/Add.v").is_file());
     }
@@ -514,7 +537,7 @@ mod tests {
         // An implementation sweep can reuse the parsed headers after HLS
         // files have changed. Never publish a different leaf or upper body.
         for task in ["Add", "VecAdd"] {
-            let path = &inputs[task][0];
+            let path = &inputs[task][0].0;
             let original = fs::read(path).unwrap();
             fs::write(path, format!("module {task}(input other); endmodule")).unwrap();
             let Err(error) = stage_rtl_tree(dir.path(), &state, &inputs, None) else {
