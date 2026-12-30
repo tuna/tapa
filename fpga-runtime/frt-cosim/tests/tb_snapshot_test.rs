@@ -79,7 +79,7 @@ fn context(spec: &KernelSpec, n: u32) -> CosimContext {
     ctx
 }
 
-fn verilator(spec: &KernelSpec) -> String {
+fn verilator(spec: &KernelSpec) -> verilator::Testbench {
     verilator::render_tb(spec, &context(spec, 7)).unwrap()
 }
 
@@ -115,37 +115,18 @@ impl TestbenchText for str {
 
 #[test]
 fn verilator_hls_tb_snapshot() {
-    let tb = verilator(&hls_spec());
-    tb.require("service_all_axi");
-    tb.require("tapa_stream_pull");
-    tb.require("tapa_stream_push");
-    tb.require("tapa_stream_can_write");
-    tb.require("dut->BUS##_ARADDR");
-    tb.require("TAPA_COSIM_PINS(m_axi_a)");
-    tb.require("for (uint64_t cycle = 0;; ++cycle)");
-    assert!(!tb.contains("kTimeoutCycles"));
-    assert!(!tb.contains("simulation timeout"));
-}
-
-#[test]
-fn verilator_models_device_memory_as_a_flat_array_per_port() {
-    let tb = verilator(&hls_spec());
-
-    tb.require(r#"tapa_axi_bind("a", 0, 0x0000000010000000ULL);"#);
-    // A hash map over the address space costs ~43 bytes of node per modeled
-    // byte: a 16 MiB buffer took 738 MB of resident memory, versus 34 MB here.
-    assert!(!tb.contains("#include <unordered_map>"), "{tb}");
-}
-
-#[test]
-fn verilator_hls_escapes_banked_mmap_names() {
-    let tb = verilator(&banked_hls_spec());
-    // Setup uses the conventional array spelling before Verilator emits its header.
-    tb.require("service(axi_bus_0());");
-    require_verilator_sample(&tb, "service_all_axi([](auto& bus) { bus.capture(); });");
-    tb.require("dut->m_axi_chan_0_ARREADY");
-    // Attaching the port's segment still uses the original name
-    tb.require(r#"tapa_axi_bind("chan[0]", 0,"#);
+    let verilator::Testbench {
+        wrapper, driver, ..
+    } = verilator(&hls_spec());
+    wrapper.require("always @(posedge drive_memory)");
+    wrapper.require("always @(posedge ap_clk) if (ap_rst_n)");
+    wrapper.require(r#"axi_0_bus.drive(0, "a");"#);
+    wrapper.require(r#"axi_0_bus.capture(0, "a");"#);
+    // The DPI call binds one flat segment, not one entry per byte.
+    wrapper.require(r#"tapa_axi_bind("a", 0, 64'h0000000010000000);"#);
+    driver.require("for (uint64_t cycle = 0;; ++cycle)");
+    assert!(!driver.contains("kTimeoutCycles"));
+    assert!(!driver.contains("simulation timeout"));
 }
 
 #[test]
@@ -222,17 +203,20 @@ fn queue_ids_are_distinct_from_utf8_keys_and_physical_pins() {
     spec.args[2].id = 119;
     spec.args[2].name = "naïve_s".into();
     spec.args[2].port = Some("s".into());
-    let tb = xsim(&spec, 3);
-    tb.require("`TAPA_COSIM_INPUT(119, 4, string'(64'h6e61c3af76655f73))");
-    tb.require(".s_dout({stream_in_eos_119, stream_in_data_119[31:0]})");
-    verilator(&spec).require("stream_in_119.drive<32>(dut->s_dout,");
+    for tb in [xsim(&spec, 3), verilator(&spec).wrapper] {
+        tb.require("`TAPA_COSIM_INPUT(119, 4, string'(64'h6e61c3af76655f73))");
+        tb.require(".s_dout({stream_in_eos_119, stream_in_data_119[31:0]})");
+    }
 
     spec.args.push(stream32(119, "next_s", In, 16));
     let ctx = context(&spec, 3);
     for (id, issue) in [(119, "share id 119"), (118, "out of ID order")] {
         spec.args[3].id = id;
-        for render in [verilator::render_tb, xsim::render_tb] {
-            let error = render(&spec, &ctx).unwrap_err().to_string();
+        for error in [
+            verilator::render_tb(&spec, &ctx).unwrap_err(),
+            xsim::render_tb(&spec, &ctx).unwrap_err(),
+        ] {
+            let error = error.to_string();
             error.require(issue);
             error.require("naïve_s");
             error.require("next_s");
@@ -277,50 +261,43 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     assert!(!tb.contains("always @(negedge ap_clk) begin"));
 }
 
-/// Check the first sample, so an earlier unsettled read fails too.
-fn require_verilator_sample(tb: &str, marker: &str) -> usize {
-    let tick = tb.require("static void tick()");
-    let settled = tick + tb[tick..].require("dut->eval();");
-    let sample = tb.require(marker);
-    let edge = tick + tb[tick..].require("dut->ap_clk = 1;");
-    assert!(settled < sample && sample < edge, "{tb}");
-    sample
-}
-
 #[test]
 fn verilator_hls_stream_input_refills_without_bubble() {
-    let tb = verilator(&hls_spec());
-    tb.require(
-        "if (!have || consumed) have = tapa_stream_pull(port, true, consumed, frame.data());",
-    );
-    tb.require("consumed = have && read;");
-    require_verilator_sample(&tb, "stream_in_2.capture(dut->s_read);");
-    let service = &tb[tb.require("static void service_streams()")..];
-    tb.require(r#"stream_in_2.port = checked_stream(tapa_stream_bind("s", 5, 1));"#);
-    service.require("stream_in_2.refill();");
-    service.require("stream_in_2.drive<32>(dut->s_dout, dut->s_empty_n);");
-    assert!(!service.contains("dut->s_read"), "{tb}");
+    let verilator::Testbench {
+        wrapper, driver, ..
+    } = verilator(&hls_spec());
+    let edge = wrapper.require("always @(posedge ap_clk) if (ap_rst_n)");
+    assert!(edge < wrapper.require("consumed_2 <= stream_in_have_2 && stream_read_2;"));
+    wrapper.require("if (!stream_in_have_``ARG || consumed_``ARG) begin");
+    wrapper.require("pull(stream_id_``ARG, consumed_``ARG);");
+    wrapper.require("have = tapa_stream_pull(port, 1, retire, scratch);");
+    let rising = driver.require("dut->ap_clk = 1;");
+    let sample = &driver[rising..];
+    assert!(sample.require("dut->eval();") < sample.require("dut->drive_streams = service;"));
 }
 
 #[test]
-fn xsim_hls_escapes_banked_mmap_names() {
+fn both_wrappers_escape_banked_mmap_names() {
     let mut spec = banked_hls_spec();
     let names = ["addr_mem", "mem_blk", "port"];
     for name in names {
         spec.args.push(mmap(spec.args.len() as u32, name, 512));
     }
-    let tb = xsim(&spec, 7);
-    // Each bus owns its queues and stays distinct from the address decoder.
-    // The generated blocks for addr_mem and mem_blk used to alias.
-    assert_eq!(tb.matches("axi_``ARG``_bus (").count(), 1);
-    for id in [2, 3, 4] {
-        let call =
-            format!("`TAPA_COSIM_AXI({id}, 64, $bits(m_axi_{id}_ARID), $bits(m_axi_{id}_AWID))");
-        assert_eq!(tb.matches(&call).count(), 1, "{tb}");
+    for tb in [xsim(&spec, 7), verilator(&spec).wrapper] {
+        tb.require(r#"tapa_axi_bind("chan[0]", 0,"#);
+        // Each bus owns its queues and stays distinct from the address decoder.
+        // The generated blocks for addr_mem and mem_blk used to alias.
+        assert_eq!(tb.matches("axi_``ARG``_bus (").count(), 1);
+        for id in [2, 3, 4] {
+            let call = format!(
+                "`TAPA_COSIM_AXI({id}, 64, $bits(m_axi_{id}_ARID), $bits(m_axi_{id}_AWID))"
+            );
+            assert_eq!(tb.matches(&call).count(), 1, "{tb}");
+        }
+        tb.require("m_axi_0_ARADDR");
+        tb.require("\\m_axi_chan[0]_ARADDR");
+        tb.require("\\chan[0]_offset");
     }
-    tb.require("m_axi_0_ARADDR");
-    tb.require("\\m_axi_chan[0]_ARADDR");
-    tb.require("\\chan[0]_offset");
 }
 
 /// A compact master can drop waveform outputs while retaining, for
@@ -374,8 +351,11 @@ fn simulated_axi_pins_follow_the_catalog_and_optional_outputs_can_vary() {
         let pin = format!("m_axi_a_{pin}");
         let broken = code.replace(&format!("[{msb}:0] {pin}"), &format!("[3:0] {pin}"));
         std::fs::write(rtl.path(), broken).unwrap();
-        for render in [verilator::render_tb, xsim::render_tb] {
-            let err = render(&spec, &CosimContext::default()).unwrap_err();
+        let ctx = CosimContext::default();
+        for err in [
+            verilator::render_tb(&spec, &ctx).unwrap_err(),
+            xsim::render_tb(&spec, &ctx).unwrap_err(),
+        ] {
             assert!(err.to_string().contains(&pin), "{err}");
         }
     }
@@ -395,17 +375,17 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
     let mut ctx = CosimContext::new(&spec).unwrap();
     ctx.buffers.get_mut("a").unwrap().base_addr = 0x2000;
     ctx.buffers.get_mut("result").unwrap().base_addr = 0x1000;
-    let cpp = verilator::render_tb(&spec, &ctx).unwrap();
     let render_sv = |spec: &KernelSpec| xsim::render_tb(spec, &ctx).unwrap();
     let sv = render_sv(&spec);
-    assert_eq!(sv.matches("`TAPA_COSIM_PINS(m_axi_gmem, 0)").count(), 1);
-    sv.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR)");
-    assert_eq!(cpp.matches("TAPA_COSIM_PINS(m_axi_gmem)").count(), 1);
-    cpp.require(r#"bind_axi<4>("a", 0,"#);
-    let lower = cpp.require(r#"tapa_axi_bind("result", 0, 0x0000000000001000ULL);"#);
-    assert!(lower < cpp.require(r#"tapa_axi_bind("a", 0, 0x0000000000002000ULL);"#));
-    let lower = sv.require(r#"tapa_axi_bind("result", 0, 64'h0000000000001000);"#);
-    assert!(lower < sv.require(r#"tapa_axi_bind("a", 0, 64'h0000000000002000);"#));
+    let native = verilator::render_tb(&spec, &ctx).unwrap();
+    for tb in [&sv, &native.wrapper] {
+        assert_eq!(tb.matches("`TAPA_COSIM_PINS(m_axi_gmem, 0)").count(), 1);
+        tb.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR)");
+        let lower = tb.require(r#"tapa_axi_bind("result", 0, 64'h0000000000001000);"#);
+        assert!(lower < tb.require(r#"tapa_axi_bind("a", 0, 64'h0000000000002000);"#));
+    }
+    native.driver.require("ctrl_write(0x10, 0x00002000)");
+    native.driver.require("ctrl_write(0x1c, 0x00001000)");
     sv.require("ctrl_write(8'h10, 32'h00002000)");
     sv.require("ctrl_write(8'h1c, 32'h00001000)");
 
@@ -459,51 +439,39 @@ fn xsim_vitis_axis_output_uses_direct_write_handshake() {
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
-    let tb = verilator(&vitis_spec());
-    tb.require(
-        "uint8_t tapa_stream_pull(uint32_t port, uint8_t fifo, uint8_t retire, uint8_t* out);",
-    );
-    tb.require(
-        "if (!have || consumed) have = tapa_stream_pull(port, false, consumed, frame.data());",
-    );
-    tb.require("refill();");
-    tb.require(r#"stream_in_1.port = checked_stream(tapa_stream_bind("s", 5, 1));"#);
-    tb.require("stream_in_1.drive(dut->s_TDATA,");
-    tb.require("dut->s_TVALID, dut->s_TLAST);");
-    tb.require("consumed = have && read;");
-    require_verilator_sample(&tb, "stream_in_1.capture(dut->s_TVALID && dut->s_TREADY);");
+    let verilator::Testbench {
+        wrapper, driver, ..
+    } = verilator(&vitis_spec());
+    driver.require("dut->drive_streams = service && running;");
+    wrapper.require("have = tapa_stream_pull(port, 0, retire, scratch);");
+    wrapper.require(r#"`TAPA_COSIM_INPUT(1, 4, "s")"#);
+    wrapper.require(".s_TDATA(stream_in_data_1)");
+    wrapper.require(".s_TLAST(stream_in_tlast_1)");
+    wrapper.require("consumed_1 <= stream_in_have_1 && stream_ready_1;");
 }
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
-    let tb = verilator(&vitis_stream_out_spec());
-    tb.require("int tapa_stream_push(uint32_t port, const uint8_t* data, uint8_t stall_if_full);");
-    tb.require("uint8_t tapa_stream_can_write(uint32_t port);");
-    tb.require("out.port = checked_stream(tapa_stream_bind(out.name, out.bytes, 0));");
-    tb.require("dut->s_out_TREADY = tapa_stream_can_write(outputs[0].port);");
-    tb.require("std::memcpy(frame.data(), &pin, Bytes);");
-    tb.require("frame.back() = last;");
-    tb.require("checked_stream(tapa_stream_push(port, frame.data(), false));");
-    let transfer = require_verilator_sample(&tb, "if (dut->s_out_TVALID && dut->s_out_TREADY) {");
-    let capture = require_verilator_sample(
-        &tb,
-        "write_stream<4>(outputs[0].port, dut->s_out_TDATA, dut->s_out_TLAST);",
+    let tb = verilator(&vitis_stream_out_spec()).wrapper;
+    let room = tb.require("stream_out_ready_1 <= tapa_stream_can_write(stream_id_1);");
+    let edge = tb.require("always @(posedge ap_clk) if (ap_rst_n)");
+    let write = tb.require(
+        "if (stream_out_ready_``ARG && stream_out_valid_``ARG) void'(push(stream_id_``ARG, 1));",
     );
-    assert!(transfer < capture, "{tb}");
+    assert!(room < edge && edge < write);
+    tb.require("status = tapa_stream_push(port, scratch, 0);");
+    tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
 }
 
-/// Each transfer owns its frame, even when two ports have the same width.
 #[test]
-fn verilator_keeps_output_streams_distinct() {
+fn equal_width_outputs_keep_distinct_slots() {
     for mode in [Mode::Hls, Mode::Vitis] {
-        let tb = verilator(&two_stream_out_spec(mode));
-        let buffer = "std::array<uint8_t, Bytes + 1> frame{};";
-        assert_eq!(tb.matches(buffer).count(), 1);
-        tb.require("{ \"s_out\", 5 },\n  { \"t_out\", 5 },");
-        for (index, name) in ["s_out", "t_out"].into_iter().enumerate() {
-            tb.require(&format!(
-                "write_stream<4>(outputs[{index}].port, dut->{name}_"
-            ));
+        let spec = two_stream_out_spec(mode);
+        for tb in [xsim(&spec, 7), verilator(&spec).wrapper] {
+            for (id, name) in [(1, "s_out"), (2, "t_out")] {
+                tb.require(&format!(r#"`TAPA_COSIM_OUTPUT({id}, 31, 4, "{name}")"#));
+                tb.require(&format!("`TAPA_COSIM_PUSH({id}, 32)"));
+            }
         }
     }
 }
@@ -512,20 +480,21 @@ fn verilator_keeps_output_streams_distinct() {
 /// the clock right there strands them and the host waits for data that never
 /// arrives.
 #[test]
-fn verilator_vitis_tb_drains_output_streams_after_completion() {
-    let tb = verilator(&vitis_stream_out_spec());
-    tb.require("if (dut->s_out_TVALID) idle_cycles = 0;");
-    let interrupt = tb.require("__SYM__interrupt");
-    let drain = tb.require("drain_output_streams();");
-    assert!(interrupt < drain, "{tb}");
-}
+fn vitis_tb_drains_output_streams_after_completion() {
+    let spec = vitis_stream_out_spec();
+    let native = verilator(&spec);
+    let tb = xsim(&spec, 7);
+    for wrapper in [&tb, &native.wrapper] {
+        wrapper.require("if (stream_out_valid_1) idle_cycles = 0;");
+        wrapper.require("if (drain_cycle_count > 10000000)");
+    }
+    native
+        .wrapper
+        .require("always @(posedge check_outputs) check_drain();");
+    let done = native.driver.require("__SYM__interrupt");
+    assert!(done < native.driver.require("dut->check_outputs = 1;"));
+    native.driver.require("while (!dut->drained);");
 
-/// See `verilator_vitis_tb_drains_output_streams_after_completion`: the same
-/// truncation loses beats under xsim, where it showed up as a hung host.
-#[test]
-fn xsim_vitis_tb_drains_output_streams_before_finish() {
-    let tb = xsim(&vitis_stream_out_spec(), 7);
-    tb.require("if (stream_out_valid_1) idle_cycles = 0;");
     let interrupt = tb.require("wait (ap_rst_n && interrupt === 1'b1);");
     let drain = tb.require("while (idle_cycles < 4)");
     let finish = tb.require("$finish;");

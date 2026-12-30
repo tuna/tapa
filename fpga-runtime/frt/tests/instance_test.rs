@@ -623,7 +623,12 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
     let rtl = include_str!("../../../tapa-core/testdata/rtl/axis_handshake.v");
     write_archive(
         &xo_path,
-        &[("kernel.xml", xml), ("rtl/axis_handshake.v", rtl)],
+        &[
+            ("kernel.xml", xml),
+            ("rtl/axis_handshake.v", rtl),
+            // Both the conventional wrapper name and file are occupied.
+            ("rtl/tb.sv", "module tb_axis_handshake; endmodule"),
+        ],
     );
 
     let input = SharedMemoryQueue::create(2, 5).expect("input queue");

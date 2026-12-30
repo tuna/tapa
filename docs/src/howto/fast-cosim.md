@@ -46,10 +46,11 @@ To repeat the same test with Verilator, change one host flag.
 ./vadd --bitstream=vecadd.xo -cosim_simulator verilator 1000
 ```
 
-Each Verilator run builds in a fresh directory. With
-`-cosim_work_dir`, inspect the inputs in `rtl/` and `tb.cpp` and the
-completed build in `obj_dir/`. If you have ccache installed, set
-`OBJCACHE=ccache` to reuse compiled C++ across runs.
+Each Verilator run uses a fresh directory. It elaborates the kernel to
+check its ports, then builds the SystemVerilog wrapper and C++ driver.
+With `-cosim_work_dir`, inspect the inputs in `rtl/`, `tb.sv` and
+`tb.cpp` and the completed build in `obj_dir/`. Set `OBJCACHE=ccache`
+to reuse compiled C++ across runs if ccache is installed.
 
 If several installations share the machine, set `VERILATOR_BIN` to the
 full path of the intended executable. Older releases can reject the AXI master that
@@ -130,6 +131,35 @@ created after setup. It must exist when the simulator attaches.
 The final command reopens the saved buffers and lets the application
 check the results. It needs no simulator or DPI library. A host buffer
 larger than its saved mapping is rejected.
+
+### Manual Verilator run
+
+For a manual build, add `-cosim_simulator verilator` to steps 1 and 3
+above and start in a fresh work directory. Setup writes `tb.sv` and
+`tb.cpp` without running Verilator. Use the DPI library from the same
+installation. On Linux, replace step 2 for the VecAdd example with the
+following commands.
+
+```bash
+dpi=/absolute/path/to/libfrt_dpi_verilator.so
+(
+  cd "$cosim/rtl" || exit 1
+  unset VERILATOR_BIN
+  verilator --cc --top-module tb_VecAdd --prefix VVecAdd --Mdir ../obj_dir \
+    --no-timing --unroll-count 0 -Wno-fatal -y ip ./*.v "$cosim/tb.sv" \
+    --exe ../tb.cpp -LDFLAGS "$dpi" &&
+  make -C ../obj_dir -f VVecAdd.mk VVecAdd &&
+  TAPA_DPI_CONFIG="$cosim/dpi_config.json" ../obj_dir/VVecAdd
+)
+```
+
+Run from `rtl/` so relative ROM paths resolve. For other designs,
+take `--top-module` from the module declaration in `tb.sv` and use
+`V` followed by the kernel name for the prefix, makefile and executable.
+Replace the glob with the packaged source list in archive order if the
+design includes SystemVerilog, headers or order-dependent macros. The
+kernel is the `dut` instance inside the wrapper. Automatic runs also
+check the elaborated kernel ports before building the wrapper.
 
 ### Parallel runs
 

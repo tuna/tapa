@@ -1,4 +1,6 @@
+use askama::Template;
 use regex_lite::{Captures, Regex};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -9,14 +11,17 @@ use crate::tb::{Backend, Pin, PortDir};
 
 #[derive(Default)]
 pub(super) struct Header<'a> {
-    pub(super) renamed: HashMap<String, &'a str>,
-    pub(super) ports: HashMap<&'a str, Pin<'a>>,
+    pub(super) ports: HashMap<Cow<'a, str>, (usize, Option<PortDir>)>,
 }
 
-impl<'a> Header<'a> {
-    pub(super) fn pin(&self, name: &str) -> Option<Pin<'a>> {
-        let key = self.renamed.get(name).copied().unwrap_or(name);
-        self.ports.get(key).copied()
+impl Header<'_> {
+    pub(super) fn pin(&self, name: &str) -> Option<Pin<'_>> {
+        let (name, &(bits, direction)) = self.ports.get_key_value(name)?;
+        Some(Pin {
+            name,
+            bits: Some(bits),
+            direction,
+        })
     }
 
     pub(super) fn width(&self, name: &str) -> Option<u32> {
@@ -24,12 +29,35 @@ impl<'a> Header<'a> {
     }
 }
 
-pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
-    Backend::Verilator(&Header::default()).render(spec, ctx)
+/// Select `top` in the `SystemVerilog` wrapper and compile the C++ driver
+/// to supply clocks and control. Both backends use the same memory and
+/// stream models.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Testbench {
+    pub top: String,
+    pub wrapper: String,
+    pub driver: String,
+}
+
+fn render(tb: &super::Testbench<'_>) -> askama::Result<Testbench> {
+    Ok(Testbench {
+        top: tb.module.clone(),
+        wrapper: tb.as_wrapper().render()?,
+        driver: tb.as_driver().render()?,
+    })
+}
+
+/// Render from the packaged RTL without running Verilator.
+pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<Testbench> {
+    Backend::Verilator(&Header::default()).render(spec, ctx, render)
 }
 
 /// Read elaborated port widths and spellings from the top header emitted by `--cc`.
-pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -> Result<String> {
+pub(crate) fn bind_header(
+    spec: &KernelSpec,
+    ctx: &CosimContext,
+    header: &str,
+) -> Result<Testbench> {
     static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("__0([[:xdigit:]]{2})").unwrap());
     let mut pins = Header::default();
     let ports = header.match_indices("VL_").filter_map(|(at, _)| {
@@ -59,29 +87,16 @@ pub(crate) fn bind_header(spec: &KernelSpec, ctx: &CosimContext, header: &str) -
             .zip(index())
             .and_then(|(a, b)| a.abs_diff(b).checked_add(1))
         {
-            pins.ports.insert(
-                member,
-                Pin {
-                    name: member,
-                    bits: Some(bits as usize),
-                    direction,
-                },
-            );
-        }
-        if !member.contains("__") {
-            continue;
-        }
-        // Keywords receive __SYM__. Escaped identifier bytes (including
-        // the second underscore of a pair) use __0 followed by two hex digits.
-        let name = member.strip_prefix("__SYM__").unwrap_or(member);
-        let raw = ESCAPE.replace_all(name, |cap: &Captures<'_>| {
-            char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
-        });
-        if raw != member {
-            pins.renamed.insert(raw.into_owned(), member);
+            // The wrapper uses Verilog names. Decode each C++ spelling
+            // once, including keywords and escaped punctuation.
+            let name = member.strip_prefix("__SYM__").unwrap_or(member);
+            let raw = ESCAPE.replace_all(name, |cap: &Captures<'_>| {
+                char::from(u8::from_str_radix(&cap[1], 16).unwrap()).to_string()
+            });
+            pins.ports.insert(raw, (bits as usize, direction));
         }
     }
-    Backend::Verilator(&pins).render(spec, ctx)
+    Backend::Verilator(&pins).render(spec, ctx, render)
 }
 
 #[cfg(test)]
@@ -134,17 +149,18 @@ mod tests {
             error.to_string().contains("conflicting ID widths"),
             "{error}"
         );
+        // The wrapper and the width checks use the same Verilog names.
         for pin in [
-            "m_axi_chan__05b0__05d_ARADDR",
-            "chan__05b0__05d_offset",
-            "__SYM__class",
-            "a__02eb",
-            "a_b",
-            "m_axi_a___05F0_ARADDR",
+            r"\m_axi_chan[0]_ARADDR ",
+            r"\chan[0]_offset ",
+            r".\class ",
+            r".\a.b ",
+            r".\a_b ",
+            "TAPA_COSIM_ACTIVE(m_axi_a__0, 4)",
         ] {
-            assert!(tb.contains(&format!("dut->{pin}")), "missing {pin}");
+            assert!(tb.wrapper.contains(pin), "missing {pin}");
         }
-        assert!(tb.contains(r#"tapa_axi_bind("chan[0]", 0,"#));
+        assert!(tb.wrapper.contains(r#"tapa_axi_bind("chan[0]", 0,"#));
     }
 
     #[test]
@@ -177,8 +193,8 @@ mod tests {
         ctx.scalars.insert(0, vec![0; 4]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
-        assert!(tb.contains("static void ctrl_write(uint32_t addr"));
-        assert!(tb.contains("ctrl_write(0x100"));
+        assert!(tb.driver.contains("static void ctrl_write(uint32_t addr"));
+        assert!(tb.driver.contains("ctrl_write(0x100"));
         let pin = |bounds| {
             bind_header(
                 &spec,

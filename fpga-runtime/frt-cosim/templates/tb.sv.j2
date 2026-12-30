@@ -1,5 +1,7 @@
+{%- let hls = spec.mode == Mode::Hls -%}
+{%- let native = self.native() -%}
 `timescale 1ns/1ps
-{% let memory %}tb_{{ spec.top_name }}$axi{% endlet -%}
+{% let memory %}{{ module }}$axi{% endlet -%}
 {% if !buses.is_empty() %}
 // N counts transfer lanes. The RTL bus can have extra padding.
 // Use separate read and write ID widths and hold each offer until accepted.
@@ -9,7 +11,7 @@ interface {{ memory }} #(int N, R, W) (
 {% let drive = pin.direction == tapa_protocol::PortDir::Input %}
   {% if drive %}output logic {% else %}input wire {% endif -%}
 {{ xsim::pin_range(pin) }}{{ name }}
-{%- if drive %} = {% if name == "ARREADY" || name == "AWREADY" %}1{% else %}0{% endif %}{% endif -%}
+{%- if drive %} = {% if !native && (name == "ARREADY" || name == "AWREADY") %}1{% else %}0{% endif %}{% endif -%}
 {% if !loop.last %},{% endif %}
 {% endfor %});
 
@@ -37,40 +39,68 @@ interface {{ memory }} #(int N, R, W) (
       $fatal(1, "Unsupported AXI transfer on %s: %0d bytes at address %0d exceeds the %0d-byte data bus", name, bytes, addr, N);
   endtask
 
-  // Each bus owns its queues. A single caller steps it once per edge.
-  task static step(input int bus, input string name);
+  // A stalled read must keep its data even across concurrent writes.
+  bit offered;
+  task static offer_read(input int bus, input string name);
     rd_req_t rd;
-    wr_req_t wr;
-
-{% for (pin, req, len) in [("AR", "rd", "ARLEN"), ("AW", "wr", "8'd0")] %}
-    {{ pin }}READY <= {{ req }}_q.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }} && !({{ pin }}VALID && {{ pin }}READY);
-    if ({{ pin }}VALID && {{ pin }}READY)
-      {{ req }}_q.push_back({{ req }}_req_t'{ {{ pin }}ADDR, {{ len }}, {{ pin }}ID, 1 << {{ pin }}SIZE });
-{% endfor %}
-
-    // Hold an offered beat through stalls. Keep one idle cycle between bursts.
-    if (RVALID && RREADY && RLAST) begin
-      void'(rd_q.pop_front());
-      RVALID <= 0;
-    end else if (!RVALID || RREADY) begin
+    if (!offered) begin
       RVALID <= rd_q.size() > 0;
       if (rd_q.size() > 0) begin
         rd = rd_q[0];
-        if (RVALID) begin
-          rd.addr += 64'(rd.bytes);
-          rd.len--;
-          rd_q[0] = rd;
-        end
         transfer(bus, name, rd.addr, rd.bytes, 0);
         RDATA <= data[8*N-1:0];
         RLAST <= rd.len == 0;
         RID <= rd.id;
         RRESP <= 0;
+        offered = 1;
       end
     end
+  endtask
 
-    // Match W against the head AW. Preserve bytes with inactive strobes.
+  task static offer_response();
+    BVALID <= b_q.size() > 0;
+    if (b_q.size() > 0) begin
+      BID <= b_q[0];
+      BRESP <= 0;
+    end
+  endtask
+{% if native %}
+  // The native clock driver settles all inputs before each rising edge.
+  task static drive(input int bus, input string name);
+    ARREADY <= rd_q.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
+    AWREADY <= wr_q.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }};
+    WREADY <= wr_q.size() > 0;
+    offer_read(bus, name);
+    offer_response();
+  endtask
+{% endif %}
+  task static capture(input int bus, input string name);
+    rd_req_t rd;
+    wr_req_t wr;
+{% for (pin, req, len) in [("AR", "rd", "ARLEN"), ("AW", "wr", "8'd0")] %}
+{% if !native %}    {{ pin }}READY <= {{ req }}_q.size() < {{ tapa_protocol::M_AXI_MAX_OUTSTANDING }} && !({{ pin }}VALID && {{ pin }}READY);
+{% endif %}    if ({{ pin }}VALID && {{ pin }}READY)
+      {{ req }}_q.push_back({{ req }}_req_t'{ {{ pin }}ADDR, {{ len }}, {{ pin }}ID, 1 << {{ pin }}SIZE });
+{% endfor %}
+
+    if (RVALID && RREADY) begin
+      offered = 0;
+      if (RLAST) begin
+        void'(rd_q.pop_front());
+      end else begin
+        rd = rd_q[0];
+        rd.addr += 64'(rd.bytes);
+        rd.len--;
+        rd_q[0] = rd;
+      end
+    end
+{% if !native %}
+    // XSim leaves an idle cycle between bursts.
+    if (RVALID && RREADY && RLAST) RVALID <= 0;
+    else offer_read(bus, name);
     WREADY <= wr_q.size() > 0 && !(WVALID && WREADY && WLAST);
+{% endif %}
+    // Match W against the head AW. Preserve bytes with inactive strobes.
     if (WVALID && WREADY && wr_q.size() > 0) begin
       wr = wr_q[0];
       transfer(bus, name, wr.addr, wr.bytes, 1);
@@ -86,16 +116,28 @@ interface {{ memory }} #(int N, R, W) (
     // Consume the response sampled at this edge before driving the next one.
     if (BVALID && BREADY)
       void'(b_q.pop_front());
-    BVALID <= b_q.size() > 0;
-    if (b_q.size() > 0) begin
-      BID <= b_q[0];
-      BRESP <= 0;
-    end
-  endtask
+{% if !native %}    offer_response();
+{% endif %}  endtask
 endinterface
 {% endif %}
 
-module tb_{{ spec.top_name }};
+module {{ module }}{% if native %} (
+  input wire ap_clk, ap_rst_n,
+{% if !buses.is_empty() %}  input wire drive_memory,
+{% endif %}{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}  input wire drive_streams,
+{% endif %}{% if !args.outputs.is_empty() %}  input wire check_outputs,
+  output wire drained,
+  output bit drain_failed = 0,
+{% endif %}{% if hls %}
+{% if !args.mmaps.is_empty() || !args.scalars.is_empty() %}  input wire parameters_ready,
+{% endif %}  input wire ap_start,
+  output wire ap_done, ap_ready
+{% else %}
+{% for signal in control_signals() -%}
+{% let (port, width) = self.control_port(signal) -%}
+  {% if port.direction == tapa_protocol::PortDir::Output %}input{% else %}output{% endif %} wire {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }},
+{% endfor %}  output wire interrupt
+{% endif %}){% endif %};
 {% if !buses.is_empty() || control %}
 import "DPI-C" function bit tapa_dpi_init();
 {% endif %}
@@ -119,6 +161,7 @@ function automatic int unsigned bind_stream(input string name, input int unsigne
   return result;
 endfunction
 {% endif %}
+{% if !native %}
 {% if control %}
 import "DPI-C" function bit tapa_ctrl_request(inout bit [95:0] request);
 import "DPI-C" function void tapa_ctrl_reply(input longint unsigned reply);
@@ -136,7 +179,7 @@ wire ap_idle;
 {% endif %}
 
 {% if !hls %}
-{% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS -%}
+{% for signal in control_signals() -%}
 {% let (port, width) = self.control_port(signal) -%}
 {% let drive = port.direction == tapa_protocol::PortDir::Output -%}
 {% if drive %}reg{% else %}wire{% endif %} {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }}{% if drive %} = 0{% endif %};
@@ -190,6 +233,7 @@ endtask
 // ends the simulation itself, once it has every frame.
 bit control_finished = 1'b0;
 {% endif %}
+{% endif %}
 
 {% if !buses.is_empty() -%}
 // Emit the physical pin list once. Use it both to declare local wires
@@ -206,10 +250,10 @@ bit control_finished = 1'b0;
 `define TAPA_COSIM_MASTERS \
 {% for bus in buses %}{% let arg = bus.port -%}
 {% if let Some(pins) = bus.explicit -%}
-{% if let Some(base) = backend.axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.host.id }}) \
+{% if let Some(base) = names::axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.host.id }}) \
 {% endif -%}
 {% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.host.id }}{% endlet -%}
-{% for pin in pins %}  `TAPA_COSIM_PIN({{ backend.signal(arg.axi, pin.suffix) }}, {{ prefix }}{{ pin.suffix }}) \
+{% for pin in pins %}  `TAPA_COSIM_PIN({{ names::signal(arg.axi, pin.suffix) }}, {{ prefix }}{{ pin.suffix }}) \
 {% endfor -%}
 {% else %}  `TAPA_COSIM_PINS({{ arg.axi }}, {{ arg.host.id }}) \
 {% endif -%}
@@ -252,10 +296,12 @@ bit control_finished = 1'b0;
   initial stream_id_``ARG = bind_stream(PORT, N+1, 1); \
   reg [8*N-1:0] stream_in_data_``ARG = 0; \
   reg stream_in_have_``ARG = 0; \
+{% if native %}  bit consumed_``ARG; \
+{% endif -%}
   wire stream_{{ take }}_``ARG; \
   reg stream_in_{{ marker }}_``ARG = 0;
 {% for arg in args.inputs -%}
-`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
+`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes }}, {{ names::dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_INPUT
 {% endif %}
@@ -265,10 +311,10 @@ bit control_finished = 1'b0;
   initial stream_id_``ARG = bind_stream(PORT, N+1, 0); \
   wire [MSB:0] stream_out_data_``ARG; \
   wire stream_out_{{ valid }}_``ARG; \
-  reg stream_out_{{ ready }}_``ARG = 1'b1; \
+  reg stream_out_{{ ready }}_``ARG = {% if native %}0{% else %}1'b1{% endif %}; \
   wire stream_out_{{ marker }}_``ARG;
 {% for arg in args.outputs -%}
-`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }}, {{ backend.dpi_port(arg.host) }})
+`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }}, {{ names::dpi_port(arg.host) }})
 {% endfor -%}
 `undef TAPA_COSIM_OUTPUT
 {% endif %}
@@ -285,7 +331,7 @@ bit control_finished = 1'b0;
 {% endif %}
 {% if hls %}
 {% for arg in args.mmaps %}
-  .{{ arg.offset_port }}(64'h{{ "{:016x}"|format(arg.base_addr) }}),
+  .{{ arg.offset_port }}({% if native %}parameters_ready ? {% endif %}64'h{{ "{:016x}"|format(arg.base_addr) }}{% if native %} : 0{% endif %}),
 {% endfor %}
 {% endif %}
 {% for arg in args.inputs %}
@@ -315,16 +361,16 @@ bit control_finished = 1'b0;
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}
-  .\{{ arg.port }} ({{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}),
+  .\{{ arg.port }} ({% if native %}parameters_ready ? {% endif %}{{ arg.width }}'h{% for byte in arg.bytes.iter().rev() %}{{ "{:02x}"|format(byte) }}{% endfor %}{% if native %} : 0{% endif %}),
 {% endfor %}
   .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .ap_start(ap_start),
   .ap_done(ap_done),
-  .ap_ready(ap_ready),
-  .ap_idle(ap_idle)
+  .ap_ready(ap_ready){% if !native %},
+  .ap_idle(ap_idle){% endif %}
 {% else %}
-{% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS %}
+{% for signal in control_signals() %}
 {%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet -%}
   .{{ port }}({% if signal.ends_with("ADDR") %}$bits(dut.{{ port }})'({{ port }}){% else %}{{ port }}{% endif %}),
 {% endfor %}  .ap_clk(ap_clk),
@@ -341,8 +387,9 @@ initial begin
     $fatal(1, "register offsets require {{ args.required_control_width }} bits on s_axi_control_AWADDR");
 {% endif %}
 {% for bus in buses %}{% let index = loop.index0 %}{% for region in bus.regions %}
-  tapa_axi_bind({{ backend.dpi_port(region.host) }}, {{ index }}, 64'h{{ "{:016x}"|format(region.base_addr) }});
+  tapa_axi_bind({{ names::dpi_port(region.host) }}, {{ index }}, 64'h{{ "{:016x}"|format(region.base_addr) }});
 {% endfor %}{% endfor %}
+{% if !native %}
   repeat (10) @(posedge ap_clk);
   ap_rst_n = 1'b1;
 {% if hls %}
@@ -391,12 +438,18 @@ initial begin
   end
 {% endif %}
 {% endif %}
+{% endif %}
 end
 
 {% if !buses.is_empty() %}
+{% if native %}
+always @(posedge drive_memory) begin
+{% for bus in buses %}  axi_{{ bus.port.host.id }}_bus.drive({{ loop.index0 }}, {{ names::dpi_port(bus.port.host) }});
+{% endfor %}end
+{% endif %}
 // Keep active reads and writes in bus order at each rising edge.
 always @(posedge ap_clk) if (ap_rst_n) begin
-{% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.host.id }}_bus.step({{ loop.index0 }}, {{ backend.dpi_port(arg.host) }});
+{% for bus in buses %}{% let arg = bus.port %}  axi_{{ arg.host.id }}_bus.capture({{ loop.index0 }}, {{ names::dpi_port(arg.host) }});
 {% endfor %}end
 {% endif %}
 
@@ -412,9 +465,9 @@ function automatic bit push(input int unsigned port, input bit accepted);
   int status;
   if (!accepted) return tapa_stream_can_write(port);
   // XSim can evaluate a nested DPI argument twice. Commit exactly once.
-  status = tapa_stream_push(port, scratch, {% if hls %}1{% else %}0{% endif %});
+  status = tapa_stream_push(port, scratch, {% if hls && !native %}1{% else %}0{% endif %});
   if (status < 0) $fatal(1, "dropped an accepted stream beat");
-{% if !hls %}
+{% if !hls && !native %}
   // AXIS can observe a host pop after a push filled the queue.
   if (status == 0) return tapa_stream_can_write(port);
 {% endif %}
@@ -422,11 +475,15 @@ function automatic bit push(input int unsigned port, input bit accepted);
 endfunction
 {% endif %}
 
-always @(posedge ap_clk) begin
+{% if !args.inputs.is_empty() || !args.outputs.is_empty() %}
+always @(posedge {% if native %}drive_streams{% else %}ap_clk{% endif %}) begin
 {%- if !args.inputs.is_empty() %}
-  // FIFO reads refill on the same edge. AXIS refills on a later edge.
+  // FIFO reads can retire and refill on the same edge.
 `define TAPA_COSIM_PULL(ARG, N) \
-{%- if hls %}
+{%- if native %}
+  if (!stream_in_have_``ARG || consumed_``ARG) begin \
+    pull(stream_id_``ARG, consumed_``ARG); \
+{%- else if hls %}
   if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin \
     pull(stream_id_``ARG, stream_in_have_``ARG); \
 {%- else %}
@@ -437,23 +494,65 @@ always @(posedge ap_clk) begin
 {%- endif %}
     stream_in_have_``ARG <= have; \
     if (have) {stream_in_{{ marker }}_``ARG, stream_in_data_``ARG} <= scratch[8*N:0]; \
+{%- if native && !hls %}
+    else stream_in_tlast_``ARG <= 0; \
+{%- endif %}
   end
 {% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_PULL
 {%- endif %}
+{% if native %}
+{% for arg in args.outputs %}  stream_out_{{ ready }}_{{ arg.host.id }} <= tapa_stream_can_write(stream_id_{{ arg.host.id }});
+{% endfor %}end
+
+always @(posedge ap_clk) if (ap_rst_n) begin
+{% for arg in args.inputs %}  consumed_{{ arg.host.id }} <= stream_in_have_{{ arg.host.id }} && stream_{{ take }}_{{ arg.host.id }};
+{% endfor %}{% endif %}
 {%- if !args.outputs.is_empty() %}
   // The marker follows the padded host payload even for narrow HLS pins.
 `define TAPA_COSIM_PUSH(ARG, BITS) \
   scratch[BITS+7:0] = {7'b0, stream_out_{{ marker }}_``ARG, BITS'(stream_out_data_``ARG)}; \
+{%- if native %}
+  if (stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG) void'(push(stream_id_``ARG, 1));
+{%- else %}
   stream_out_{{ ready }}_``ARG <= push( \
       stream_id_``ARG, ap_rst_n && stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
+{%- endif %}
 {% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes * 8 }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
 {%- endif %}
 end
+{% endif %}
 
+{% if !args.outputs.is_empty() && (native || !hls) %}
+// Completion can leave beats in output adapters. Wait for four quiet
+// samples and bound the whole drain so an unread beat cannot hang it.
+// Report stuck outputs on stderr in Verilator and stdout in XSim.
+localparam int DRAIN_LOG = {% if native %}32'h8000_0002{% else %}32'h8000_0001{% endif %};
+int unsigned idle_cycles = 0;
+int unsigned drain_cycle_count = 0;
+task automatic check_drain();
+  idle_cycles++;
+  drain_cycle_count++;
+  if (drain_cycle_count > 10000000) begin
+    $fwrite(DRAIN_LOG, "cosim: output stream still has unread beats {% if native %}10000000{% else %}10M{% endif %} cycles after kernel completion:");
+{% for arg in args.outputs %}    if (stream_out_{{ valid }}_{{ arg.host.id }}) $fwrite(DRAIN_LOG, " %s", {{ names::dpi_port(arg.host) }});
+{% endfor %}{% if native %}    $fdisplay(DRAIN_LOG, " (host read fewer elements than the kernel wrote)");
+    drain_failed = 1;
+{% else %}    $fatal(1, " (host read fewer elements than the kernel wrote)");
+{% endif %}
+  end
+{% for arg in args.outputs %}  if (stream_out_{{ valid }}_{{ arg.host.id }}) idle_cycles = 0;
+{% endfor %}endtask
+{% if native %}
+always @(posedge check_outputs) check_drain();
+assign drained = idle_cycles == 4;
+{% endif %}
+{% endif %}
+
+{% if !native %}
 initial begin
 {% if hls %}
   wait (ap_start);
@@ -472,33 +571,9 @@ initial begin
 {% else %}
   wait (ap_rst_n && interrupt === 1'b1);
 {% if !args.outputs.is_empty() %}
-  // ap_done says the kernel logic finished, not that its output left the
-  // chip: the last beats it wrote can still be sitting in the AXIS adapter
-  // FIFOs. Keep clocking until every output stream has been quiet for a few
-  // cycles, or $finish strands those beats and the host waits forever.
-  begin : drain_output_streams
-    int idle_cycles;
-    // A beat that stays asserted resets the idle count, so a surplus beat
-    // the host never reads would drain forever. Bound the total drain: a
-    // stuck beat is a host/kernel count mismatch, not a slow one.
-    int unsigned drain_cycle_count;
-    idle_cycles = 0;
-    drain_cycle_count = 0;
-    while (idle_cycles < 4) begin
-      @(posedge ap_clk);
-      idle_cycles = idle_cycles + 1;
-      drain_cycle_count = drain_cycle_count + 1;
-      if (drain_cycle_count > 10000000) begin
-        $write("cosim: output stream still has unread beats 10M cycles after kernel completion:");
-{% for arg in args.outputs %}
-        if (stream_out_valid_{{ arg.host.id }}) $write(" %s", {{ backend.dpi_port(arg.host) }});
-{% endfor %}
-        $fatal(1, " (host read fewer elements than the kernel wrote)");
-      end
-{% for arg in args.outputs %}
-      if (stream_out_valid_{{ arg.host.id }}) idle_cycles = 0;
-{% endfor %}
-    end
+  while (idle_cycles < 4) begin
+    @(posedge ap_clk);
+    check_drain();
   end
 {% endif %}
 {% if control %}
@@ -509,5 +584,6 @@ initial begin
   tapa_completed = 1;
   $finish;
 end
+{% endif %}
 
 endmodule

@@ -11,6 +11,10 @@ mod archive;
 mod tasks;
 use archive::write_archive;
 
+fn verilator_wrapper(spec: &KernelSpec, ctx: &CosimContext) -> frt_cosim::error::Result<String> {
+    verilator::render_tb(spec, ctx).map(|tb| tb.wrapper)
+}
+
 const KERNEL_XML: &str = r#"<?xml version="1.0"?>
 <root>
   <kernel name="vadd">
@@ -45,7 +49,7 @@ fn zero_width_ports_are_rejected_by_both_testbenches() {
         let mut spec = metadata::xo::parse_kernel_xml(&xml).unwrap();
         spec.args[0].register = metadata::Register::Decoded(0x10);
         spec.args[1].register = metadata::Register::Decoded(0x1c);
-        for render in [verilator::render_tb, xsim::render_tb] {
+        for render in [verilator_wrapper, xsim::render_tb] {
             let error = render(&spec, &CosimContext::default()).expect_err("zero data width");
             assert!(
                 error
@@ -192,10 +196,12 @@ fn hls_memory_signals_follow_the_top_task_level() {
             "module vadd(); output [63:0] {bus}_ARADDR; input [31:0] mem, mem_offset; input [63:0] {pins}; endmodule"
         )).unwrap();
         spec.verilog_files.push(rtl.path().to_owned());
-        let tb = verilator::render_tb(&spec, &ctx).unwrap();
-        assert_eq!(tb.matches(&format!("TAPA_COSIM_PINS({bus})")).count(), 1);
-        assert!(tb.contains(&format!("dut->{address} = 0x0000000000001234ULL;")));
-        assert!(tb.contains(r#"tapa_axi_bind("MEM", 0, 0x0000000000001234ULL)"#));
+        let tb = verilator_wrapper(&spec, &ctx).unwrap();
+        assert_eq!(tb.matches(&format!("TAPA_COSIM_ACTIVE({bus},")).count(), 1);
+        assert!(tb.contains(&format!(
+            ".{address}(parameters_ready ? 64'h0000000000001234 : 0)"
+        )));
+        assert!(tb.contains(r#"tapa_axi_bind("MEM", 0, 64'h0000000000001234)"#));
     }
 }
 
@@ -221,9 +227,9 @@ fn hls_address_skips_source_stream_names_before_fifo_expansion() {
     spec.verilog_files.push(rtl.path().to_owned());
     let mut ctx = CosimContext::new(&spec).unwrap();
     ctx.buffers.get_mut("data").unwrap().base_addr = 0x1234;
-    assert!(verilator::render_tb(&spec, &ctx)
+    assert!(verilator_wrapper(&spec, &ctx)
         .unwrap()
-        .contains("dut->data_offset_tapa_tapa = 0x0000000000001234ULL;"));
+        .contains(".data_offset_tapa_tapa(parameters_ready ? 64'h0000000000001234 : 0)"));
     assert!(xsim::render_tb(&spec, &ctx)
         .unwrap()
         .contains(".data_offset_tapa_tapa(64'h0000000000001234)"));
@@ -540,7 +546,7 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
                 input {data}_empty_n, input {peek}_empty_n, output {data}_read,
                 input [32:0] q_V_dout, input q_V_empty_n, output q_V_read); endmodule"
         );
-        for render in [verilator::render_tb, xsim::render_tb] {
+        for render in [verilator_wrapper, xsim::render_tb] {
             std::fs::write(&rtl, &module).unwrap();
             let tb = render(&spec, &CosimContext::default()).unwrap();
             assert!(tb.contains(&format!("{peek}_empty_n")));
@@ -576,7 +582,7 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
         "module vadd(input [32:0] f_dout, input f_empty_n, output f_read); endmodule",
     )
     .unwrap();
-    for render in [verilator::render_tb, xsim::render_tb] {
+    for render in [verilator_wrapper, xsim::render_tb] {
         let tb = render(&spec, &CosimContext::default()).unwrap();
         assert!(tb.contains("f_dout"));
     }
@@ -830,7 +836,7 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
     ctx.scalars
         .extend([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
     ctx.buffers.get_mut("mem").unwrap().base_addr = 0x1234;
-    let tb = verilator::render_tb(&spec, &ctx).unwrap();
+    let tb = verilator::render_tb(&spec, &ctx).unwrap().driver;
     assert!(tb.contains("ctrl_write(0x10, 0x00000001);"));
     assert!(tb.contains("ctrl_write(0x18, 0x00000002);"));
     assert!(tb.contains("ctrl_write(0x20, 0x00000003);"));
@@ -889,7 +895,7 @@ fn kernel_xml_offsets_must_match_the_control_slave() {
     for offset in [0x08, 0x14, 0x24, 0x2d] {
         let slave = SLAVE.replace("6'h2c", &format!("6'h{offset:x}"));
         let (spec, _work) = metadata::load_spec(&package(&format!("{offset:#x}"), &slave)).unwrap();
-        for render in [verilator::render_tb, xsim::render_tb] {
+        for render in [verilator_wrapper, xsim::render_tb] {
             let error = render(&spec, &CosimContext::default())
                 .unwrap_err()
                 .to_string();

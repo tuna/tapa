@@ -123,10 +123,14 @@ fn publish(staging: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_testbench(work: &Path, dir: &Path, source: String) -> Result<()> {
-    let tb = work.join("tb.cpp");
-    std::fs::write(&tb, source)?;
-    copy_file(&tb, dir)
+fn write_testbench(work: &Path, dir: &Path, tb: verilator::Testbench) -> Result<String> {
+    // Keep the wrapper separate from any packaged tb.sv.
+    let driver = work.join("driver");
+    std::fs::create_dir_all(&driver)?;
+    std::fs::write(driver.join("tb.cpp"), tb.driver)?;
+    std::fs::write(driver.join("tb.sv"), tb.wrapper)?;
+    publish(&driver, dir)?;
+    Ok(tb.top)
 }
 
 fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<tempfile::TempDir> {
@@ -145,7 +149,7 @@ fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<tempfile::TempDir> {
 impl SimRunner for VerilatorRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
         let staging = stage(spec, tb_dir)?;
-        write_testbench(staging.path(), tb_dir, verilator::render_tb(spec, ctx)?)
+        write_testbench(staging.path(), tb_dir, verilator::render_tb(spec, ctx)?).map(drop)
     }
 
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
@@ -161,59 +165,72 @@ impl SimRunner for VerilatorRunner {
         #[cfg(unix)]
         let _build_lock = lock_verilator_build()?;
 
-        let mut verilate = Command::new(&verilator_bin);
-        verilate.args([
-            "-y",
-            IP_LIBRARY,
-            "--cc",
-            "--top-module",
-            &spec.top_name,
-            "--no-timing",
-            // HLS-generated sequential-init loops can explode during Verilation.
-            // Disabling automatic procedural unrolling keeps compile memory bounded
-            // without changing RTL semantics.
-            "--unroll-count",
-            "0",
-            "--exe",
-            "tb.cpp",
-            "-LDFLAGS",
-            &self.dpi_lib.to_string_lossy(),
-            "-Wno-fatal",
-            "-Wno-PINMISSING",
-            "-Wno-WIDTH",
-            "-Wno-UNUSEDSIGNAL",
-            "-Wno-UNDRIVEN",
-            "-Wno-UNOPTFLAT",
-            "-Wno-STMTDLY",
-            "-Wno-CASEINCOMPLETE",
-            "-Wno-SYMRSVDWORD",
-            "-Wno-COMBDLY",
-            "-Wno-TIMESCALEMOD",
-            "-Wno-MULTIDRIVEN",
-        ]);
         // Keep the archive's preprocessing order and skip protected files.
         let mut seen = HashSet::new();
-        verilate.args(
-            spec.verilog_files
-                .iter()
-                .filter(|file| crate::has_ext(file, &["v", "sv", "vh"], false))
-                .filter_map(|p| p.file_name())
-                .filter(|name| seen.insert(*name) && work.join(name).is_file())
-                .map(|name| Path::new(".").join(name)),
-        );
-        if let Some(root) = verilator_root_env(&verilator_bin) {
-            verilate.env("VERILATOR_ROOT", root);
-        }
-        // Verilator searches both its current directory and obj_dir for
-        // missing modules and includes. Build inside the private tree too,
-        // so make cannot accept a stale object or executable by timestamp.
-        run_status(&mut verilate, work)?;
-        let output = work.join("obj_dir");
-
+        let files: Vec<_> = spec
+            .verilog_files
+            .iter()
+            .filter(|file| crate::has_ext(file, &["v", "sv", "vh"], false))
+            .filter_map(|p| p.file_name())
+            .filter(|name| seen.insert(*name) && work.join(name).is_file())
+            .map(|name| Path::new(".").join(name))
+            .collect();
+        let verilate = |top: &str| {
+            let mut verilate = Command::new(&verilator_bin);
+            verilate.args([
+                "-y",
+                IP_LIBRARY,
+                "--cc",
+                "--top-module",
+                top,
+                "--no-timing",
+                // HLS-generated sequential-init loops can explode during Verilation.
+                // Disabling automatic procedural unrolling keeps compile memory bounded
+                // without changing RTL semantics.
+                "--unroll-count",
+                "0",
+                "-Wno-fatal",
+                "-Wno-PINMISSING",
+                "-Wno-WIDTH",
+                "-Wno-UNUSEDSIGNAL",
+                "-Wno-UNDRIVEN",
+                "-Wno-UNOPTFLAT",
+                "-Wno-STMTDLY",
+                "-Wno-CASEINCOMPLETE",
+                "-Wno-SYMRSVDWORD",
+                "-Wno-COMBDLY",
+                "-Wno-TIMESCALEMOD",
+                "-Wno-MULTIDRIVEN",
+            ]);
+            if let Some(root) = verilator_root_env(&verilator_bin) {
+                verilate.env("VERILATOR_ROOT", root);
+            }
+            verilate.args(&files);
+            verilate
+        };
+        // Only the top-level header reliably reports port directions. Elaborate
+        // the bare DUT before connecting it to the shared SystemVerilog model.
         let model = format!("V{}", spec.top_name);
-        let header = std::fs::read_to_string(output.join(format!("{model}.h")))?;
-        write_testbench(work, tb_dir, verilator::bind_header(spec, ctx, &header)?)?;
+        let pins = tempfile::tempdir_in(work)?;
+        run_status(
+            verilate(&spec.top_name).arg("--Mdir").arg(pins.path()),
+            work,
+        )?;
+        let header = std::fs::read_to_string(pins.path().join(format!("{model}.h")))?;
+        drop(pins);
+        let wrapper = write_testbench(work, tb_dir, verilator::bind_header(spec, ctx, &header)?)?;
 
+        // Keep Verilator's implicit search path and make dependencies private.
+        // Keep tb.cpp one level above obj_dir before and after publication.
+        let output = Path::new("driver/obj_dir");
+        let mut build = verilate(&wrapper);
+        build
+            .args(["--prefix", &model, "--Mdir"])
+            .arg(output)
+            .args(["driver/tb.sv", "--exe", "tb.cpp", "-LDFLAGS"])
+            .arg(&self.dpi_lib);
+        run_status(&mut build, work)?;
+        let output = work.join(output);
         let mut make = Command::new("make");
         make.args(["-j", &num_cpus_str(), "-f", &format!("{model}.mk"), &model]);
         run_status(&mut make, &output)?;

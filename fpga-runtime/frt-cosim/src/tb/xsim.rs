@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{simulated, Backend, Dut};
+use crate::tb::{names, simulated, Backend, Dut};
 
 impl super::Testbench<'_> {
     // All imports of one DPI function must have identical signatures.
@@ -27,23 +27,40 @@ impl super::Testbench<'_> {
         let port = tapa_protocol::m_axi_ports()
             .find(|port| port.suffix.strip_prefix('_') == Some(signal))
             .expect("AXI-Lite is a subset of AXI");
-        let width = port.width(32, self.control_addr_width, 1);
+        let addr_width = match self.backend {
+            Backend::Verilator(pins) if signal == "ARADDR" => pins
+                .width("s_axi_control_ARADDR")
+                .unwrap_or(self.control_addr_width),
+            Backend::Xsim | Backend::Verilator(_) => self.control_addr_width,
+        };
+        let width = port.width(32, addr_width, 1);
         (port, range((width != 1).then_some(width), ""))
     }
 }
 
 /// A bare bus uses the active macro, plus any declared waveform
 /// outputs. A complete bare bus needs only the full macro.
-pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort>> {
+pub(super) fn explicit_pins(
+    dut: &Dut,
+    backend: Backend,
+    bus: &str,
+) -> Option<Vec<&'static AxiPort>> {
     use tapa_protocol::m_axi_ports;
 
-    let escaped = Backend::Xsim.axi_prefix(bus).is_none();
+    let escaped = names::axi_prefix(bus).is_none();
     let mut name = bus.to_owned();
     let mut declared = |pin: &AxiPort| {
         name.truncate(bus.len());
         name.push_str(pin.suffix);
-        dut.ports.is_empty()
-            || dut.ports.get(name.as_str()).and_then(|p| p.direction) == Some(pin.direction)
+        match backend {
+            Backend::Verilator(header) if !header.ports.is_empty() => {
+                header.pin(&name).and_then(|p| p.direction) == Some(pin.direction)
+            }
+            Backend::Xsim | Backend::Verilator(_) => {
+                dut.ports.is_empty()
+                    || dut.ports.get(name.as_str()).and_then(|p| p.direction) == Some(pin.direction)
+            }
+        }
     };
     if !escaped && m_axi_ports().filter(|p| !simulated(p)).all(&mut declared) {
         return None;
@@ -103,7 +120,7 @@ pub struct XsimOptions {
 }
 
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
-    Backend::Xsim.render(spec, ctx)
+    Backend::Xsim.render(spec, ctx, |tb| tb.as_wrapper().render())
 }
 
 pub(crate) fn tb_path(spec: &KernelSpec, tb_dir: &Path) -> PathBuf {

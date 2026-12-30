@@ -1384,11 +1384,11 @@ host and kernel objects linked into the executable and relink it.
   use those indices so names cross the simulator boundary only once.
   On failure the callback reports the problem and returns an error to
   the driver. XSim needs its engine alive to report failure to Tcl.
-  Verilator passes byte pointers. XSim passes
-  packed two-state vectors, with the least significant 32-bit word first.
-  On the little-endian simulation host both place the low byte first.
-  Every import of one DPI function has the same signature. The XSim
-  testbench sizes AXI vectors to the widest master and stream frames to
+  Both simulators pass packed two-state vectors with the least
+  significant 32-bit word first. On the little-endian simulation host
+  this places the low byte first. Every import of one DPI function has
+  the same signature. The shared SystemVerilog testbench sizes AXI
+  vectors to the widest master and stream frames to
   the largest padded payload plus one marker byte. Each call transfers
   only its port's low bytes, including its own marker for a stream.
   The simulator keeps the buffer live and separate from mapped storage
@@ -1515,23 +1515,26 @@ The compiler and simulator resolve a default and its storage range
 against earlier parameters in the module. This applies to stream,
 control and AXI pins.
 The renderer releases the RTL source before expanding the template.
-XSim resolves the master wire ranges with `$bits` on the DUT pins.
-The memory interface takes separate read and write ID parameters from
-the request or response pin on each channel. A width that the scanner
-cannot resolve uses `$bits` on the local request wire in XSim. Verilator
-5.026 cannot use this fallback when compiling the XSim testbench.
+Both simulators resolve the master wire ranges with `$bits` on DUT
+pins. The memory interface takes separate read and write ID parameters
+from the request or response pin on each channel. A width that the
+scanner cannot resolve uses `$bits` on the local request wire.
 
-Both runners pass the kernel specification, buffer addresses and scalar
-values to the same testbench renderer. Verilator writes `tb.cpp`.
+Both runners bind the same SystemVerilog stream and memory models.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
+Verilator writes the wrapper in `tb.sv` and the clock and control
+driver in `tb.cpp`. The wrapper instantiates the kernel as `dut`.
+Its usual name is `tb_<top>`. The Verilator wrapper omits leading
+underscores from the kernel part of this name. A conflict in the
+packaged RTL adds enough trailing `x` characters to keep the wrapper
+and its AXI interface distinct.
+
 The testbench escapes the DUT module name and direct HLS scalar pin
 names so SystemVerilog keywords can identify Verilog modules and ports.
 Generated signal names use the kernel argument ID. Both renderers require
-strictly increasing IDs and accept gaps. For input 7, XSim holds the
-payload in `stream_in_data_7` and Verilator uses `stream_in_7`. A shared
-AXI master uses its first argument's ID. Verilator lists output stream
-bindings in argument order. DUT pins and host queue names keep their
-package spellings.
+strictly increasing IDs and accept gaps. Input 7 holds its payload in
+`stream_in_data_7`. A shared AXI master uses its first argument's ID.
+DUT pins and host queue names keep their package spellings.
 
 The Tcl script carries the target part, DPI library and XSim options.
 It adds the RTL, headers and data to Vivado as one list in archive order.
@@ -1589,14 +1592,18 @@ and the targets of old links. It uses hard links where possible and
 streams a copy otherwise. Verilator handles nonblocking assignments in
 combinational processes without FRT rewriting assignments or comparisons.
 
-Setup alone writes a driver with conventional C++ identifiers, without
-invoking Verilator. A live launch renders the driver once, after
-`verilator --cc` supplies the actual member names and port bounds.
-Escaped pin spellings never rename the host buffer or stream. Both
-testbenches preserve the original UTF-8 bytes of each DPI lookup key.
-For names containing quotes, backslashes, spaces or non-ASCII characters,
-XSim casts packed bytes to a string and Verilator uses three-digit octal
-escapes in C++.
+Setup uses the packaged declarations without invoking Verilator.
+A live launch first runs `verilator --cc` on the DUT alone. Its public
+header gives port directions and bounds even for conditional pins.
+The renderer decodes those names to Verilog spellings and checks the
+bindings. A second pass builds the wrapper and the driver together with
+`--no-timing`. The executable remains `obj_dir/V<top>`.
+`verilator::render_tb` returns the wrapper module name, its source and
+the C++ driver. See [manual execution](../howto/fast-cosim.md#manual-verilator-run).
+
+Escaping a pin never renames its host buffer or stream. The model
+preserves the original UTF-8 bytes of each DPI lookup key by casting
+packed bytes to a string for names that need escaping.
 
 ### Sample stream and control handshakes
 
@@ -1615,24 +1622,23 @@ the completion edge before finishing. A stream output transfers with
 asserted for AXIS. A held write keeps its place until the handshake.
 Both simulators stop if an accepted beat cannot be queued.
 
-XSim reuses one scratch frame for all stream transfers. Each input schedules
-its own valid bit and any new data and marker before the next call.
-The nonblocking updates take effect together after sampling the edge.
-Each output uses the ready bit the DUT saw on that edge before advertising
-space for the next one. For HLS the push records when it fills the FIFO,
-even if the host drains it immediately.
-AXIS checks a full queue again after the write to see if space opened.
+One scratch frame serves all stream transfers. The FIFO pin packs EoT
+directly above the payload. The host queue stores EoT or AXIS `TLAST`
+in the last byte after any padding. A read pin and its peek pin receive
+the same packet. The model commits outputs only on an accepted transfer.
 
-Verilator groups the frame, validity and sampled FIFO read by input.
-Each input samples its handshake after the DUT settles and before the
-rising edge. Only accepted outputs call the frame writer.
-An HLS FIFO can consume and refill on the same edge, even when another
-input is named `next_q` alongside `q`. AXIS inputs refill when empty.
-The HLS FIFO pin packs EoT directly above the payload. The host queue
-stores it in the last byte of the frame, after any padding. Verilator
-uses the same packing operation for a read pin and its peek pin. Each
-accepted output gets a fresh host frame. Its last byte carries the HLS
-EoT bit or the AXIS `TLAST` value.
+XSim samples on the rising edge. Nonblocking updates to each input
+take effect together. For HLS the push records when it fills the FIFO,
+even if the host drains it immediately. AXIS checks a full queue again
+after the write to see if space opened.
+
+The Verilator driver settles inputs before the rising edge. It services
+AXIS streams before each active cycle and HLS FIFOs after the falling
+edge, including the final retirement. An HLS FIFO can consume and
+refill on the same cycle. After completion Verilator and the XSim AXIS
+model wait for four quiet output samples. Ten million cycles without
+draining indicate a host and kernel count mismatch. XSim HLS waits
+for one quiet rising edge.
 
 #### AXI-Lite register transfers
 
@@ -1789,20 +1795,18 @@ with a known fixed width must match the catalog.
 This includes one-bit `VALID`, `READY` and `LAST`, two-bit responses,
 three-bit transfer sizes and eight-bit `ARLEN`. Verilator uses the
 elaborated widths in the generated C++ header,
-including for FIFO handshakes. XSim also connects the remaining
-outputs when declared, preserving their waveform names
-and independent read and write lock widths. XSim spells out every pin
-of an escaped master. A compact master with a bare prefix reuses the
-26-pin macro and adds any declared waveform outputs. Verilator checks
-its generated C++ header for a common prefix and spells out the members
-of buses that lack one. Each physical bus owns its request and response
-queues. XSim shares the memory model across buses with the same data
-and ID widths.
+including for FIFO handshakes. The wrapper connects the remaining
+outputs when declared, preserving their waveform names and independent
+read and write lock widths. It spells out every pin of an escaped master.
+A compact master with a bare prefix reuses the 26-pin macro and adds
+any declared waveform outputs.
 
-On each rising edge XSim samples the pins, handles the buses
-in order and updates their responses with nonblocking assignments.
+Each physical bus owns its request and response queues. Both simulators
+sample handshakes on the rising edge and process buses in order.
+XSim offers the next responses using nonblocking assignments on that
+edge. The Verilator driver requests all offers before the next rising
+edge, so each read sees the storage preceding writes on that edge.
 
-At reset, Verilator binds one `AxiBus` to each master's DUT pins.
 The read queue returns `ARID` on `RID` and the write queue
 returns `AWID` on `BID`. Read and write IDs can differ in width. Within
 each pair, both pins must have the same width. Packaging and XSim

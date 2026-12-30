@@ -101,10 +101,11 @@ Inspect `cosim_work/run/cosim.sim/sim_1/behav/xsim/wave.wdb` in Vivado.
 
 ### Separate setup, simulation and checking
 
-Use `-cosim_setup_only` to generate the files, run xsim explicitly, then
-pass `-cosim_resume_from_post_sim` with the same directory, archive and
-inputs. Follow the [three commands](../howto/fast-cosim.md#setup-manual-xsim-run-and-resume)
-in order. Resume alone does not run RTL.
+Use `-cosim_setup_only` to generate the files, run
+[xsim](../howto/fast-cosim.md#setup-manual-xsim-run-and-resume) or
+[Verilator](../howto/fast-cosim.md#manual-verilator-run), then pass
+`-cosim_resume_from_post_sim` with the same directory, archive and
+inputs. Resume alone does not run RTL.
 
 ## Board selection and V80 libraries
 

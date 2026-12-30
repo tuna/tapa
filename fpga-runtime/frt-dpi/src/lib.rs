@@ -41,7 +41,7 @@ pub unsafe fn c_port_str<'a>(port: *const std::ffi::c_char) -> &'a str {
 /// Both simulators use byte flags and low bytes first.
 ///
 /// Packed vectors arrive as 32-bit words, least significant first
-/// on the little-endian `XSim` host.
+/// on either little-endian simulator host.
 pub mod exports {
     use super::{axi, c_port_str, context, load};
     use frt_shm::control::REQUEST_BYTES;

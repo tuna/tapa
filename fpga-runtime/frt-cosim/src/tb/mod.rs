@@ -478,8 +478,7 @@ impl Arguments<'_> {
     }
 }
 
-/// Both drivers need at least one byte. `XSim` indexes the last bit and
-/// Verilator uses the bus byte count as a divisor for lane selection.
+/// The wrapper indexes the last bit. DPI needs a nonzero lane count.
 fn data_bytes(name: &str, bits: u32) -> Result<usize> {
     NonZeroU32::new(bits)
         .map(|width| width.get().div_ceil(8) as usize)
@@ -573,7 +572,7 @@ fn classify_args<'a>(
                     if let Some(pin) = backend.pin(dut, &offset) {
                         pin.check(&offset, PortDir::Input, AxiWidth::Address, base_addr)?;
                     }
-                    backend.port(offset).into_owned()
+                    names::port(offset).into_owned()
                 } else {
                     String::new()
                 };
@@ -622,7 +621,7 @@ fn classify_args<'a>(
                     }
                     payload_width_bits =
                         dut.fifo_payload_bits(&spec.top_name, group[0], payload_width_bits)?;
-                    let [data, valid, ready] = group.map(|pin| backend.port(pin).into_owned());
+                    let [data, valid, ready] = group.map(|pin| names::port(pin).into_owned());
                     [data, valid, ready, String::new()]
                 } else {
                     // Conditional pins become definite at elaboration.
@@ -631,7 +630,7 @@ fn classify_args<'a>(
                             header.pin(name)
                         })?;
                     }
-                    axis_ports(writes).map(|pin| backend.signal(base, pin.suffix))
+                    axis_ports(writes).map(|pin| names::signal(base, pin.suffix))
                 };
                 let s = StreamArg {
                     host: arg,
@@ -664,8 +663,8 @@ fn classify_args<'a>(
                 )));
             }
             stream.peek = Some((
-                backend.port(pin).into_owned(),
-                backend.port(valid).into_owned(),
+                names::port(pin).into_owned(),
+                names::port(valid).into_owned(),
             ));
         }
     }
@@ -678,16 +677,14 @@ fn classify_args<'a>(
 
 #[derive(Template)]
 #[template(
-    source = r#"{% let hls = spec.mode == Mode::Hls -%}
-                {% if let Backend::Xsim = backend -%}
-                    {% include "tb_xsim.sv.j2" %}
-                {%- else -%}
-                    {% include "tb_verilator.cpp.j2" %}
-                {%- endif %}"#,
+    source = r#"{% block wrapper %}{% include "tb.sv.j2" %}{% endblock %}
+                 {% block driver %}{% include "tb_verilator.cpp.j2" %}{% endblock %}"#,
+    blocks = ["wrapper", "driver"],
     ext = "txt",
     escape = "none"
 )]
 struct Testbench<'a> {
+    module: String,
     spec: &'a KernelSpec,
     /// The host reads and writes registers during the run (rings).
     control: bool,
@@ -698,6 +695,26 @@ struct Testbench<'a> {
 }
 
 impl Testbench<'_> {
+    fn native(&self) -> bool {
+        matches!(self.backend, Backend::Verilator(_))
+    }
+
+    /// Standalone Verilator designs can omit read channels and responses
+    /// the host never samples. Keep ARVALID and RREADY low when idle.
+    fn control_signals(&self) -> impl Iterator<Item = &'static str> + '_ {
+        tapa_protocol::S_AXI_LITE_CTRL_PORTS
+            .iter()
+            .copied()
+            .filter(|signal| {
+                !self.native()
+                    || match *signal {
+                        "RRESP" | "BRESP" => false,
+                        "ARADDR" | "ARREADY" | "RVALID" | "RDATA" => self.control,
+                        _ => true,
+                    }
+            })
+    }
+
     fn control_channels(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let reads = if self.control { &CONTROL_READ[..] } else { &[] };
         CONTROL_WRITE.into_iter().chain(reads.iter().copied())
@@ -719,7 +736,12 @@ impl Backend<'_> {
         .or_else(|| dut.pin(name))
     }
 
-    fn render(self, spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
+    fn render<T>(
+        self,
+        spec: &KernelSpec,
+        ctx: &CosimContext,
+        render: impl FnOnce(&Testbench<'_>) -> askama::Result<T>,
+    ) -> Result<T> {
         crate::metadata::check_arg_ids(&spec.args)?;
         // Keep only resolved pin widths while rendering the testbench.
         let args;
@@ -745,6 +767,7 @@ impl Backend<'_> {
                 )));
             }
             Testbench {
+                module: names::testbench(spec, matches!(self, Self::Verilator(_))),
                 spec,
                 control: !spec.rings.is_empty(),
                 control_addr_width: width,
@@ -753,9 +776,7 @@ impl Backend<'_> {
                 buses: mmap_buses(&args, &dut, &spec.mode, self)?,
             }
         };
-        testbench
-            .render()
-            .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
+        render(&testbench).map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
     }
 }
 
@@ -763,11 +784,11 @@ impl Backend<'_> {
 struct MmapArg<'a> {
     /// DPI uses the host name. Testbench state uses the argument ID.
     host: &'a ArgSpec,
-    /// Backend spelling of the direct-offset scalar port (`<name>_offset`,
+    /// Verilog spelling of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
     offset_port: String,
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
-    /// inside the escape, while C++ member names share a mangled prefix.
+    /// inside the escape.
     axi: Cow<'a, str>,
     data_width: u32,
     addr_width: u32,
@@ -792,10 +813,10 @@ fn axi_signals() -> impl Iterator<Item = &'static AxiPort> {
 struct MmapBus<'a> {
     port: &'a MmapArg<'a>,
     bytes: usize,
-    // XSim needs constant interface parameters for each ID channel.
+    // The memory model takes a constant width per ID channel.
     read_id: Option<u32>,
     write_id: Option<u32>,
-    // XSim spells out escaped pins and incomplete sets of waveform outputs.
+    // Spell out escaped pins and incomplete sets of waveform outputs.
     explicit: Option<Vec<&'static AxiPort>>,
     // Ascending by base. Both simulators fall back to the first region
     // below its base, then check the selected buffer's bounds.
@@ -880,10 +901,7 @@ fn mmap_buses<'a>(
             bytes,
             read_id: widths.ids[0],
             write_id: widths.ids[1],
-            explicit: match backend {
-                Backend::Xsim => xsim::explicit_pins(dut, &port.axi),
-                Backend::Verilator(_) => None,
-            },
+            explicit: xsim::explicit_pins(dut, backend, &port.axi),
             regions,
         });
     }
@@ -892,7 +910,7 @@ fn mmap_buses<'a>(
 
 /// One scalar argument as both testbench templates see it.
 struct ScalarArg {
-    /// Backend spelling of the DUT port carrying this scalar.
+    /// Verilog spelling of the DUT port carrying this scalar.
     port: String,
     registers: RangeInclusive<u32>,
     width: u32,
@@ -1013,14 +1031,13 @@ mod tests {
             assert_eq!(args.inputs[0].data, "rx_TDATA");
             assert_eq!(args.outputs[0].data, "sink_TDATA");
             // Both conventional escapes of a.b are themselves queue names.
-            let tb = backend.render(&spec, &CosimContext::default()).unwrap();
+            let tb = backend
+                .render(&spec, &CosimContext::default(), |tb| {
+                    Ok(tb.as_wrapper().to_string())
+                })
+                .unwrap();
             for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
-                let binding = match backend {
-                    super::Backend::Xsim => format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#),
-                    super::Backend::Verilator(..) => format!(
-                        r#"stream_in_{id}.port = checked_stream(tapa_stream_bind("{name}", 5, 1));"#
-                    ),
-                };
+                let binding = format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#);
                 assert!(tb.contains(&binding), "{binding}");
             }
         }

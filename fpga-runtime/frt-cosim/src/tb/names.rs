@@ -1,91 +1,66 @@
-use super::{ArgSpec, Backend};
+use super::{ArgSpec, KernelSpec};
 use std::borrow::Cow;
 use tapa_ir::port::is_ascii_identifier;
 
-impl Backend<'_> {
-    /// Render the host's UTF-8 lookup key independently of the physical pin.
-    /// `XSim` sign-extends high bytes in string literals, even with escapes.
-    /// In C++ a three-digit octal escape ends before any following digit.
-    pub(super) fn dpi_port(self, arg: &ArgSpec) -> impl std::fmt::Display + '_ {
-        let name = &arg.name;
-        let xsim = matches!(self, Self::Xsim);
-        std::fmt::from_fn(move |f| {
-            if name
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
-            {
-                return write!(f, r#""{name}""#);
-            }
-            if xsim {
-                write!(f, "string'({}'h", name.len() * 8)?;
-                for byte in name.bytes() {
-                    write!(f, "{byte:02x}")?;
-                }
-                f.write_str(")")
-            } else {
-                f.write_str("\"")?;
-                for byte in name.bytes() {
-                    write!(f, "\\{byte:03o}")?;
-                }
-                f.write_str("\"")
-            }
-        })
+/// Reserve the wrapper and its AXI interface together. A packaged child
+/// or custom IP can already use the conventional testbench name.
+pub(super) fn testbench(spec: &KernelSpec, native: bool) -> String {
+    // Verilator 5.044 mangles adjacent underscores in --top-module.
+    let mut top = spec.top_name.as_str();
+    if native {
+        top = top.trim_start_matches('_');
     }
-
-    pub(super) fn port<'n>(self, name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
-        let name = name.into();
-        if let Self::Verilator(pins) = self {
-            if let Some(pin) = pins.renamed.get(name.as_ref()) {
-                return Cow::Owned((*pin).to_owned());
-            }
+    let mut name = format!("tb_{top}");
+    for path in &spec.verilog_files {
+        if !crate::has_ext(path, &["v", "sv", "vh", "svh"], true) {
+            continue;
         }
-        if is_ascii_identifier(&name) {
-            return name;
-        }
-        if matches!(self, Self::Xsim) {
-            return Cow::Owned(format!("\\{name} "));
-        }
-        // Conventional C++ member spelling before a header is available.
-        let mut out = String::with_capacity(name.len());
-        for ch in name.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                out.push(ch);
-            } else if ch != ']' {
-                out.push('_');
-            }
-        }
-        if out.as_bytes().first().is_none_or(u8::is_ascii_digit) {
-            out.insert(0, '_');
-        }
-        Cow::Owned(out)
-    }
-
-    // A Verilator header can escape a whole bus uniformly, or rename
-    // individual members. Paste only a prefix shared by every used pin.
-    pub(super) fn axi_prefix<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        let pins = match self {
-            Self::Verilator(pins) if !pins.renamed.is_empty() => &pins.renamed,
-            Self::Xsim | Self::Verilator(..) => return is_ascii_identifier(name).then_some(name),
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
         };
-        let mut member = name.to_owned();
-        let mut prefix = None;
-        for pin in super::axi_signals() {
-            member.truncate(name.len());
-            member.push_str(pin.suffix);
-            let stem = match pins.get(&member) {
-                Some(actual) => actual.strip_suffix(pin.suffix)?,
-                None => name,
-            };
-            if prefix.replace(stem).is_some_and(|old| old != stem) {
-                return None;
-            }
+        if text.contains(&name) {
+            let names =
+                tapa_protocol::verilog::words(&text).map(|(word, _)| word.trim_start_matches('\\'));
+            name = tapa_ir::port::private_prefix_with(&name, 'x', names).into_owned();
         }
-        prefix.filter(|stem| is_ascii_identifier(stem))
     }
+    name
+}
 
-    pub(super) fn signal(self, name: &str, suffix: &str) -> String {
-        self.port([name, suffix].concat()).into_owned()
+/// Render the host's UTF-8 lookup key independently of the physical pin.
+/// `XSim` sign-extends high bytes in string literals, even with escapes.
+pub(super) fn dpi_port(arg: &ArgSpec) -> impl std::fmt::Display + '_ {
+    let name = &arg.name;
+    std::fmt::from_fn(move |f| {
+        if name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
+        {
+            return write!(f, r#""{name}""#);
+        }
+        write!(f, "string'({}'h", name.len() * 8)?;
+        for byte in name.bytes() {
+            write!(f, "{byte:02x}")?;
+        }
+        f.write_str(")")
+    })
+}
+
+pub(super) fn port<'n>(name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
+    let name = name.into();
+    if is_ascii_identifier(&name) {
+        name
+    } else {
+        Cow::Owned(format!("\\{name} "))
     }
+}
+
+pub(super) fn axi_prefix(name: &str) -> Option<&str> {
+    is_ascii_identifier(name).then_some(name)
+}
+
+pub(super) fn signal(name: &str, suffix: &str) -> String {
+    port([name, suffix].concat()).into_owned()
 }
 
 /// The host sees `x_s` for one stream and `x_3` for an array channel.
@@ -102,20 +77,10 @@ mod tests {
 
     #[test]
     fn escapes_verilog_identifiers_using_backslash_syntax() {
-        assert_eq!(Backend::Xsim.port("plain_name"), "plain_name");
-        assert_eq!(Backend::Xsim.port("chan[0]"), "\\chan[0] ");
-        assert_eq!(Backend::Xsim.port("a.b"), "\\a.b ");
-        assert_eq!(Backend::Xsim.port("foo-bar"), "\\foo-bar ");
-    }
-
-    #[test]
-    fn conventional_cpp_spelling_without_a_verilated_header() {
-        let members = crate::tb::verilator::Header::default();
-        let backend = Backend::Verilator(&members);
-        assert_eq!(backend.port("plain_name"), "plain_name");
-        assert_eq!(backend.port("chan[0]"), "chan_0");
-        assert_eq!(backend.port("a.b"), "a_b");
-        assert_eq!(backend.port("foo-bar"), "foo_bar");
+        assert_eq!(port("plain_name"), "plain_name");
+        assert_eq!(port("chan[0]"), "\\chan[0] ");
+        assert_eq!(port("a.b"), "\\a.b ");
+        assert_eq!(port("foo-bar"), "\\foo-bar ");
     }
 
     fn infer_peek_name(name: &str) -> String {
