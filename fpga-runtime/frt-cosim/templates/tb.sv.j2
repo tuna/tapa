@@ -384,33 +384,35 @@ end
 {% endif %}
 {% if hls %}
 {% for arg in args.mmaps %}
-  .{{ arg.offset_port }}({% if native %}parameters_ready ? {% endif %}64'h{{ "{:016x}"|format(arg.base_addr) }}{% if native %} : 0{% endif %}),
+  .{{ names::signal(arg.offset_port, "") }}({% if native %}parameters_ready ? {% endif %}64'h{{ "{:016x}"|format(arg.base_addr) }}{% if native %} : 0{% endif %}),
 {% endfor %}
 {% endif %}
+{% let [pin_data, pin_valid, pin_ready, pin_last] = names::stream_pins(spec.mode, false) -%}
 {% for arg in args.inputs %}
 {% if hls %}
 {%- let packet %}{stream_in_eos_{{ arg.host.id }}, stream_in_data_{{ arg.host.id }}[{{ arg.payload_width_bits - 1 }}:0]}{% endlet %}
-  .{{ arg.data }}({{ packet }}),
-{% if let Some((peek_data, peek_valid)) = arg.peek %}
-  .{{ peek_data }}({{ packet }}),
-  .{{ peek_valid }}(stream_in_have_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_data) }}({{ packet }}),
+{% if let Some(peek) = arg.peek %}
+  .{{ names::signal(peek, pin_data) }}({{ packet }}),
+  .{{ names::signal(peek, pin_valid) }}(stream_in_have_{{ arg.host.id }}),
 {% endif %}
 {% else %}
-  .{{ arg.data }}(stream_in_data_{{ arg.host.id }}),
-  .{{ arg.last }}(stream_in_tlast_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_data) }}(stream_in_data_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_last) }}(stream_in_tlast_{{ arg.host.id }}),
 {% endif %}
-  .{{ arg.valid }}(stream_in_have_{{ arg.host.id }}),
-  .{{ arg.ready }}(stream_{{ take }}_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_valid) }}(stream_in_have_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_ready) }}(stream_{{ take }}_{{ arg.host.id }}),
 {% endfor %}
+{% let [pin_data, pin_valid, pin_ready, pin_last] = names::stream_pins(spec.mode, true) -%}
 {% for arg in args.outputs %}
 {% if hls %}
-  .{{ arg.data }}({stream_out_eos_{{ arg.host.id }}, stream_out_data_{{ arg.host.id }}}),
+  .{{ names::signal(arg.base, pin_data) }}({stream_out_eos_{{ arg.host.id }}, stream_out_data_{{ arg.host.id }}}),
 {% else %}
-  .{{ arg.data }}(stream_out_data_{{ arg.host.id }}),
-  .{{ arg.last }}(stream_out_tlast_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_data) }}(stream_out_data_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_last) }}(stream_out_tlast_{{ arg.host.id }}),
 {% endif %}
-  .{{ arg.ready }}(stream_out_{{ ready }}_{{ arg.host.id }}),
-  .{{ arg.valid }}(stream_out_{{ valid }}_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_ready) }}(stream_out_{{ ready }}_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_valid) }}(stream_out_{{ valid }}_{{ arg.host.id }}),
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}

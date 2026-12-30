@@ -491,10 +491,9 @@ fn classify_args<'a>(
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
-    let mut inputs = Vec::new();
     let mut axis_name = String::new();
     let mut claimed = HashSet::new();
-    let mut claim = |[pin, status, transfer]: [_; 3]| {
+    let claim = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
@@ -563,7 +562,7 @@ fn classify_args<'a>(
                     if let Some(pin) = backend.pin(dut, &offset) {
                         pin.check(&offset, PortDir::Input, AxiWidth::Address, base_addr)?;
                     }
-                    names::port(offset).into_owned()
+                    offset.into_owned()
                 } else {
                     String::new()
                 };
@@ -594,26 +593,18 @@ fn classify_args<'a>(
                 let writes = *dir == StreamDir::Out;
                 let base = arg.port.as_deref().unwrap_or(&arg.name);
                 let width_bytes = data_bytes(&arg.name, *width)?;
-                let mut payload_width_bits = width_bytes * 8;
-                let [data, valid, ready, last] = if hls {
+                let (base, payload_width_bits) = if hls {
                     let suffix = tapa_protocol::stream_ports(writes)[0].suffix;
-                    let mut group = primary(arg, writes, None).ok_or_else(|| {
+                    let group = primary(arg, writes, None).ok_or_else(|| {
                         CosimError::Metadata(format!(
                             "cannot resolve complete HLS FIFO for '{base}{suffix}' in DUT '{}'",
                             spec.top_name
                         ))
                     })?;
-                    claim(group)?;
-                    if writes {
-                        // Writers offer on write, readers on empty_n.
-                        group.swap(1, 2);
-                    } else {
-                        inputs.push((arg, group[0].strip_suffix(suffix).unwrap()));
-                    }
-                    payload_width_bits =
-                        dut.fifo_payload_bits(&spec.top_name, group[0], payload_width_bits)?;
-                    let [data, valid, ready] = group.map(|pin| names::port(pin).into_owned());
-                    [data, valid, ready, String::new()]
+                    claim(&mut claimed, group)?;
+                    let stem = group[0].strip_suffix(suffix).unwrap();
+                    let bits = dut.fifo_payload_bits(&spec.top_name, group[0], width_bytes * 8)?;
+                    (Cow::Owned(stem.to_owned()), bits)
                 } else {
                     // Conditional pins become definite at elaboration.
                     if let Backend::Verilator(header) = backend {
@@ -621,14 +612,11 @@ fn classify_args<'a>(
                             header.pin(name)
                         })?;
                     }
-                    axis_ports(writes).map(|pin| names::signal(base, pin.suffix))
+                    (Cow::Borrowed(base), width_bytes * 8)
                 };
                 let s = StreamArg {
                     host: arg,
-                    data,
-                    valid,
-                    ready,
-                    last,
+                    base,
                     peek: None,
                     width_bytes,
                     payload_width_bits,
@@ -640,23 +628,25 @@ fn classify_args<'a>(
             }
         }
     }
-    // Even an inferred primary owns its pins before any optional peek.
-    primaries.extend(inputs.iter().map(|&(_, base)| (base, false)));
-    let peek = dut.fifo_groups(&pins, &fifos, &primaries);
-    for ((arg, base), stream) in inputs.into_iter().zip(&mut args.inputs) {
-        if let Some(group @ [pin, valid, _]) = peek(arg, false, Some(base)) {
-            claim(group)?;
+    if hls {
+        // Even an inferred primary owns its pins before any optional peek.
+        let suffix = tapa_protocol::ISTREAM_PORTS[0].suffix;
+        let inputs = claimed.iter().filter_map(|pin| pin.strip_suffix(suffix));
+        primaries.extend(inputs.map(|base| (base, false)));
+        let peek = dut.fifo_groups(&pins, &fifos, &primaries);
+        for stream in &mut args.inputs {
+            let Some(group @ [pin, _, _]) = peek(stream.host, false, Some(&stream.base)) else {
+                continue;
+            };
+            claim(&mut claimed, group)?;
             let width = stream.payload_width_bits + 1;
             if dut.width(pin) != Some(width) {
                 return Err(CosimError::Metadata(format!(
-                    "HLS peek port '{pin}' must match the {width}-bit stream port '{base}{}'",
-                    tapa_protocol::ISTREAM_PORTS[0].suffix
+                    "HLS peek port '{pin}' must match the {width}-bit stream port '{}{suffix}'",
+                    stream.base
                 )));
             }
-            stream.peek = Some((
-                names::port(pin).into_owned(),
-                names::port(valid).into_owned(),
-            ));
+            stream.peek = Some(pin.strip_suffix(suffix).unwrap().into());
         }
     }
     args.required_control_width = tapa_protocol::control_register_end(registers)
@@ -777,7 +767,7 @@ impl Backend<'_> {
 struct MmapArg<'a> {
     /// DPI uses the host name. Testbench state uses the argument ID.
     host: &'a ArgSpec,
-    /// Verilog spelling of the direct-offset scalar port (`<name>_offset`,
+    /// Physical name of the direct-offset scalar port (`<name>_offset`,
     /// or `<name>_r` on Vitis HLS 2025.1+ modules).
     offset_port: String,
     /// Unescaped M-AXI bus name. Escaped Verilog includes the pin suffix
@@ -914,12 +904,9 @@ struct ScalarArg {
 struct StreamArg<'a> {
     /// DPI uses the host name. Testbench state uses the argument ID.
     host: &'a ArgSpec,
-    data: String,
-    valid: String,
-    ready: String,
-    last: String,
-    /// The matching data and valid pins of an HLS peek port.
-    peek: Option<(String, String)>,
+    /// All pins of a primary or optional peek share one physical stem.
+    base: Cow<'a, str>,
+    peek: Option<String>,
     /// Payload storage bytes in the host frame, before its EoT/TLAST byte.
     width_bytes: usize,
     /// Exact RTL payload bits, excluding the HLS FIFO's `EoT` bit.
@@ -1021,14 +1008,14 @@ mod tests {
             assert_eq!(args.mmaps[0].host.name, "data");
             assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
             assert_eq!(args.inputs[0].host.name, "a.b");
-            assert_eq!(args.inputs[0].data, "rx_TDATA");
-            assert_eq!(args.outputs[0].data, "sink_TDATA");
             // Both conventional escapes of a.b are themselves queue names.
             let tb = backend
                 .render(&spec, &CosimContext::default(), |tb| {
                     Ok(tb.as_wrapper().to_string())
                 })
                 .unwrap();
+            assert!(tb.contains(".rx_TDATA("));
+            assert!(tb.contains(".sink_TDATA("));
             for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
                 let binding = format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#);
                 assert!(tb.contains(&binding), "{binding}");
@@ -1071,7 +1058,7 @@ mod tests {
         for _ in 0..2 {
             let args = classify(&spec, &Dut::parse(&ports)).unwrap();
             assert!(args.inputs.iter().all(|arg| arg.peek.is_none()));
-            assert_ne!(args.inputs[0].data, args.inputs[1].data);
+            assert_ne!(args.inputs[0].base, args.inputs[1].base);
             spec.args.reverse();
         }
     }
@@ -1093,12 +1080,9 @@ mod tests {
         assert_eq!(args.scalars[0].port, "din_s_r");
         assert_eq!(args.scalars[1].port, "din_peek_dout_r");
         assert_eq!(args.inputs[0].host.name, "din_s");
-        assert_eq!(args.inputs[0].data, "din_s7_dout");
+        assert_eq!(args.inputs[0].base, "din_s7");
         assert_eq!(args.inputs[0].payload_width_bits, 32);
-        assert_eq!(
-            args.inputs[0].peek.as_ref().expect("peek pins").0,
-            "din_peek_dout"
-        );
+        assert_eq!(args.inputs[0].peek.as_deref(), Some("din_peek"));
         let partial = ports.replace(", din_peek_read", "");
         let args = classify(&spec, &Dut::parse(&partial)).unwrap();
         assert_eq!(args.scalars[1].port, "din_peek_dout");

@@ -1,5 +1,4 @@
-use super::{ArgSpec, KernelSpec};
-use std::borrow::Cow;
+use super::{ArgSpec, KernelSpec, Mode};
 use tapa_ir::port::is_ascii_identifier;
 
 /// Reserve the wrapper and its AXI interface together. A packaged child
@@ -46,21 +45,30 @@ pub(super) fn dpi_port(arg: &ArgSpec) -> impl std::fmt::Display + '_ {
     })
 }
 
-pub(super) fn port<'n>(name: impl Into<Cow<'n, str>>) -> Cow<'n, str> {
-    let name = name.into();
-    if is_ascii_identifier(&name) {
-        name
-    } else {
-        Cow::Owned(format!("\\{name} "))
-    }
-}
-
 pub(super) fn axi_prefix(name: &str) -> Option<&str> {
     is_ascii_identifier(name).then_some(name)
 }
 
-pub(super) fn signal(name: &str, suffix: &str) -> String {
-    port([name, suffix].concat()).into_owned()
+pub(super) fn signal<'a>(name: &'a str, suffix: &'a str) -> impl std::fmt::Display + 'a {
+    // Every nonempty protocol suffix starts with an underscore.
+    let stem = if name.is_empty() { suffix } else { name };
+    std::fmt::from_fn(move |f| {
+        if is_ascii_identifier(stem) {
+            write!(f, "{name}{suffix}")
+        } else {
+            write!(f, "\\{name}{suffix} ")
+        }
+    })
+}
+
+/// Data, valid, ready, last. HLS writers offer on write, readers on `empty_n`.
+pub(super) fn stream_pins(mode: &Mode, writes: bool) -> [&'static str; 4] {
+    let [data, status, transfer] = tapa_protocol::stream_ports(writes).map(|pin| pin.suffix);
+    match (mode, writes) {
+        (Mode::Vitis, _) => tapa_protocol::axis_ports(writes).map(|pin| pin.suffix),
+        (Mode::Hls, true) => [data, transfer, status, ""],
+        (Mode::Hls, false) => [data, status, transfer, ""],
+    }
 }
 
 /// The host sees `x_s` for one stream and `x_3` for an array channel.
@@ -77,10 +85,14 @@ mod tests {
 
     #[test]
     fn escapes_verilog_identifiers_using_backslash_syntax() {
-        assert_eq!(port("plain_name"), "plain_name");
-        assert_eq!(port("chan[0]"), "\\chan[0] ");
-        assert_eq!(port("a.b"), "\\a.b ");
-        assert_eq!(port("foo-bar"), "\\foo-bar ");
+        for (name, suffix, expected) in [
+            ("plain_name", "", "plain_name"),
+            ("chan[0]", "_TDATA", "\\chan[0]_TDATA "),
+            ("a.b", "_dout", "\\a.b_dout "),
+            ("foo-bar", "", "\\foo-bar "),
+        ] {
+            assert_eq!(signal(name, suffix).to_string(), expected);
+        }
     }
 
     fn infer_peek_name(name: &str) -> String {
