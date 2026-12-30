@@ -59,22 +59,41 @@ struct Pin<'a> {
     direction: Option<PortDir>,
 }
 
-impl Pin<'_> {
-    fn check(&self, name: &str, dir: PortDir, width: AxiWidth, last: u64) -> Result<()> {
-        let Some(bits) = self.bits else { return Ok(()) };
-        let problem = match (self.direction, width) {
+enum PinWidth {
+    Signal(AxiWidth, u64),
+    Minimum(u32, &'static str),
+    Axis(u32, usize),
+}
+
+impl PinWidth {
+    fn check(self, pin: Option<Pin<'_>>, dir: PortDir) -> Result<()> {
+        let Some(pin) = pin else { return Ok(()) };
+        let Some(bits) = pin.bits else { return Ok(()) };
+        let name = pin.name;
+        let kind = if matches!(self, Self::Axis(..)) {
+            "AXIS pin"
+        } else {
+            "pin"
+        };
+        let problem = match (pin.direction, self) {
             (Some(actual), _) if actual != dir => {
                 format!("has the wrong direction (expected {dir:?})")
             }
-            (_, AxiWidth::Fixed(n)) if bits != n as usize => {
+            (_, Self::Signal(AxiWidth::Fixed(n), _)) if bits != n as usize => {
                 format!("has {bits} bits, expected {n}")
             }
-            (_, AxiWidth::Address) if bits < (last.bit_width() as usize) => {
+            (_, Self::Minimum(n, source)) if bits < n as usize => {
+                format!("has {bits} bits, but {source} needs at least {n}")
+            }
+            (_, Self::Axis(min, max)) if !(min as usize..=max).contains(&bits) => {
+                format!("has {bits} bits, incompatible with the expected {min}-bit signal")
+            }
+            (_, Self::Signal(AxiWidth::Address, last)) if bits < (last.bit_width() as usize) => {
                 format!("has {bits} bits, cannot reach address {last:#x}")
             }
             _ => return Ok(()),
         };
-        Err(CosimError::Metadata(format!("pin '{name}' {problem}")))
+        Err(CosimError::Metadata(format!("{kind} '{name}' {problem}")))
     }
 }
 
@@ -383,29 +402,8 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
         for pin in axis_ports(dir == StreamDir::Out) {
             name.truncate(base.len());
             name.push_str(pin.suffix);
-            // A conditional declaration can also change direction.
-            let Some(Pin {
-                bits: Some(bits),
-                direction,
-                ..
-            }) = dut.pin(&name)
-            else {
-                continue;
-            };
-            if direction.is_some_and(|dir| dir != pin.direction) {
-                return Err(CosimError::Metadata(format!(
-                    "AXIS pin '{name}' has the wrong direction (expected {:?})",
-                    pin.direction
-                )));
-            }
-            let min = pin.width(width) as usize;
             let max = if pin.is_data { capacity } else { 1 };
-            if !(min..=max).contains(&bits) {
-                return Err(CosimError::Metadata(format!(
-                    "AXIS pin '{name}' has {bits} bits, incompatible with the expected \
-                     {min}-bit signal"
-                )));
-            }
+            PinWidth::Axis(pin.width(width), max).check(dut.pin(&name), pin.direction)?;
         }
     }
     if rings != spec.rings.len() {
@@ -527,9 +525,7 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
-            if let Some(pin) = dut.pin(name) {
-                pin.check(name, dir, AxiWidth::Fixed(1), 0)?;
-            }
+            PinWidth::Signal(AxiWidth::Fixed(1), 0).check(dut.pin(name), dir)?;
         }
         claim(claimed, "HLS FIFO pin", pin)
     };
@@ -588,9 +584,8 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
                     } else {
                         Cow::Owned(dut.direct_offset(&arg.name, &pins)?)
                     };
-                    if let Some(pin) = dut.pin(&offset) {
-                        pin.check(&offset, PortDir::Input, AxiWidth::Address, base_addr)?;
-                    }
+                    PinWidth::Signal(AxiWidth::Address, base_addr)
+                        .check(dut.pin(&offset), PortDir::Input)?;
                     offset.into_owned()
                 } else {
                     String::new()
@@ -608,8 +603,12 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
             }
             ArgKind::Scalar { width } => {
                 let registers = required(arg)?;
+                let port = pins.scalar(&arg.name).unwrap_or(&arg.name);
+                if hls {
+                    PinWidth::Minimum(*width, "scalar").check(dut.pin(port), PortDir::Input)?;
+                }
                 args.scalars.push(ScalarArg {
-                    port: pins.scalar(&arg.name).unwrap_or(&arg.name).to_owned(),
+                    port: port.to_owned(),
                     registers,
                     width: (*width).max(1),
                     bytes: normalized_scalar_bytes(
@@ -867,20 +866,15 @@ fn mmap_buses<'a>(args: &'a Arguments<'a>, dut: &Dut, mode: &Mode) -> Result<Vec
             } else {
                 dut.pin(&name)
             };
-            let Some(declared) = source else { continue };
-            declared.check(&name, pin.direction, rule, last)?;
-            if !data || *mode == Mode::Hls {
+            if data && *mode == Mode::Vitis {
+                let needed = pin.width(port.data_width, 0, 0);
+                PinWidth::Minimum(needed, "kernel.xml").check(source, pin.direction)?;
+            } else if let Some(declared) = source {
+                PinWidth::Signal(rule, last).check(source, pin.direction)?;
                 let bits = declared.bits.and_then(|n| u32::try_from(n).ok());
                 widths
                     .observe(declared.name, rule, bits)
                     .map_err(CosimError::Metadata)?;
-            } else if let Some(bits) = declared.bits {
-                let needed = pin.width(port.data_width, 0, 0);
-                if bits < needed as usize {
-                    return Err(CosimError::Metadata(format!(
-                        "pin '{name}' has {bits} bits, but kernel.xml needs at least {needed}"
-                    )));
-                }
             }
         }
         let width = widths.data_width().map_err(CosimError::Metadata)?;
@@ -1097,6 +1091,16 @@ mod tests {
         assert_eq!(args.inputs[0].base, "din_s7");
         assert_eq!(args.inputs[0].payload_width_bits, 32);
         assert_eq!(args.inputs[0].peek.as_deref(), Some("din_peek"));
+
+        let narrow = ports.replace("[31:0]", "[1:0]");
+        let error = classify(&spec, &Dut::parse(&narrow))
+            .err()
+            .expect("truncated scalar");
+        assert!(
+            error.to_string().contains("pin 'din_s_r' has 2 bits"),
+            "{error}"
+        );
+
         let partial = ports.replace(", din_peek_read", "");
         let args = classify(&spec, &Dut::parse(&partial)).unwrap();
         assert_eq!(args.scalars[1].port, "din_peek_dout");

@@ -423,7 +423,10 @@ returns the completed length when the write response arrives.
 
 Both HLS cosimulation testbenches use the same pin resolver. A scalar
 keeps its declared pin when its name merely resembles a memory offset or
-FIFO signal. When a master declares both direct address pins, codegen and
+FIFO signal. A resolved direct scalar pin must be an input wide enough
+for the graph's scalar, including when HLS renamed the pin. Both
+simulators accept extra high bits and leave unresolved ranges to elaboration.
+When a master declares both direct address pins, codegen and
 cosimulation prefer `<bus>_offset` to `<bus>_r`, even on a renamed bus.
 
 Floorplanning and RTL generation project the same upper address inputs
