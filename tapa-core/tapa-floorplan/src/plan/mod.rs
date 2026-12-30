@@ -409,6 +409,22 @@ mod tests {
             2,
             "double scheme, one hop -> 2 stages"
         );
+
+        // A 120-entry queue uses 25 FF at placement. A Double crossing
+        // needs 130 entries in block RAM, freeing room for its 35-bit
+        // Body. The reverse crossing also needs a 10-bit Head and Body.
+        let mut graph = fixtures::design(
+            "Top",
+            &[("P", logic_area(0, 512)), ("C", logic_area(0, 419_465))],
+        );
+        fixtures::connect(&mut graph, "q", ("P", "out"), ("C", "in"), 32, 120);
+        fixtures::connect(&mut graph, "reply", ("C", "out"), ("P", "in"), 7, 4);
+        let mut state = state_for(graph, Target::XilinxHls);
+        state.flow.part_num = Some("xcu280-fsvh2892-2L-e".into());
+        let result = solve(&state, &PlanInputs::default());
+        let tail = result.regions["C_0"].atomic_slot().unwrap();
+        let usage = result.slot_usage[&tail];
+        assert_eq!((usage.ff, usage.bram_18k), (419_520, 1));
     }
 
     fn nested_control_graph() -> tapa_ir::TaskGraph {

@@ -11,7 +11,9 @@ use tapa_ir::floorplan::{handshake_tail_depth, AXI_PIPELINE_DEPTH};
 use tapa_ir::{Area, ControlChannel, PipelineRoute, PipelineScheme, RoutedChannel};
 
 use crate::device::model::{Coor, Device, Resource};
-use crate::graph::floor_graph::{fifo_area, stream_storage_area, DirectedNet, FloorGraph, NetKind};
+use crate::graph::floor_graph::{
+    fifo_area, stream_storage_area, DirectedNet, FloorGraph, NetKind, BLOCK_RAM_MIN_DEPTH,
+};
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
 use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
@@ -99,29 +101,49 @@ fn cross_slot_nets<'g>(
 
 /// The flip-flops each slot may still spend on routed Body registers.
 ///
-/// Deliberately generous: it subtracts the placed usage but not the Head
-/// registers or the routed Tail's growth, whose costs the endpoints already fix
-/// and which no path choice can move. A budget that is too tight would reject
-/// routes that realize fine; one that is merely loose still steers the router
-/// away from slots that are full, and [`route_assignment`] remains the exact
-/// check.
-///
-/// A slot without fabric gets none: no route may leave a Body register there.
-fn register_budgets(
+/// Start with placed usage. Grant extra Body registers only where
+/// crossing storage frees more FF than every Head and Tail can consume.
+fn register_budgets<'a>(
     baseline: &BTreeMap<Cell, Area>,
     device: &Device,
     caps: ExactDseResourceCaps,
-) -> BTreeMap<Cell, u64> {
-    device
-        .slots
-        .iter()
-        .map(|slot| {
-            let cell = (slot.x, slot.y);
-            let capacity = caps.capacity(Resource::Ff, &slot.area);
-            let placed = baseline.get(&cell).map_or(0, |area| area.ff);
-            (cell, capacity.saturating_sub(placed))
-        })
-        .collect()
+    scheme: PipelineScheme,
+    crossings: impl Iterator<Item = (RouteNet, &'a DirectedNet)>,
+) -> RegisterBudget {
+    let mut reserved: BTreeMap<_, _> = baseline.iter().map(|(&slot, a)| (slot, a.ff)).collect();
+    for (net, edge) in crossings {
+        let head = reserved.entry(net.src).or_default();
+        *head = head.saturating_add(u64::from(net.width));
+        let tail = reserved.entry(net.dst).or_default();
+        let amount = if let Some((depth, old)) = edge.kind.storage(net.width) {
+            *tail = tail.saturating_sub(old.ff);
+            // A detour can only grow the Tail. Below the BRAM threshold
+            // reserve the most costly storage shape in flip-flops.
+            let vertical = net.src.1.abs_diff(net.dst.1);
+            let hops = net.src.0.abs_diff(net.dst.0) + vertical;
+            let minimum = match scheme {
+                PipelineScheme::Single => hops - 1,
+                PipelineScheme::Double => 2 * hops,
+                PipelineScheme::SingleHDoubleV => hops - 1 + 2 * vertical,
+            };
+            let shortest = handshake_tail_depth(depth, minimum).unwrap_or(u32::MAX);
+            fifo_area(net.width - 2, shortest.max(BLOCK_RAM_MIN_DEPTH - 1)).ff
+        } else {
+            u64::from(net.width)
+        };
+        *tail = tail.saturating_add(amount);
+    }
+    for slot in &device.slots {
+        let cell = (slot.x, slot.y);
+        let capacity = caps.capacity(Resource::Ff, &slot.area);
+        let placed = baseline.get(&cell).map_or(0, |area| area.ff);
+        let used = reserved.entry(cell).or_default();
+        *used = capacity.saturating_sub(placed.min(*used));
+    }
+    RegisterBudget {
+        scheme,
+        available: reserved,
+    }
 }
 
 /// Replace pre-routing FIFO estimates with generated Head/Body/Tail pipeline
@@ -141,14 +163,10 @@ pub(crate) fn route_assignment(
     // retaining a second list of owners alongside the solver inputs.
     let mut outputs = 0;
     let paths = {
-        let nets = cross_slot_nets(graph, regions).map(|(net, edge)| {
-            outputs += edge.channel_count();
-            net
-        });
-        let budget = RegisterBudget {
-            scheme,
-            available: register_budgets(usage, device, caps),
-        };
+        let crossings =
+            cross_slot_nets(graph, regions).inspect(|(_, edge)| outputs += edge.channel_count());
+        let budget = register_budgets(usage, device, caps, scheme, crossings);
+        let nets = cross_slot_nets(graph, regions).map(|(net, _)| net);
         route_nets(nets, device, Some(&budget), solver, opts)?
     };
     let mut routes = Vec::with_capacity(outputs);
@@ -195,6 +213,15 @@ pub(crate) fn channel_label(channel: &RoutedChannel) -> impl std::fmt::Display +
 }
 
 impl NetKind {
+    /// Logical depth and storage already charged at placement.
+    fn storage(&self, width: u32) -> Option<(u32, Area)> {
+        match *self {
+            Self::Stream { depth, .. } => Some((depth, stream_storage_area(width - 2, depth))),
+            Self::Axi { .. } => Some((AXI_PIPELINE_DEPTH, Area::default())),
+            Self::LaunchReset | Self::Completion => None,
+        }
+    }
+
     /// Charge one directed crossing at its routed width. The router
     /// selects only paths with these endpoints and provides the Body slots.
     fn account(
@@ -203,24 +230,6 @@ impl NetKind {
         RouteNet { src, dst, width }: RouteNet,
         bodies: &[Cell],
     ) -> Result<(), String> {
-        // FIFO construction and compact AXI both include VALID and READY
-        // in addition to a nonempty payload. Control nets have no handshake.
-        // Only a stream has storage already charged to its destination.
-        let storage = match *self {
-            Self::Stream { depth, .. } => {
-                let payload = width - 2;
-                let original = stream_storage_area(payload, depth);
-                let current = usage
-                    .get_mut(&dst)
-                    .ok_or_else(|| format!("missing baseline usage for `{dst:?}`"))?;
-                *current = current.checked_sub(original).ok_or_else(|| {
-                    format!("baseline usage in `{dst:?}` does not contain its FIFO estimate")
-                })?;
-                Some((payload, depth))
-            }
-            Self::Axi { .. } => Some((width - 2, AXI_PIPELINE_DEPTH)),
-            Self::LaunchReset | Self::Completion => None,
-        };
         // A handshake replaces the Tail with storage and qualifies VALID
         // at the Head. Control pipelines use registers at both ends.
         let registers = Area {
@@ -228,11 +237,15 @@ impl NetKind {
             ..Area::default()
         };
         let mut head = registers;
-        let tail = if let Some((payload, depth)) = storage {
+        let tail = if let Some((depth, old)) = self.storage(width) {
+            let current = usage.entry(dst).or_default();
+            *current = current.checked_sub(old).ok_or_else(|| {
+                format!("baseline usage in `{dst:?}` does not contain its FIFO estimate")
+            })?;
             head.lut = 1;
             let level = u32::try_from(bodies.len()).map_err(|_| "Body level exceeds u32")?;
             let depth = handshake_tail_depth(depth, level).ok_or("Tail depth overflows u32")?;
-            fifo_area(payload, depth)
+            fifo_area(width - 2, depth)
         } else {
             registers
         };
@@ -554,7 +567,16 @@ mod tests {
         let baseline = BTreeMap::from([((0, 1), logic_area(0, capacity - 100))]);
 
         let caps = ExactDseResourceCaps::new(0.7, None);
-        let budgets = register_budgets(&baseline, device, caps);
+        let scheme = PipelineScheme::Single;
+        let budgets =
+            |usage| register_budgets(usage, device, caps, scheme, std::iter::empty()).available;
+        let overfull = BTreeMap::from([((0, 1), logic_area(0, capacity + 1))]);
+        assert_eq!(
+            budgets(&overfull)[&(0, 1)],
+            0,
+            "an overfull slot cannot spend more"
+        );
+        let budgets = budgets(&baseline);
 
         assert_eq!(budgets[&(0, 1)], 100, "only what placement left over");
         assert_eq!(
@@ -566,13 +588,6 @@ mod tests {
             budgets.len(),
             device.slots.len(),
             "every slot gets a budget"
-        );
-
-        let overfull = BTreeMap::from([((0, 1), logic_area(0, capacity + 1))]);
-        assert_eq!(
-            register_budgets(&overfull, device, caps)[&(0, 1)],
-            0,
-            "a slot already past its derating offers nothing, it does not wrap",
         );
     }
 

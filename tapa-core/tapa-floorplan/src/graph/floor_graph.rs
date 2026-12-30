@@ -246,6 +246,8 @@ pub fn fifo_area(width: u32, depth: u32) -> Area {
     }
 }
 
+pub(crate) const BLOCK_RAM_MIN_DEPTH: u32 = 128;
+
 /// Analytic area of `depth` x `width` storage outside URAM.
 ///
 /// Depth `< 128` infers SRL/distributed RAM; deeper infers block RAM. Frame
@@ -256,7 +258,7 @@ pub fn fifo_area(width: u32, depth: u32) -> Area {
 pub(crate) fn ram_area(width: u32, depth: u32) -> Area {
     let width = u64::from(width);
     let depth = u64::from(depth);
-    if depth < 128 {
+    if depth < u64::from(BLOCK_RAM_MIN_DEPTH) {
         let log_term = 3 * u64::from(depth.max(1).ilog2());
         // lut_ram = floor(width·((depth-1)/16 + 1)) = width + width·(depth-1)/16
         let lut_ram = width + width * depth.saturating_sub(1) / 16;

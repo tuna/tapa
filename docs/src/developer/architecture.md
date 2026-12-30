@@ -302,7 +302,10 @@ source.
 `route_nets` takes `RouteNet` values in solver order. Nets with the same
 directed endpoints share the candidate paths. `RegisterBudget` pairs the
 available flip-flops per slot with a `PipelineScheme`. Each scheme gives
-the number of Body registers in each slot for one bit of the net. The
+the number of Body registers in each slot for one bit of the net. If even
+the shortest route moves a FIFO into block memory, the planner can use
+the freed flip-flops for Body registers. It reserves enough of these
+savings for every Head and Tail in the slot before doing so. The
 router and the published plan use that same count. The planner charges
 each crossing at its directed width before writing the separate Launch
 and Reset paths to the saved plan.
