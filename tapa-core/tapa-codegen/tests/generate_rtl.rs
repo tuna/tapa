@@ -3004,6 +3004,17 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
     rtl_file(&generate_manifest(&state), "top.v")
         .assert_contains(&[".m_axi_mem_ARADDR(m_axi_chan_0_ARADDR)"])
         .assert_excludes(&["async_mmap #(", ".m_axi_ARADDR(m_axi_chan_0_ARADDR)"]);
+
+    // A stale source shape would select indexed AXI pins on an unindexed master.
+    let mut edited = flattened(state);
+    let port = &mut edited.design.tasks.get_mut("copy").unwrap().ports[0];
+    port.chan_count = Some(2);
+    port.chan_size = Some(1024);
+    let error = ["tasks.copy.ports[0].chan_size", "only an hmap"];
+    reject(&edited, None, &error);
+    let flat = &mut edited.flat_projection.as_mut().unwrap().flat;
+    flat.tasks.remove("copy");
+    reject(&edited, None, &error);
 }
 
 #[test]

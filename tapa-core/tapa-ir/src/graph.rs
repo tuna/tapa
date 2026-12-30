@@ -668,8 +668,8 @@ impl TaskGraph {
     /// validation. An explicit stack keeps deep hierarchies off the call stack.
     ///
     /// The returned endpoints can wire the physical hierarchy using the
-    /// supplied source declarations. A flat projection still checks its own
-    /// declarations. Pass `None` to request summaries alone.
+    /// supplied source declarations. Both source and projected interfaces
+    /// must have valid channel shapes. Pass `None` for summaries alone.
     ///
     /// # Errors
     /// Returns the callback's first error or reports a hierarchy cycle, a leaf
@@ -696,9 +696,26 @@ impl TaskGraph {
         let definitions = &self.tasks;
         let mut forwarded = ForwardedPorts::new(self, declarations);
         let indexed = forwarded.index();
+        let originals = declarations
+            .filter(|_| indexed.is_none())
+            .and_then(|d| d.tasks);
         let tasks = self.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
-            for (index, port) in task.ports.iter().enumerate() {
-                port.validate_channels(name, index)?;
+            let check = |key: &str, body: &Task| {
+                body.ports
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(i, port)| port.validate_channels(key, i))
+            };
+            check(name, task)?;
+            if let Some(source) = originals {
+                // Wiring also uses source ports, even for a child whose body
+                // is absent from a partial projection and gets no callback.
+                let missing = task.children().filter(|n| !definitions.contains_key(*n));
+                for key in std::iter::once(name).chain(missing.map(String::as_str)) {
+                    if let Some(body) = source.get(key) {
+                        check(key, body)?;
+                    }
+                }
             }
             let result = summarize(name, task, children)?;
             let mut ports = PortDeclarations::default();

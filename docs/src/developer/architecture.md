@@ -330,7 +330,8 @@ Pass `None` for summaries alone. With `Some(&declarations)`, call
 `ports.fifo_bindings(owner)` to resolve a checked caller. The table
 borrows the source index and the physical graph together. A flat
 projection's frame declaration takes precedence. Either graph can
-supply a missing declaration.
+supply a missing declaration. Each reachable interface must have a
+valid channel shape in both graphs when present.
 
 Upper ports, child connections and FIFO storage use the same terminal
 port for each forwarded lane. `ports.rings()` uses those records when
