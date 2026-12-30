@@ -611,7 +611,9 @@ one bit per byte. Inputs transfer complete elements regardless of
 drives all bits high on outputs, including the last beat of a PLIO.
 An AXIS adapter owns the entire element stream. An extra header pin
 named `q_dout` or `q_empty_n` cannot also drive the stream connected
-to `q_TDATA`.
+to `q_TDATA`. A direct scalar cannot also use a pin that carries AXIS
+traffic. A scalar called `q_TVALID` can use its own AXI-Lite register
+while the adapter consumes the physical `q_TVALID` pin.
 Two external streams cannot share an HLS FIFO pin or an AXIS group.
 This check includes streams bound directly through an RTL header.
 Code generation reports a missing or shared pin by name, including
@@ -824,9 +826,11 @@ takes the port width. To require a physical port, its direction and width
 must match. The range must be identical or resolve to the same bit count.
 For internal wires only a proven width difference prevents reuse.
 Use `MutableModule::declarations()` to add ports, signals, instances
-and logic. Its exclusive borrow keeps names stable. `require_wire`
-returns the optional synthesis attribute for editing after the width
-and storage checks pass. Rename or remove declarations between batches.
+and logic. Its exclusive borrow keeps names stable. `claim_pin` reserves
+one Verilog identifier for one connection in the batch. The declaration
+can come before or after the claim. `require_wire` returns the optional
+synthesis attribute for editing after the width and storage checks pass.
+Rename or remove declarations between batches.
 The next index sees those changes. In both ANSI and body port declarations,
 `MutableModule::from_parsed` keeps inline storage, including procedural
 `output bit` ports and the pull-down on `tri0`. ANSI inputs retain their

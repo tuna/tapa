@@ -950,6 +950,19 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
         let state = prepare(prog.clone(), &[&missing, &worker]);
         reject(&state, None, &["AXIS", pin]);
     }
+    // A direct scalar cannot take the adapter's valid signal. The same
+    // argument on AXI-Lite has an independent register.
+    let mut alias = prog.clone();
+    let parent = alias.tasks.get_mut("top").unwrap();
+    parent.ports[2].name = "a_TVALID".into();
+    let child = &mut parent.tasks.get_mut("worker").unwrap()[0];
+    child.args.get_mut("c_write").unwrap().arg = tapa_ir::ArgSource::Name("a_TVALID".into());
+    let state = prepare(alias.clone(), &[top, &worker]);
+    reject(&state, None, &["duplicate port name", "a_TVALID"]);
+    let axi = top.replace("input wire c_write,", "input wire s_axi_control_AWVALID,");
+    rtl_file(&run_manifest(alias, &[&axi, &worker]), "top.v")
+        .assert_contains(&[".__tapa_i0_c_write_arg_in(__tapa_reg_a_TVALID)"]);
+
     let manifest = run_manifest(prog, &[top, &worker]);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[

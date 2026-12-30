@@ -8,6 +8,7 @@
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 
 use crate::builder::{Expr, ModuleInstance, NamedArg};
 use crate::error::BuilderError;
@@ -38,8 +39,10 @@ pub struct MutableModule {
 /// A port and a signal can share a name. Keep the first of each kind.
 #[derive(Default)]
 struct Positions {
-    port: Option<usize>,
-    signal: Option<usize>,
+    // One-based indices leave room for the claim without widening the table.
+    port: Option<NonZeroUsize>,
+    signal: Option<NonZeroUsize>,
+    claimed: bool,
 }
 
 /// An append-only view of one module's declarations. Borrowing the module
@@ -89,6 +92,21 @@ impl Declarations<'_> {
             .is_some_and(|p| p.port.is_some())
     }
 
+    /// Reserve a pin name for one connection in this batch. A declaration
+    /// may precede or follow that connection without consuming the claim.
+    pub fn claim_pin(&mut self, name: &str) -> Result<(), BuilderError> {
+        let key = checked_name(name)?;
+        let owner = match self.names.get_mut(key) {
+            Some(owner) => owner,
+            None => self.names.entry(key.into()).or_default(),
+        };
+        if owner.claimed {
+            return Err(BuilderError::DuplicatePort(key.into()));
+        }
+        owner.claimed = true;
+        Ok(())
+    }
+
     /// Add a port, rejecting duplicates.
     pub fn add_port(&mut self, port: Port) -> Result<(), BuilderError> {
         self.declare_port(port, false)
@@ -110,13 +128,13 @@ impl Declarations<'_> {
         let widths = &self.widths;
         let width = port.width.as_ref();
         if let Some(i) = position.signal {
-            let signal = &self.signals[i];
+            let signal = &self.signals[i.get() - 1];
             if !widths.storage_matches(width, signal).unwrap_or(!reuse) {
                 return Err(conflict(self.name, signal, &port));
             }
         }
         if let Some(i) = position.port {
-            let existing = &self.ports[i];
+            let existing = &self.ports[i.get() - 1];
             if existing.direction != port.direction
                 || widths.same(existing.width.as_ref(), width) != Some(true)
             {
@@ -124,7 +142,7 @@ impl Declarations<'_> {
             }
             return Ok(());
         }
-        position.port = Some(self.ports.len());
+        position.port = NonZeroUsize::new(self.ports.len() + 1);
         self.ports.push(port);
         Ok(())
     }
@@ -154,22 +172,22 @@ impl Declarations<'_> {
         let widths = &self.widths;
         let width = signal.width.as_ref();
         if let Some(i) = position.port {
-            let port = &self.ports[i];
+            let port = &self.ports[i.get() - 1];
             if widths.storage_matches(port.width.as_ref(), &signal) == Some(false) {
                 return Err(conflict(self.name, port, &signal));
             }
         }
         if let Some(index) = position.signal {
-            let existing = &self.signals[index];
+            let existing = &self.signals[index.get() - 1];
             if existing.kind != signal.kind
                 || widths.same(existing.width.as_ref(), width) == Some(false)
             {
                 return Err(conflict(self.name, existing, &signal));
             }
-            return Ok(&mut self.signals[index]);
+            return Ok(&mut self.signals[index.get() - 1]);
         }
         self.syntax.remove(key);
-        position.signal = Some(self.signals.len());
+        position.signal = NonZeroUsize::new(self.signals.len() + 1);
         Ok(self.signals.push_mut(signal))
     }
 
@@ -290,10 +308,10 @@ impl MutableModule {
         let mut names = HashMap::<Box<str>, Positions>::with_capacity(ports.len() + signals.len());
         // Reverse insertion retains the first declaration in each namespace.
         for (i, p) in ports.iter().enumerate().rev() {
-            names.entry(identifier(&p.name).into()).or_default().port = Some(i);
+            names.entry(identifier(&p.name).into()).or_default().port = NonZeroUsize::new(i + 1);
         }
         for (i, s) in signals.iter().enumerate().rev() {
-            names.entry(identifier(&s.name).into()).or_default().signal = Some(i);
+            names.entry(identifier(&s.name).into()).or_default().signal = NonZeroUsize::new(i + 1);
         }
         Declarations {
             name: &self.inner.name,
@@ -472,6 +490,7 @@ mod tests {
         // A fresh port and its storage can coexist. An escaped spelling
         // of either must still find the first declaration in the batch.
         assert!(matches!(pins.add_signal(reg("")), Err(EmptyName)));
+        pins.claim_pin("flag").unwrap();
         pins.add_port(port("flag")).unwrap();
         pins.add_signal(reg(r"\flag ")).unwrap();
         assert!(matches!(
@@ -483,12 +502,14 @@ mod tests {
             Err(DuplicateSignal(_))
         ));
         pins.require_port(port("flag")).unwrap();
+        assert!(matches!(pins.claim_pin(r"\flag "), Err(DuplicatePort(_))));
         pins.require_wire("flag", 1).unwrap_err();
 
         pins.add_instance(ModuleInstance::new("Child", "child").with_ports(vec![
             PortArg::signal("enable", "flag"),
             PortArg::signal(r"\enable ", "ap_clk"),
         ]));
+        mm.declarations().claim_pin("flag").unwrap();
         assert!(matches!(mm.emit(), Err(DuplicatePort(_))));
         let mut parent = mutable("module Parent(); endmodule");
         parent

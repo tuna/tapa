@@ -1,7 +1,6 @@
 //! FIFO instantiation and connection.
 
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::error::CodegenError;
 use crate::rtl_state::routing_id_bits;
@@ -20,7 +19,6 @@ use tapa_protocol::{
     axis_ports, stream_ports, stream_signals, PortDir, StreamPort, ISTREAM_PORTS, OSTREAM_PORTS,
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, ParamArg, PortArg};
-use tapa_rtl::module::identifier;
 use tapa_rtl::mutation::Declarations;
 use tapa_rtl::port::{
     Direction::{Input, Output},
@@ -156,6 +154,7 @@ fn axis_adapter(
         let value = if plio && input && pin.suffix == "_TLAST" {
             Expr::lit("1'b0")
         } else {
+            mm.claim_pin(&wire)?;
             Expr::ident(wire)
         };
         let pin = format!("{axis_side}_axis{}", pin.suffix.to_ascii_lowercase());
@@ -172,6 +171,7 @@ fn axis_adapter(
     } else if plio || mm.has_port(&keep) {
         // Every byte of a PLIO beat belongs to the element, including at TLAST.
         mm.require_port(Port::new(&keep, Output, Width::bits(bytes)))?;
+        mm.claim_pin(&keep)?;
         mm.drive(
             keep,
             Expr::lit(format!("{bytes}'b{}", "1".repeat(bytes as usize))),
@@ -216,7 +216,6 @@ pub(super) fn instantiate_fifos(
     let floorplanned = modules.floorplan.is_some();
     let mut adapters = Vec::new();
     let mut wires = Vec::new();
-    let mut claimed = HashSet::new();
     let task = &modules.graph.tasks[task_name];
     let placed = if let Some(plan) = &aliases.floorplan {
         let mut banks = task.frame_storage_aliases(&aliases.bindings);
@@ -277,14 +276,16 @@ pub(super) fn instantiate_fifos(
                 }
             }
         }
-        if !ring && fifo.definition.depth.is_none() {
+        // Direct child binding already claimed any implicit external pins.
+        if !ring
+            && fifo.definition.depth.is_none()
+            && (private.is_some() || task.fifos.contains_key(name))
+        {
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
                 &mut wires,
-                &mut claimed,
                 (name, private),
                 fifo,
-                task,
                 aliases,
             )?);
         }
@@ -363,36 +364,13 @@ pub(super) fn stream_wires<'a>(
 
 /// Resolve the element side of a depthless stream. An AXIS adapter
 /// owns its private bundle. Native HLS binds each pin independently.
-fn connect_external<'a>(
-    module: Option<(&mut Declarations<'_>, &ModulePorts<'a>)>,
+fn connect_external(
+    module: Option<(&mut Declarations<'_>, &ModulePorts<'_>)>,
     wires: &mut Vec<(String, u32)>,
-    claimed: &mut HashSet<Cow<'a, str>>,
     (name, private): (&str, Option<&PrivateStream>),
     fifo: &FifoBindings<'_>,
-    task: &tapa_ir::Task,
     aliases: &super::WireNames,
 ) -> Result<Option<ModuleInstance>, CodegenError> {
-    // An AXIS adapter claims the complete group by its data pin.
-    let mut claim = |pin| match claimed.replace(pin) {
-        Some(used) => Err(tapa_rtl::BuilderError::DuplicatePort(used.into_owned())),
-        None => Ok(()),
-    };
-    if private.is_none() && !task.fifos.contains_key(name) {
-        // The children have checked these pins directly. A physical graph
-        // with no parent declaration may expose either or both directions.
-        if let Some((_, source)) = module {
-            for binding in [fifo.producer, fifo.consumer].into_iter().flatten() {
-                let pins = stream_ports(binding.argument.cat.is_output_stream());
-                for pin in pins
-                    .iter()
-                    .filter_map(|p| source.stream(name, p.suffix, false))
-                {
-                    claim(Cow::Borrowed(identifier(&pin.name)))?;
-                }
-            }
-        }
-        return Ok(None);
-    }
     let missing = || CodegenError::FifoWidthUnresolved(name.to_owned());
     let port = fifo.port.ok_or_else(missing)?;
     let Some((mm, source)) = module else {
@@ -406,7 +384,6 @@ fn connect_external<'a>(
         if port.chan_count.is_some() {
             physical = source.controls.axis_alias(&physical).unwrap_or(physical);
         }
-        claim(Cow::Owned(format!("{physical}_TDATA")))?;
         let bundle = private.ok_or_else(missing)?;
         let base = bundle.stream.as_str();
         wires.extend(stream_wires(base, bundle.width, stream_ports(!input)));
@@ -420,7 +397,9 @@ fn connect_external<'a>(
     let mut physical = [""; ISTREAM_PORTS.len()];
     for (pin, slot) in stream_ports(!input).iter().zip(&mut physical) {
         let p = source.required_stream_pin(name, pin.suffix)?;
-        claim(Cow::Borrowed(identifier(&p.name)))?;
+        if private.is_some() || fifo.producer.is_none() && fifo.consumer.is_none() {
+            mm.claim_pin(&p.name)?;
+        }
         *slot = &p.name;
         mm.require_port(Port::new(
             &p.name,

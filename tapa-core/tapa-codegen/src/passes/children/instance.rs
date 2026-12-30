@@ -1,6 +1,7 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
@@ -30,7 +31,7 @@ pub(super) struct ChildInstance<'a, 'rtl> {
     pub pipelines: &'a HashMap<&'a str, &'a str>,
 }
 
-impl ChildInstance<'_, '_> {
+impl<'rtl> ChildInstance<'_, 'rtl> {
     pub(super) fn build(
         &self,
         parent: &mut Declarations<'_>,
@@ -50,7 +51,7 @@ impl ChildInstance<'_, '_> {
                 if arg.cat.is_mmap_like() {
                     self.connect_memory(parent, &mut ports, port, wire, &bridge_reset)?;
                 } else {
-                    self.connect_stream(&mut ports, port, wire, arg.cat)?;
+                    self.connect_stream(parent, &mut ports, port, wire, arg.cat)?;
                 }
             }
         }
@@ -59,6 +60,7 @@ impl ChildInstance<'_, '_> {
 
     fn connect_stream(
         &self,
+        module: &mut Declarations<'_>,
         port_args: &mut Vec<PortArg>,
         child: &str,
         parent: &str,
@@ -123,7 +125,7 @@ impl ChildInstance<'_, '_> {
             } else {
                 Some(1)
             };
-            let mut bind = |module: Option<&ModulePorts<'_>>, name: &str, peek: bool| {
+            let mut bind = |module: Option<&ModulePorts<'rtl>>, name: &str, peek: bool| {
                 let Some(module) = module else {
                     return Ok(None);
                 };
@@ -136,17 +138,23 @@ impl ChildInstance<'_, '_> {
                     module.required_stream_pin(name, suffix)?
                 };
                 width = module.check_pin(p, pin.direction, width, false)?.or(width);
-                Ok(Some(p.name.clone()))
+                Ok(Some(p.name.as_str()))
             };
-            let signal = bind(source, parent, false)?
-                .unwrap_or_else(|| format!("{}{suffix}", rtl_array_name(parent)));
-            let port = bind(self.ports, child, false)?
-                .unwrap_or_else(|| stream_port_name(&rtl_array_name(child), suffix));
-            port_args.push(PortArg::signal(port, &signal));
+            let signal = if let Some(pin) = bind(source, parent, false)? {
+                module.claim_pin(pin)?;
+                Cow::Borrowed(pin)
+            } else {
+                Cow::Owned(format!("{}{suffix}", rtl_array_name(parent)))
+            };
+            let port = bind(self.ports, child, false)?.map_or_else(
+                || stream_port_name(&rtl_array_name(child), suffix),
+                str::to_owned,
+            );
+            port_args.push(PortArg::signal(port, signal.as_ref()));
             if !output && pin.direction == PortDir::Input {
                 if let Some(port) = bind(self.ports, child, true)? {
                     let peek =
-                        bind(source.filter(|_| !self.wires.top), parent, true)?.unwrap_or(signal);
+                        bind(source.filter(|_| !self.wires.top), parent, true)?.unwrap_or(&signal);
                     port_args.push(PortArg::signal(port, peek));
                 }
             }

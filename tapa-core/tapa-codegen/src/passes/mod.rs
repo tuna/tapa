@@ -61,18 +61,6 @@ fn plan_children<'a>(
 
     let source = interfaces.get(task_name);
     let control_s_axi = top && interfaces.control_s_axi;
-    // A subscript can lower to another scalar's name. Reserve physical
-    // inputs independently of the child instance namespace.
-    if let Some(ports) = source {
-        let mut inputs = std::collections::HashSet::new();
-        let module = (!control_s_axi).then_some(ports);
-        for port in task.ports.iter().filter(|p| p.cat.is_scalar()) {
-            let pin = ModulePorts::scalar_name(module, (&port.name).into());
-            if let Some(pin) = inputs.replace(pin) {
-                return Err(tapa_rtl::BuilderError::DuplicatePort(pin.into_owned()).into());
-            }
-        }
-    }
     let bindings = views.fifo_bindings(task_name)?;
     if let Some(projection) = interfaces.projection.filter(|_| top) {
         for scope in &projection.occurrences {
@@ -306,6 +294,12 @@ pub fn instrument_task<'g>(
         } else {
             frames::thread_views(module, task, source, &wires.bindings)?
         };
+        // The AXI-Lite slave checks its own named argument list.
+        if !wires.control_s_axi {
+            for port in task.ports.iter().filter(|p| p.cat.is_scalar()) {
+                pins.claim_pin(&ModulePorts::scalar_name(Some(source), (&port.name).into()))?;
+            }
+        }
         let attribute = pins.require_wire(HANDSHAKE_RST, 1)?;
         let reset_n = if let Some(plan) = &distributed {
             // Replicate the distributed fabric reset driver locally in each SLR.
