@@ -499,6 +499,7 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         endmodule",
     );
     assert_eq!(spec.rings, [(1, source)]);
+    assert!(!spec.ring_shell);
     let [HostTask::Inline { .. }, HostTask::Pl { .. }, HostTask::Aie { streams, .. }] =
         spec.host_tasks.as_slice()
     else {

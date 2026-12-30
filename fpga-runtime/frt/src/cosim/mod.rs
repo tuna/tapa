@@ -481,10 +481,14 @@ impl Device for CosimDevice {
     }
 
     fn visit_host_streams(&self, visit: &mut StreamVisitor<'_>) {
-        // Index each frame or count PLIO once, including for a resumed
-        // simulation where there are no live ring pumps.
-        let mut plios = HashMap::with_capacity(self.spec.rings.len());
-        for (arg, ring) in &self.spec.rings {
+        // A PL top can use the same names for unrelated crossings.
+        let rings = if self.spec.ring_shell {
+            self.spec.rings.as_slice()
+        } else {
+            &[]
+        };
+        let mut plios = HashMap::with_capacity(rings.len());
+        for (arg, ring) in rings {
             let binding = |count| HostRing {
                 arg: *arg,
                 count,
@@ -1025,6 +1029,25 @@ mod tests {
             arg.register = frt_cosim::metadata::Register::Decoded(offset);
             spec.args.push(arg);
         }
+    }
+
+    #[test]
+    fn only_the_ring_shell_owns_frame_and_count_plios() {
+        let mut spec = output_ring();
+        spec.args.truncate(1);
+        spec.args.push(stream32(1, "buf0_plio", StreamDir::In, 2));
+        spec.args.push(stream32(2, "buf0_count", StreamDir::In, 2));
+        append_controls(&mut spec, "");
+        let bindings = |spec| {
+            let mut ports = Vec::new();
+            device(spec, 0.0).visit_host_streams(&mut |_, _, _, ring| {
+                ports.push(ring.map(|r| (r.arg, r.count, r.frame)));
+            });
+            ports
+        };
+        assert_eq!(bindings(spec.clone()), [None, None]);
+        spec.ring_shell = true;
+        assert_eq!(bindings(spec), [Some((0, false, 4)), Some((0, true, 4))]);
     }
 
     /// A complete triple of user scalars can precede the generated controls.

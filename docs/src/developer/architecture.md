@@ -1829,8 +1829,9 @@ A stalled read holds its offered data even across concurrent writes.
 
 Both runtimes check scalar and memory bindings against the argument kind
 before changing device state. When opening an XO, fast cosimulation
-resolves each frame ring to its argument ID. The ring pump and the PLIO
-bindings for data and frame counts use that ID throughout the run.
+resolves each frame ring to its argument ID. Only an AI Engine top has
+a PL shell that binds data and frame-count PLIOs to those IDs. A PL top
+can use the same stream names for independent crossings.
 [`frt/src/ring.rs`](https://github.com/tuna/tapa/blob/main/fpga-runtime/frt/src/ring.rs)
 owns each pump and joins it before releasing the mapping.
 An input pump fills its next frame before waiting for a free slot. An

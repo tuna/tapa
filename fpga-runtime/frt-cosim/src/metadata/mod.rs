@@ -193,6 +193,8 @@ pub struct KernelSpec {
     pub host_tasks: Vec<tapa_ir::HostTask>,
     /// The top's frame rings in device memory, in kernel argument ID order.
     pub rings: Vec<(u32, tapa_ir::Ring)>,
+    /// The PL kernel connects the rings of an AI Engine top to PLIOs.
+    pub ring_shell: bool,
 }
 
 impl KernelSpec {
@@ -209,6 +211,7 @@ impl KernelSpec {
             xci_files: Vec::new(),
             host_tasks: Vec::new(),
             rings: Vec::new(),
+            ring_shell: false,
         }
     }
 
@@ -273,6 +276,7 @@ impl KernelSpec {
         let (partition, pl) = tapa_ir::AiePartition::split(&state.graph, tapa_ir::TopFrames::Rings)
             .map_err(|e| CosimError::Metadata(e.0))?;
         if let Some(partition) = partition {
+            self.ring_shell = partition.has_rings();
             self.host_tasks = partition
                 .host_tasks(&state.graph)
                 .map_err(|e| CosimError::Metadata(e.0))?;
