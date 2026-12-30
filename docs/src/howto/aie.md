@@ -1063,7 +1063,9 @@ PL before starting the kernel. It writes core-disable after completion.
 call is used. Each write reaches only the tile it names. The graph assigns
 each tile a unique five-bit packet ID for writes and another for replies.
 The same ID may occur in both directions. `tapa pack` checks these assignments
-in the compiled graph's reports and builds the controller's routing table.
+in the compiled graph's reports. It resolves the reset sequence to packet
+IDs at build time. The controller uses the full 32-bit tile key to route
+each write from the host.
 Each kernel's stack and its iteration count stay on the kernel's tile.
 FRT requires single-buffered RTPs and rejects a runtime parameter or
 iteration count outside the kernels' tiles. Each tile address must fit in
