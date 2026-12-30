@@ -149,9 +149,15 @@ class async_mmap {
     auto stop = std::make_shared<std::atomic<bool>>(false);
     internal::submit(/*detach=*/true, [server = *this, stop]() mutable {
       server.run(stop.get());
+      stop->store(false, std::memory_order_release);
     });
     use(*this);
+    // A final zero-length request has no data or acknowledgment to wait for.
+    while (!read_addr.get_queue().empty() || !write_addr.get_queue().empty())
+      internal::yield("draining memory requests");
     stop->store(true, std::memory_order_release);
+    while (stop->load(std::memory_order_acquire))
+      internal::yield("stopping memory server");
   }
 
  private:

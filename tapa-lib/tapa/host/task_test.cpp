@@ -128,6 +128,34 @@ TEST(HybridBindings, MissingOrStaleOwnershipStopsBeforeScheduling) {
                "async_mmap parameter 1");
 }
 
+TEST(HybridBindings, TemporaryMemoryRetiresBeforeReuse) {
+  tapa_testing::ScopedSetEnv env("TAPA_CONCURRENCY", "1");
+  int word = 0;
+  auto mem = async_mmap<int>::unscheduled({&word, 1});
+  task().invoke([&] {
+    mem.serve_while([](auto& port) {
+      // Yield twice to suspend the server between its two address polls.
+      EXPECT_TRUE(port.read_data.empty());
+      EXPECT_TRUE(port.read_data.empty());
+    });
+    mem.serve_while([](auto& port) {
+      port.write_addr.write(0);
+      port.write_data.write(17);
+      // A stale server could consume the write and exit before responding.
+      const auto end =
+          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (port.write_resp.empty())
+        ASSERT_LT(std::chrono::steady_clock::now(), end);
+      EXPECT_EQ(port.write_resp.read(), 0);
+      port.read_addr.write({0, 0});
+      port.write_addr.write({0, 0});
+    });
+    for (const auto* port : {&mem.read_addr, &mem.write_addr})
+      EXPECT_TRUE(internal::stream_access::use(*port, false).queue->empty());
+  });
+  EXPECT_EQ(word, 17);
+}
+
 TEST(HybridBindings, IndependentFabricsRunWithoutBoundaryStreams) {
   // The AI Engine has no external I/O in this graph. Substitute a process
   // that completes immediately and observe the independent PL call.

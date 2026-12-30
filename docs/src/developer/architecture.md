@@ -2274,6 +2274,9 @@ inlined ports.
 Each recorded `async_mmap` has one binding at its parameter index.
 An AI Engine memory crossing takes that binding once.
 The remaining bindings start host memory servers with their tasks.
+When a PL memory mover runs in software, it uses a temporary host
+server. The mover waits for the server to consume even zero-length
+requests and stop polling before it releases the channels.
 
 The host checks call and stream counts before scheduling. Stream labels
 remain available for logging. When a task yields, the worker suspends
