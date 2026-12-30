@@ -120,9 +120,6 @@ class type_erased_queue {
     return full() ? "full" : nullptr;
   }
 
-  // Pops up to `n` elements and logs them as leftovers.
-  virtual void log_leftovers(int n) = 0;
-
   struct LogContext {
     static std::unique_ptr<LogContext> New(std::string_view name);
     std::ofstream ofs;
@@ -152,7 +149,8 @@ class type_erased_queue {
   // `log_name` names the log file, `<log_name>.txt` (see `LogContext`).
   type_erased_queue(const std::string& name, const std::string& log_name);
 
-  void check_leftover();
+  int begin_leftover_report() const;
+  static void report_truncated();
 
   template <typename T>
   void maybe_log(const T& elem) {
@@ -196,14 +194,17 @@ class base_queue : public type_erased_queue,
     if (auto copy = pops_.lock()) copy->push(elem);
   }
 
-  void log_leftovers(int n) final override {
-    for (int i = 0; i < n && !this->empty(); ++i) {
-      LOG(WARNING) << "channel '" << this->name
-                   << "' leftover: " << this->pop();
-    }
+  void check_leftover() {
+    if (!empty()) report_leftover();
   }
 
  private:
+  [[gnu::cold]] void report_leftover() {
+    for (int n = begin_leftover_report(); n > 0 && !empty(); --n)
+      LOG(WARNING) << "channel '" << name << "' leftover: " << pop();
+    if (!empty()) report_truncated();
+  }
+
   // The run owns the copies. A feedback queue can supply both endpoints.
   std::weak_ptr<stream_copy<T>> pushes_, pops_;
 };
@@ -383,24 +384,15 @@ inline constexpr bool has_ostream_overload<
     T, std::void_t<decltype(std::declval<std::ostream&>()
                             << std::declval<const T&>())>> = true;
 
+void log_record(std::ostream& os, const volatile void* data, size_t size);
+
 template <typename T>
 std::ostream& operator<<(std::ostream& os, const elem_t<T>& elem) {
   if (elem.eot) return os;
   if constexpr (has_ostream_overload<T>) {
     os << elem.val;
   } else {
-    // A by-value copy can change the record or lose its padding.
-    using Byte =
-        std::conditional_t<std::is_volatile_v<std::remove_reference_t<T>>,
-                           volatile unsigned char, unsigned char>;
-    const auto* bytes = reinterpret_cast<const Byte*>(std::addressof(elem.val));
-    auto flags = os.flags();
-    os << "0x" << std::hex;
-    for (size_t i = 0; i < sizeof(T); ++i) {
-      os << std::setfill('0') << std::setw(2)
-         << static_cast<unsigned>(bytes[i]);
-    }
-    os.flags(flags);
+    ::tapa::internal::log_record(os, std::addressof(elem.val), sizeof(T));
   }
   return os;
 }

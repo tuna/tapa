@@ -8,6 +8,7 @@
 #include <cstdlib>
 
 #include <array>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <string>
@@ -17,11 +18,14 @@
 
 namespace tapa {
 namespace internal {
-namespace {
 
 constexpr char kLeftoverLogCountEnvVar[] = "TAPA_STREAM_LEFTOVER_LOG_COUNT";
 
-int GetLeftoverLogCount() {
+int type_erased_queue::begin_leftover_report() const {
+  LOG(WARNING)
+      << "channel '" << name
+      << "' destroyed with leftover elements; hardware behavior may be "
+         "unexpected in consecutive invocations";
   constexpr int kDefault = 10;
   if (const char* env = getenv(kLeftoverLogCountEnvVar); env != nullptr) {
     // Some supported libstdc++ versions lack integer from_chars. Accept
@@ -42,7 +46,9 @@ int GetLeftoverLogCount() {
   return kDefault;
 }
 
-}  // namespace
+void type_erased_queue::report_truncated() {
+  LOG(WARNING) << "Set " << kLeftoverLogCountEnvVar << " to log more leftovers";
+}
 
 shared_queue_storage::shared_queue_storage(uint64_t depth, uint32_t bytes) {
   CHECK_LE(depth, std::numeric_limits<uint32_t>::max())
@@ -86,18 +92,14 @@ type_erased_queue::type_erased_queue(const std::string& name,
                                      const std::string& log_name)
     : name(name), log(LogContext::New(log_name)) {}
 
-void type_erased_queue::check_leftover() {
-  if (!this->empty()) {
-    LOG(WARNING)
-        << "channel '" << this->name
-        << "' destroyed with leftover elements; hardware behavior may be "
-           "unexpected in consecutive invocations";
-    this->log_leftovers(GetLeftoverLogCount());
-    if (!this->empty()) {
-      LOG(WARNING) << "Set " << kLeftoverLogCountEnvVar
-                   << " to log more leftovers";
-    }
-  }
+// Log the record in place so a copy cannot change it or lose its padding.
+void log_record(std::ostream& os, const volatile void* data, size_t size) {
+  const auto* bytes = static_cast<const volatile unsigned char*>(data);
+  const auto flags = os.flags();
+  os << "0x" << std::hex;
+  for (size_t i = 0; i < size; ++i)
+    os << std::setfill('0') << std::setw(2) << static_cast<unsigned>(bytes[i]);
+  os.flags(flags);
 }
 
 }  // namespace internal
