@@ -80,16 +80,16 @@ class TapaAieGraph : public adf::graph {
 {%- if let Some((class, self::Pin(_, prefix, name, _))) = channel.interface() %}
     {{ prefix }}_{{ name }} = adf::{{ class }}::create("{{ name }}",
 {%- if let AieStreamKind::Plio { width, .. } = channel.stream.kind %} adf::plio_{{ width }}_bits, "data/{{ name }}.txt"{{ freq }}
-{%- else if let Some(burst) = channel.gmio_words.map(self::gmio_burst) %} {{ burst }}, {{ self::GMIO_MBPS }}
+{%- else if let Some(burst) = channel.frame_words.map(self::gmio_burst) %} {{ burst }}, {{ self::GMIO_MBPS }}
 {%- endif %});
 {%- endif %}
 {%- endfor %}
 {%- for channel in connections %}
 {%- let src = channel.producer.as_ref().expect("bound producer") %}
 {%- let dst = channel.consumer.as_ref().expect("bound consumer") %}
-    adf::connect{% if !channel.frame %}<adf::stream>{% endif %} n_{{ channel.stream.name }}({{ src }}, {{ dst }});
+    adf::connect{% if channel.frame_words.is_none() %}<adf::stream>{% endif %} n_{{ channel.stream.name }}({{ src }}, {{ dst }});
 {%- if let AieStreamKind::Net { depth_words } = channel.stream.kind %}
-{%- if !channel.frame && *depth_words > 0 %}
+{%- if channel.frame_words.is_none() && *depth_words > 0 %}
     adf::fifo_depth(n_{{ channel.stream.name }}) = {{ depth_words }};
 {%- endif %}
 {%- endif %}

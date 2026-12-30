@@ -107,17 +107,32 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
                 stream.name
             )));
         }
-        if let AieStreamKind::Gmio { input } = stream.kind {
-            graph.feed |= input;
-            graph.drain |= !input;
-        }
-        graph.connections.push(Connection {
+        let frame_words = match stream.kind {
+            AieStreamKind::Plio { width, .. } if !PLIO_WIDTHS.contains(&width) => {
+                return Err(XilinxError::AieGraph(format!(
+                    "PLIO `{}` has unsupported width {width}, expected 32, 64 or 128",
+                    stream.name
+                )));
+            }
+            AieStreamKind::Gmio { input } => {
+                graph.feed |= input;
+                graph.drain |= !input;
+                stream
+                    .frame_words()
+                    .map_err(|e| XilinxError::AieGraph(e.0))?
+            }
+            _ => None,
+        };
+        let mut connection = Connection {
             stream,
             producer: None,
             consumer: None,
-            frame: false,
-            gmio_words: None,
-        });
+            frame_words,
+        };
+        if let Some((_, port)) = connection.interface() {
+            connection.bind(port)?;
+        }
+        graph.connections.push(connection);
     }
 
     let error = |e: askama::Error| XilinxError::Template(e.to_string());
@@ -147,7 +162,14 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         files.insert(format!("kernels/{}.cc", kernel.name), wrapper);
     }
     drop(invoke);
-    graph.bind_external()?;
+    for connection in &graph.connections {
+        if connection.producer.is_none() || connection.consumer.is_none() {
+            return Err(XilinxError::AieGraph(format!(
+                "AI Engine stream `{}` lacks a producer or a consumer",
+                connection.stream.fifo
+            )));
+        }
+    }
 
     graph.as_body().render_into(&mut cpp).map_err(error)?;
     files.insert("graph.cpp".to_string(), cpp);
@@ -281,8 +303,19 @@ impl<'a> Wrapper<'a, '_> {
         {
             graph.pins.push(port);
         }
-        connection.bind(port, words.is_some())?;
+        connection.bind(port)?;
         let channel = connection.stream;
+        if matches!(channel.kind, AieStreamKind::Gmio { .. })
+            && (words != connection.frame_words || words.is_none_or(|n| n == 0))
+        {
+            return Err(XilinxError::AieGraph(format!(
+                "GMIO `{}` and `{port}` must agree on a nonempty frame ({} and {} words)",
+                channel.name,
+                connection.frame_words.unwrap_or(0),
+                words.unwrap_or(0)
+            )));
+        }
+        connection.frame_words = connection.frame_words.or(words);
         let param = match words {
             Some(n) => self.push(format_args!("tapa::aie::{ty}_frame<int32, {n}>&"), what),
             None => self.push(format_args!("{ty}_stream<int32>*"), what),
@@ -476,10 +509,9 @@ struct Connection<'a> {
     stream: &'a AieStream,
     producer: Option<Pin<'a>>,
     consumer: Option<Pin<'a>>,
-    /// A frame at either end selects a buffer connection.
-    frame: bool,
-    /// One checked transfer size for both the NoC burst and simulator.
-    gmio_words: Option<u32>,
+    /// The first frame end selects a buffer. Only GMIOs share a size
+    /// between their two ends, for the NoC burst and simulator.
+    frame_words: Option<u32>,
 }
 
 impl<'a> Connection<'a> {
@@ -495,7 +527,7 @@ impl<'a> Connection<'a> {
         })
     }
 
-    fn bind(&mut self, port @ Pin(dir, ..): Pin<'a>, frame: bool) -> Result<()> {
+    fn bind(&mut self, port @ Pin(dir, ..): Pin<'a>) -> Result<()> {
         let (slot, role) = match dir {
             Input => (&mut self.consumer, "consumers"),
             Output => (&mut self.producer, "producers"),
@@ -507,7 +539,6 @@ impl<'a> Connection<'a> {
             )));
         }
         *slot = Some(port);
-        self.frame |= frame;
         Ok(())
     }
 }
@@ -550,46 +581,11 @@ impl AdfGraph<'_> {
     /// GMIO name, direction and transfer size in declaration order.
     fn gmios(&self) -> impl Iterator<Item = (&str, bool, u32)> {
         self.connections.iter().filter_map(|channel| {
-            let words = channel.gmio_words?;
-            let input = matches!(channel.stream.kind, AieStreamKind::Gmio { input: true });
-            Some((channel.stream.name.as_str(), input, words))
-        })
-    }
-
-    /// A PLIO streams one beat at a time. A GMIO transfers whole frames.
-    fn bind_external(&mut self) -> Result<()> {
-        for connection in &mut self.connections {
-            let Some((_, port)) = connection.interface() else {
-                continue;
+            let AieStreamKind::Gmio { input } = channel.stream.kind else {
+                return None;
             };
-            let stream = connection.stream;
-            let name = &stream.name;
-            if let AieStreamKind::Plio { width, .. } = stream.kind {
-                if !PLIO_WIDTHS.contains(&width) {
-                    return Err(XilinxError::AieGraph(format!(
-                        "PLIO `{name}` has unsupported width {width}, expected 32, 64 or 128"
-                    )));
-                }
-            } else {
-                let words = stream
-                    .frame_words()
-                    .map_err(|err| XilinxError::AieGraph(err.0))?
-                    .unwrap_or(stream.words);
-                connection.gmio_words = Some(words);
-            }
-            connection.bind(port, connection.gmio_words.is_some())?;
-        }
-
-        // All external ports must be bound before checking for missing endpoints.
-        for connection in &self.connections {
-            if connection.producer.is_none() || connection.consumer.is_none() {
-                return Err(XilinxError::AieGraph(format!(
-                    "AI Engine stream `{}` lacks a producer or a consumer",
-                    connection.stream.fifo
-                )));
-            }
-        }
-        Ok(())
+            Some((channel.stream.name.as_str(), input, channel.frame_words?))
+        })
     }
 }
 
@@ -1075,6 +1071,17 @@ pub(crate) mod tests {
                 .files;
             let output = format!("g_dst = adf::output_gmio::create(\"dst\", {bytes}, 1000);");
             assert!(files["graph.cpp"].contains(&output), "{output}");
+        }
+        // An independently constructed partition must not post a different
+        // transfer from the buffer in the kernel signature.
+        for (kernel, stream) in [(Some(16), Some(8)), (None, None), (Some(0), Some(0))] {
+            partition.kernels[0].ports[1].kind = streams(false, vec![1], kernel);
+            partition.streams[1].frame = stream;
+            let err = render_graph(&partition, &options).expect_err("invalid transfer");
+            assert!(
+                err.to_string().contains("GMIO `dst` and `k_Pass_0.out[0]`"),
+                "{err}"
+            );
         }
         // A frame fitting in u32 words can still exceed u32 bytes. The
         // stack allowance and alignment may cross that boundary too.

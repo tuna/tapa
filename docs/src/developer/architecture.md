@@ -1979,8 +1979,10 @@ The simulator checks that PLIO transfers contain whole 32-, 64- or
 wrapper assigns ADF port indices as it declares the parameters in
 `graph.cpp`. The kernel definition reuses that exact signature.
 `tapa-xilinx/templates/aie_graph.cpp.j2` renders port declarations,
-constructors and nets from the same ordered connections. The GMIO burst choice
-and simulator transfers use the same checked frame length.
+constructors and nets from the same ordered connections. The graph binds
+external interfaces before kernel pins. Each GMIO and its kernel buffer
+must agree on a positive frame length in words. The NoC burst choice
+and simulator transfers use this checked length.
 For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
 The partition records the checked size of each kernel buffer in
