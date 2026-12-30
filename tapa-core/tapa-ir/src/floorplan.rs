@@ -804,8 +804,7 @@ impl fmt::Display for RoutedChannel {
 // Only declared placements require other routes. Each path nevertheless
 // pins an endpoint to one slot, even in a larger or missing placement.
 type Pin = Cell<Option<Coor>>;
-type Children<'a> =
-    BTreeMap<Cow<'a, str>, (Pin, Option<&'a Coor>, Option<&'a crate::TaskInstance>)>;
+type Children<'a> = BTreeMap<Cow<'a, str>, (Pin, bool, Option<&'a crate::TaskInstance>)>;
 
 impl PipelineRoute {
     /// XDC assigns one register region to each emitted Body cell.
@@ -943,27 +942,28 @@ impl FloorplanResult {
         if let Some(top) = top {
             for (task, index, call) in top.invocations() {
                 let name = call.canonical_name(task, index);
-                let declared = self.regions.get(name.as_ref());
+                let declared = self.regions.get(name.as_ref()).copied();
                 placements
                     .entry(name)
                     .and_modify(|(_, _, call)| *call = None)
-                    .or_insert_with(|| (Pin::new(declared.copied()), declared, Some(call)));
+                    .or_insert_with(|| (Pin::new(declared), declared.is_some(), Some(call)));
             }
             for key in top.storage_keys() {
                 if let Some((pin, declared, _)) = placements.get_mut(key) {
                     if !self.controller_confirms_child(key) {
                         pin.set(None);
-                        *declared = None;
+                        *declared = false;
                     }
                 }
             }
         }
+        let known = |pin: &Pin, declared| pin.get().filter(|_| declared);
         let endpoints = |fifo: &crate::InterconnectDefinition| {
             [&fifo.produced_by, &fifo.consumed_by].map(|endpoint| {
                 let (task, index, call) = top?.invocation(endpoint.as_ref()?)?;
                 let (pin, declared, owner) =
                     placements.get(call.canonical_name(task, index).as_ref())?;
-                owner.map(|_| (pin, declared.copied()))
+                owner.map(|_| (pin, known(pin, *declared)))
             })
         };
         let mut checked = RoutedFloorplan {
@@ -985,7 +985,21 @@ impl FloorplanResult {
             }
             checked.insert(route, latency)?;
         }
-        // A FIFO can stay local anywhere its known endpoint rectangles overlap.
+        let mut inferred = Children::new();
+        let owners = if top.is_none() {
+            let buses = checked.buses.keys().map(|e| e.instance.as_str());
+            for name in checked.controls.keys().copied().chain(buses) {
+                let slot = self.regions.get(name).copied();
+                inferred.insert(name.into(), (Pin::new(slot), slot.is_some(), None));
+            }
+            &inferred
+        } else {
+            &placements
+        };
+        checked.resolve_banks(owners)?;
+        let mut root = checked.resolve_controls(global.copied(), origins, owners)?;
+        // A supplied path narrows an explicit placement for every other
+        // crossing. An observed pin alone never demands a missing route.
         for (name, fifo) in top.into_iter().flat_map(|t| &t.fifos) {
             if fifo.depth.is_none() || checked.streams.contains_key(name.as_str()) {
                 continue;
@@ -995,19 +1009,10 @@ impl FloorplanResult {
                 return Err(format!("cross-slot stream `{name}` is missing its route"));
             }
         }
-        if top.is_none() {
-            let owners = checked.buses.keys().map(|e| e.instance.as_str());
-            for name in checked.controls.keys().copied().chain(owners) {
-                let slot = self.regions.get(name);
-                placements.insert(name.into(), (Pin::new(slot.copied()), slot, None));
-            }
-        }
-        checked.resolve_banks(&placements)?;
-        let mut root = checked.resolve_controls(global.copied(), origins, &placements)?;
         if root.is_some() || !checked.controls.is_empty() {
-            for (instance, (_, declared, call)) in placements {
+            for (instance, (pin, declared, call)) in placements {
                 if let Some(call) = call {
-                    checked.check_child(&instance, call, &mut root, declared.copied())?;
+                    checked.check_child(&instance, call, &mut root, known(&pin, declared))?;
                 }
             }
         }

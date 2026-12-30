@@ -1368,6 +1368,28 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         .insert("producer_0".into(), tapa_ir::Coor::span(0, 0, 0, 1));
     let rtl = render_rtl(&state, Some(&overlap)).expect("both ends can occupy slot (0, 1)");
     rtl.files()["rtl/top.v"].assert_contains(&["fifo_almost_full"]);
+    // A crossing pins the producer to (0, 0), even in a wider region.
+    // An unplaced consumer still permits a sparse plan.
+    let word = token("int", 32);
+    let channels = [
+        Channel("fifo_0", "a", "a", word),
+        Channel("fifo_1", "b", "b", word),
+    ];
+    let pair = fifo_state(2, "", &channels);
+    let mut pinned = overlap;
+    pinned.routes = crossing.routes.clone();
+    reject(&pair, Some(&pinned), &["fifo_1", "missing its route"]);
+    let sink = pinned.regions.remove("consumer_0").unwrap();
+    render_rtl(&pair, Some(&pinned)).unwrap();
+    pinned
+        .regions
+        .insert(tapa_ir::global_controller_instance_name().into(), sink);
+    reject(
+        &pair,
+        Some(&pinned),
+        &["producer_0", "missing its Launch route"],
+    );
+
     let overflow = stream_state(u32::MAX);
     for (invalid, plan, reason) in [
         (&overflow, &crossing, "Tail depth overflows u32"),

@@ -1102,7 +1102,9 @@ When a placement spans several slots, the controllers and their route
 endpoints must share a slot inside all applicable rectangles. Packaging
 uses `FloorplanResult::routed_projection` to include the original upper
 scopes. A supplied path constrains its endpoints even when the plan omits
-a placement. Checking for missing control channels requires both the
+a placement. A supplied route fixes the slot inside a larger declared
+region when checking for missing stream or control routes.
+Checking for missing control channels requires both the
 child and global placements. Every placed child without a control route
 must fit the same slot as the global controller and all other unrouted
 children. Overlap with the global rectangle alone is insufficient.
