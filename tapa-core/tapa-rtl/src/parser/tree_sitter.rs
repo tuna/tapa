@@ -192,9 +192,29 @@ fn port_fields<'a>(
     })
 }
 
-/// Dimensions, initializers and comments belong to the current pin up to its comma.
-fn port_suffix(name: Node) -> impl Iterator<Item = Node> {
-    std::iter::successors(name.next_sibling(), Node::next_sibling).take_while(|n| n.kind() != ",")
+/// The physical port keeps its unpacked dimensions. Only the logical
+/// signal keeps an initializer. Leave trailing comments in place.
+fn port_suffix(name: Node) -> (usize, Node) {
+    let mut unpacked = name.end_byte();
+    let mut last = name;
+    for item in std::iter::successors(name.next_sibling(), Node::next_sibling)
+        .take_while(|n| n.kind() != ",")
+        .filter(|&n| !is_comment(n))
+    {
+        if item.kind().ends_with("_dimension") {
+            unpacked = item.end_byte();
+        }
+        last = item;
+    }
+    (unpacked, last)
+}
+
+fn signed_storage<'a>(selected: Node<'a>, src: &'a str) -> HashSet<&'a str> {
+    declarations(selected)
+        .filter(|&(_, node)| type_fields(node).any(|t| t.kind() == "signed"))
+        .flat_map(|(_, node)| signal_fields(node, src))
+        .map(|(name, _)| identifier(name))
+        .collect()
 }
 
 impl SignalSyntax {
@@ -260,10 +280,7 @@ fn extract_ports(node: Node, src: &str, module: &mut VerilogModule) {
             Some("wire" | "logic") => Some(SignalKind::Wire),
             _ => None,
         };
-        let last = port_suffix(field)
-            .filter(|&node| !is_comment(node))
-            .last()
-            .unwrap_or(field);
+        let (_, last) = port_suffix(field);
         let start = field.start_byte();
         let ty = ty.map_or(start..start, |t| t.byte_range());
         let raw = signal_syntax(src, kind, ty, dimension, name, last);
@@ -777,9 +794,14 @@ impl VerilogModule {
         Ok(insert)
     }
 
-    fn bridge(&self, out: &mut String, port: &Port, logical: &str) -> Result<(), ParseError> {
-        let external = port.name.as_str();
-        let (lhs, rhs) = match port.direction {
+    fn bridge(
+        &self,
+        out: &mut String,
+        direction: Direction,
+        logical: &str,
+        external: &str,
+    ) -> Result<(), ParseError> {
+        let (lhs, rhs) = match direction {
             Direction::Input => (logical, external),
             Direction::Output => (external, logical),
             Direction::Inout => {
@@ -832,6 +854,9 @@ impl VerilogModule {
     ) -> Result<(), ParseError> {
         let src = self.source();
         let existing = self.port_storage(true);
+        // A body port with no sign of its own can inherit one from
+        // separate storage, declared before or after that port.
+        let signed = std::cell::LazyCell::new(|| signed_storage(selected, src));
         let mut renamed_signed = HashSet::new();
         let mut assigns = String::new();
         for (parent, item) in declarations(selected) {
@@ -862,7 +887,8 @@ impl VerilogModule {
             let mut split = false;
             for (i, (direction, ty, declaration, name)) in port_fields(item, src).enumerate() {
                 let logical = text_of(name, src);
-                let replacement = alias(identifier(logical));
+                let id = identifier(logical);
+                let replacement = alias(id);
                 let start = match (ansi, i) {
                     (true, _) => declaration.start_byte(),
                     (false, 0) => item.start_byte(),
@@ -890,21 +916,37 @@ impl VerilogModule {
                     replace(start..start, &format_args!("{direction} {raw} "));
                     continue;
                 };
-                let end = port_suffix(name).last().unwrap_or(name).end_byte();
-                let width = ty.and_then(|t| dimensions(t, src)).map(|(_, w)| w);
-                let port = Port::new(alias, direction, width);
-                let pin = ident(logical);
-                replace(start..end, &port);
-                if !existing.contains_key(identifier(logical)) {
-                    let net = match ty.map(first_token) {
-                        None => "wire",
-                        Some("[" | "signed" | "unsigned") => "wire ",
-                        _ => "",
-                    };
+                let (dimensions, last) = port_suffix(name);
+                let end = last.end_byte();
+                let unpacked = &src[name.end_byte()..dimensions];
+                let backed = existing.contains_key(id);
+                let kind = ty.map(first_token);
+                let net = match kind {
+                    None => "wire",
+                    Some("[" | "signed" | "unsigned") => "wire ",
+                    _ => "",
+                };
+                let storage = format_args!("{net}{raw}");
+                let physical = match kind {
+                    Some("reg") => format_args!("wire{}", raw.strip_prefix("reg").unwrap_or(raw)),
+                    None | Some("[" | "unsigned") if !ansi && backed && signed.contains(id) => {
+                        format_args!(
+                            "wire signed {}",
+                            raw.strip_prefix("unsigned").unwrap_or(raw).trim_start()
+                        )
+                    }
+                    _ => storage,
+                };
+                let pin = ident(&alias);
+                replace(
+                    start..end,
+                    &format_args!("{direction} {physical} {pin}{unpacked}"),
+                );
+                if !backed {
                     let suffix = &src[name.end_byte()..end];
-                    let _ = writeln!(wires, "{net}{raw} {pin}{suffix};");
+                    let _ = writeln!(wires, "{storage} {}{suffix};", ident(logical));
                 }
-                self.bridge(&mut assigns, &port, logical)?;
+                self.bridge(&mut assigns, direction, logical, &alias)?;
             }
             // Declare the logical pin after its port list, before even a
             // leading wire initializer can read it. Assignments can wait for

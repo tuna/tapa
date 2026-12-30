@@ -1541,7 +1541,10 @@ ports and names after a dot do not occupy the top's namespace.
 Only the packaging copy of the top RTL and the XML port binding
 use the new name. Argument names, IDs, offsets and the synthesis tree
 stay unchanged. The packer bridges each renamed pin at the module
-boundary and reuses its storage.
+boundary and reuses its storage. Both ends keep the element type and
+unpacked dimensions. An initializer stays on the original signal. A
+signed output keeps its sign when a wider parent consumes it, even when
+only the separate storage declaration supplies the sign.
 When a separate net or variable declaration inherits `signed` from all
 its ports, the packer makes that sign explicit. Vivado and XSim can
 apply one port’s sign to an entire comma group, while Verilator and

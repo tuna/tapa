@@ -178,9 +178,10 @@ endmodule
     #[test]
     fn alias_preserves_separate_port_storage_and_inherited_sign() {
         let rtl = VerilogModule::parse(
-            "module M(i,q,r,v,h); input signed [7:0] i; wire [7:0] i;
+            "module M(i,q,r,v,h,p,a); input signed [7:0] i; wire [7:0] i;
              (* keep = 1 *) reg [7:0] q=0, r=1; output signed [7:0] q,r;
              output signed [7:0] v; logic signed [7:0] v; output h; supply1 h;
+             output [7:0] p; reg signed [7:0] p; output signed [7:0] a [0:1];
              always @* begin q=i>>>1; r=q>>>1; v=r; end endmodule",
         )
         .unwrap()
@@ -194,8 +195,15 @@ endmodule
         assert!(rtl.contains("logic signed [7:0] v;"), "{rtl}");
         assert_eq!(
             signal_names(&VerilogModule::parse(&rtl).unwrap()),
-            ["i", "q", "r"]
+            ["i", "q", "r", "p", "a"]
         );
+        for pin in ["q", "p", "a [0:1]"] {
+            assert!(
+                rtl.contains(&format!("output wire signed [7:0] phys_{pin};")),
+                "{rtl}"
+            );
+        }
+        assert!(rtl.contains("wire signed [7:0] a [0:1];"), "{rtl}");
     }
 
     #[test]
