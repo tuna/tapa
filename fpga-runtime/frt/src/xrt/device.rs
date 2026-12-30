@@ -66,10 +66,8 @@ pub struct XrtDevice {
 pub(super) fn update_rtps(graph: &NativeGraph, rtps: &[AieRtp], values: &Scalars) -> Result<()> {
     for rtp in rtps {
         let value = rtp.scalar_value(values)?;
-        let alias = CString::new(rtp.alias.as_str())
-            .map_err(|e| FrtError::Xrt(format!("runtime parameter name: {e}")))?;
-        let rc = graph.update(&alias, value);
-        check(rc, format_args!("update runtime parameter `{}`", rtp.alias))?;
+        let rc = graph.update(&rtp.alias, value);
+        check(rc, format_args!("update runtime parameter `{rtp}`"))?;
     }
     Ok(())
 }

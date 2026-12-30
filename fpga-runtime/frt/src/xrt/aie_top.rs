@@ -14,7 +14,7 @@
 //! so no transfer outlives the invoke, or the process. An input frame no run
 //! consumed carries to the next run, as on a stream.
 
-use std::ffi::{c_char, CString, NulError};
+use std::ffi::{c_char, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -44,8 +44,7 @@ struct Graph {
     unconfirmed: AtomicBool,
     /// Each output pump with its frame-count parameter, in GMIO order.
     outputs: Vec<(Arc<Pump>, CString)>,
-    /// Report a malformed drain name at launch, after pump startup.
-    drains: std::result::Result<Vec<CString>, NulError>,
+    drains: Vec<CString>,
 }
 
 /// One GMIO frame per transfer. The host queue owns the stream name.
@@ -115,7 +114,7 @@ impl XrtAieTopDevice {
             native,
             unconfirmed: AtomicBool::new(false),
             outputs: Vec::new(),
-            drains: meta.drains.into_iter().map(CString::new).collect(),
+            drains: meta.drains,
         };
         let mut pumps = Vec::with_capacity(gmios.len());
         for gmio in gmios {
@@ -178,6 +177,13 @@ impl XrtAieTopDevice {
         // A failed spawn leaves earlier pumps running. Retry only the
         // remaining GMIOs so each host queue has exactly one worker.
         let pending = &self.pumps[self.threads.len()..];
+        // Input workers can consume a frame immediately. Once started
+        // their scalar bindings can be replaced but never removed.
+        if !pending.is_empty() {
+            for rtp in &self.rtps {
+                rtp.scalar_value(&self.scalars)?;
+            }
+        }
         FrameQueue::activate(
             StreamRoles::default(),
             self.pumps.iter().map(|p| (&p.frames, p.index, p.input)),
@@ -409,12 +415,8 @@ impl Graph {
 
     /// Sets every kernel's drain flag.
     fn set_drains(&self, on: bool) -> Result<()> {
-        let drains = self
-            .drains
-            .as_ref()
-            .map_err(|e| FrtError::Xrt(format!("drain flag name: {e}")))?;
         let value = i32::from(on).to_le_bytes();
-        for alias in drains {
+        for alias in &self.drains {
             let rc = self.native.update(alias, &value);
             check(rc, "set a kernel's drain flag")?;
         }
@@ -491,7 +493,7 @@ mod tests {
         let drains = gmios
             .iter()
             .any(|gmio| !gmio.input)
-            .then(|| "tapa_aie.drain_k".to_owned())
+            .then(|| c"tapa_aie.drain_k".to_owned())
             .into_iter()
             .collect();
         let device = fake.device();
@@ -567,6 +569,18 @@ mod tests {
                 .expect("bind");
             queue
         });
+
+        top.rtps.push(AieRtp {
+            alias: c"tapa_aie.rtp_2_0_1".to_owned(),
+            arg: 2,
+            bytes: 1,
+            tile: crate::xrt::metadata::AieTile { column: 24, row: 0 },
+            ping_address: 0,
+            pong_address: 0,
+        });
+        top.exec().expect_err("unbound scalar");
+        assert!(top.threads.is_empty(), "input pumps could steal a frame");
+        top.set_scalar_arg(2, &[1]).unwrap();
 
         // Reproduce the state left if spawning the second thread failed.
         let pending = top.pumps.pop().unwrap();

@@ -2125,10 +2125,15 @@ direction for each active slot.
 The `value` of `AiePortKind::Scalar` keeps the argument resolved through
 the enclosing tasks. `ArgSource::Name` selects a top-level runtime
 parameter. ADF names each use `rtp_<argument>_<kernel>_<input>`.
-XRT reads the argument index to select the value. The kernel's position
-in the partition and its ADF input index distinguish repeated uses of
-that argument. All three indices start at zero. The ADF template uses
-this address in port declarations, connections and simulation updates.
+The kernel's position in the partition and its ADF input index
+distinguish repeated uses of the same argument. All three indices
+start at zero. The ADF template uses this address in port declarations,
+connections and simulation updates.
+
+When FRT opens an XRT image, it reads the complete decimal argument
+index to select the scalar and checks that the parameter occupies 1,
+2, 4 or 8 bytes. It prepares native parameter and drain names once.
+Before starting GMIO transfers it checks every scalar binding.
 The drain flag has its own ADF input and no scalar argument. The runtime
 writes `rtp.txt` in the order the simulator entry point reads host arguments.
 `ArgSource::Literal` supplies the converted bits in the generated wrapper.

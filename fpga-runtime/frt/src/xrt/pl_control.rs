@@ -82,12 +82,11 @@ pub(super) fn validate(graph: &AieGraph) -> Result<()> {
     for rtp in &graph.rtps {
         if rtp.ping_address != rtp.pong_address {
             return Err(FrtError::Xrt(format!(
-                "AIE PL control requires single-buffered RTP `{}`",
-                rtp.alias
+                "AIE PL control requires single-buffered RTP `{rtp}`"
             )));
         }
         if cores.binary_search(&rtp.tile).is_err() {
-            return Err(unreachable(&format!("RTP `{}`", rtp.alias), rtp.tile));
+            return Err(unreachable(&format!("RTP `{rtp}`"), rtp.tile));
         }
     }
     for (tile, _) in &graph.iterations {
@@ -109,9 +108,10 @@ fn program(graph: &AieGraph, values: Option<&Scalars>) -> Result<Vec<u8>> {
         for rtp in &graph.rtps {
             let value = rtp.scalar_value(values)?;
             for (offset, word) in (0..).step_by(4).zip(scalar_words(value)) {
-                let address = rtp.ping_address.checked_add(offset).ok_or_else(|| {
-                    FrtError::Xrt(format!("RTP address overflows for `{}`", rtp.alias))
-                })?;
+                let address = rtp
+                    .ping_address
+                    .checked_add(offset)
+                    .ok_or_else(|| FrtError::Xrt(format!("RTP address overflows for `{rtp}`")))?;
                 setup.push((rtp.tile, address, word));
             }
         }
@@ -160,7 +160,7 @@ mod tests {
             cores: vec![T0, T1],
             iterations: vec![(T0, 0x2004)],
             rtps: vec![AieRtp {
-                alias: "g.n".into(),
+                alias: c"g.n".to_owned(),
                 arg: 3,
                 bytes: 4,
                 tile: T0,

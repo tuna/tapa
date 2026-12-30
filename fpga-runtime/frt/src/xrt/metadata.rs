@@ -7,6 +7,7 @@
 
 use crate::error::{FrtError, Result};
 use std::collections::HashMap;
+use std::ffi::CString;
 pub use tapa_ir::aie::package::AieTile;
 use tapa_ir::aie::package::{graph_instance, TopArguments};
 
@@ -110,7 +111,7 @@ pub struct AieGraph {
     pub rtps: Vec<AieRtp>,
     /// The kernels' drain flags (`<graph>.drain_<kernel>`), which a graph
     /// writing a GMIO has (see `tapa-xilinx`'s graph).
-    pub drains: Vec<String>,
+    pub drains: Vec<CString>,
 }
 
 impl AieGraph {
@@ -123,10 +124,11 @@ impl AieGraph {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieRtp {
     /// The hierarchical name XRT updates it by, `<graph>.rtp_<arg>_...`.
-    pub alias: String,
+    pub alias: CString,
     /// The PL kernel argument whose value it carries.
     pub arg: u32,
-    pub bytes: usize,
+    /// ADF scalar width in bytes, checked on input.
+    pub bytes: u32,
     /// The tile holding its buffer.
     pub tile: AieTile,
     pub ping_address: u32,
@@ -137,25 +139,24 @@ pub struct AieRtp {
 /// word per argument ID. Each parameter borrows its own low bytes.
 pub(super) type Scalars = HashMap<u32, [u8; 8]>;
 
+impl std::fmt::Display for AieRtp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.alias.to_string_lossy())
+    }
+}
+
 impl AieRtp {
     /// The bytes this parameter programs: the scalar bound to its kernel
     /// argument, zero-padded to `bytes`. A missing binding means the
     /// parameter names an argument that is not a scalar.
     pub fn scalar_value<'a>(&self, values: &'a Scalars) -> Result<&'a [u8]> {
-        // TAPA's ADF runtime parameters carry one scalar (see rtp_type).
-        if !matches!(self.bytes, 1 | 2 | 4 | 8) {
-            return Err(FrtError::Xrt(format!(
-                "runtime parameter `{}` has an unsupported scalar size of {} bytes",
-                self.alias, self.bytes
-            )));
-        }
         let scalar = values.get(&self.arg).ok_or_else(|| {
             FrtError::Xrt(format!(
-                "runtime parameter `{}` carries argument {}, which is not a scalar",
-                self.alias, self.arg
+                "runtime parameter `{self}` carries argument {}, which is not a scalar",
+                self.arg
             ))
         })?;
-        Ok(&scalar[..self.bytes])
+        Ok(&scalar[..self.bytes as usize])
     }
 }
 
@@ -234,28 +235,39 @@ pub fn parse_aie_graph(xclbin: &[u8]) -> Result<Option<AieGraph>> {
         let Some(alias) = rtp["alias_name"].as_str() else {
             continue;
         };
+        let native = || {
+            CString::new(alias).map_err(|e| {
+                FrtError::MetadataParse(format!("invalid AI Engine parameter {alias:?}: {e}"))
+            })
+        };
         if alias.starts_with(&drain_prefix) {
-            drains.push(alias.to_owned());
+            drains.push(native()?);
             continue;
         }
         let Some(rest) = alias.strip_prefix(&prefix) else {
             continue;
         };
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let arg = rest[..digits].parse::<u32>().ok();
-        // xclbinutil stores every value as a string; aiecompiler's own file
-        // has numbers.
-        let size = &rtp["number_of_bytes"];
-        let bytes = aie_u64(size).and_then(|n| usize::try_from(n).ok());
-        let (Some(arg), Some(bytes)) = (arg, bytes) else {
+        let native_alias = native()?;
+        let arg = rest
+            .split('_')
+            .next()
+            .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|id| id.parse().ok());
+        let (Some(arg), Some(bytes)) = (arg, aie_u64(&rtp["number_of_bytes"])) else {
             return Err(FrtError::MetadataParse(format!(
                 "AI Engine runtime parameter `{alias}` names no kernel argument or size"
             )));
         };
+        // TAPA's ADF runtime parameters carry one scalar (see rtp_type).
+        if !matches!(bytes, 1 | 2 | 4 | 8) {
+            return Err(FrtError::MetadataParse(format!(
+                "runtime parameter `{alias}` has an unsupported scalar size of {bytes} bytes"
+            )));
+        }
         rtps.push(AieRtp {
-            alias: alias.to_owned(),
+            alias: native_alias,
             arg,
-            bytes,
+            bytes: bytes as u32,
             tile: AieTile {
                 column: aie_u32(&rtp["ping_buffer_column"], "RTP column")?,
                 row: aie_u32(&rtp["ping_buffer_row"], "RTP row")?,
@@ -306,7 +318,7 @@ mod tests {
                          "number_of_bytes": "4",
                          "ping_buffer_column": "24", "ping_buffer_row": "0",
                          "ping_buffer_address": 8160, "pong_buffer_address": 8160},
-                "rtp1": {"alias_name": "other.rtp_0_x", "number_of_bytes": "8"}
+                "rtp1": {"alias_name": "other.rtp_0_x\u0000", "number_of_bytes": "8"}
             }}}"#;
         let mut payload = json.to_vec();
         payload.push(0);
@@ -327,7 +339,7 @@ mod tests {
                     (AieTile { column: 25, row: 0 }, 0x4004)
                 ],
                 rtps: vec![AieRtp {
-                    alias: "tapa_aie_forever.rtp_3_0_1".into(),
+                    alias: c"tapa_aie_forever.rtp_3_0_1".to_owned(),
                     arg: 3,
                     bytes: 4,
                     tile: AieTile { column: 24, row: 0 },
@@ -337,12 +349,24 @@ mod tests {
                 drains: Vec::new(),
             }
         );
+        let mut bad: serde_json::Value = serde_json::from_slice(json).unwrap();
+        for (name, size) in [
+            ("rtp_3bad_0_1", 4),
+            ("rtp_3_0_1\0", 4),
+            ("drain_Task_0\0", 4),
+            ("rtp_3_0_1", 0),
+            ("rtp_3_0_1", 3),
+            ("rtp_3_0_1", u64::MAX),
+        ] {
+            let rtp = &mut bad["aie_metadata"]["RTPs"]["rtp0"];
+            rtp["alias_name"] = format!("tapa_aie_forever.{name}").into();
+            rtp["number_of_bytes"] = size.into();
+            let payload = serde_json::to_vec(&bad).unwrap();
+            parse_aie_graph(&xclbin_with_section(AIE_METADATA, &payload))
+                .expect_err("invalid runtime parameter");
+        }
         let mut rtp = graph.rtps[0].clone();
         let values = Scalars::from([(rtp.arg, frt_cosim::metadata::scalar_word(&[7, 8, 9]))]);
-        for bytes in [0, 3, usize::MAX] {
-            rtp.bytes = bytes;
-            rtp.scalar_value(&values).expect_err("invalid scalar size");
-        }
         rtp.bytes = 2;
         assert_eq!(rtp.scalar_value(&values).expect("low bytes"), [7, 8]);
         let pl_only = xclbin_with_section(2, b"<?xml?>");
