@@ -422,22 +422,13 @@ impl AxiChannel {
     /// terminal. READY always travels in the opposite direction.
     #[must_use]
     pub const fn flows_to_memory(self) -> bool {
-        match self {
-            Self::ReadAddress | Self::WriteAddress | Self::WriteData => true,
-            Self::ReadData | Self::WriteResponse => false,
-        }
+        matches!(self.info().direction, tapa_protocol::PortDir::Output)
     }
 
     /// Stable short name used in generated AXI pipeline hierarchy.
     #[must_use]
     pub const fn rtl_name(self) -> &'static str {
-        match self {
-            Self::ReadAddress => "ar",
-            Self::ReadData => "r",
-            Self::WriteAddress => "aw",
-            Self::WriteData => "w",
-            Self::WriteResponse => "b",
-        }
+        self.info().rtl_name
     }
 
     /// Pipeline instance of this channel on a resolved physical memory bus.

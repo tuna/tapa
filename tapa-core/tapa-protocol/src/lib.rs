@@ -1318,6 +1318,10 @@ impl AxiPort {
 /// An AXI channel in emission order, with its valid/ready markers.
 pub struct AxiChannelInfo {
     name: &'static str,
+    /// Lowercase stem in crossbars and pipeline hierarchy.
+    pub rtl_name: &'static str,
+    /// Payload and VALID direction at the master. READY travels back.
+    pub direction: PortDir,
     /// Channel name in the FIFO interface of an async mmap.
     pub fifo: &'static str,
     /// Its address offset or peek stem, relative to the memory port.
@@ -1343,16 +1347,24 @@ impl AxiChannelInfo {
 }
 
 macro_rules! channel {
-    ($channel:literal, $fifo:literal, $extra:literal, $(($name:ident, $direction:ident, $width:expr, $default:expr)),+ $(,)?) => {
+    (READY, Input) => { PortDir::Output };
+    (READY, Output) => { PortDir::Input };
+    ($name:ident, $dir:ident) => { PortDir::$dir };
+    (
+        ($channel:literal, $rtl:literal, $direction:ident), ($fifo:literal, $extra:literal),
+        $(($name:ident, $width:expr, $default:expr)),+ $(,)?
+    ) => {
         AxiChannelInfo {
             name: $channel,
+            rtl_name: $rtl,
+            direction: PortDir::$direction,
             fifo: $fifo,
             fifo_extra: concat!($fifo, "_", $extra),
             valid: concat!("_", $channel, "VALID"),
             ready: concat!("_", $channel, "READY"),
             ports: &[$(AxiPort {
                 suffix: concat!("_", $channel, stringify!($name)),
-                direction: PortDir::$direction,
+                direction: channel!($name, $direction),
                 width: $width,
                 tie_off: $default,
             }),+],
@@ -1361,58 +1373,54 @@ macro_rules! channel {
 }
 
 macro_rules! address_channel {
-    ($channel:literal, $fifo:literal, $write:literal) => {
+    ($channel:literal, $rtl:literal, $fifo:literal, $write:literal) => {
         channel!(
-            $channel,
-            $fifo,
-            "offset",
-            (ADDR, Output, AxiWidth::Address, None),
-            (BURST, Output, AxiWidth::Fixed(2), None),
-            (CACHE, Output, AxiWidth::Fixed(4), Some("4'b0011")),
-            (ID, Output, AxiWidth::Id { write: $write }, None),
-            (LEN, Output, AxiWidth::Fixed(8), None),
-            (LOCK, Output, AxiWidth::Fixed(1), Some("1'b0")),
-            (PROT, Output, AxiWidth::Fixed(3), Some("3'b000")),
-            (QOS, Output, AxiWidth::Fixed(4), Some("4'b0000")),
-            (READY, Input, AxiWidth::Fixed(1), None),
-            (SIZE, Output, AxiWidth::Fixed(3), None),
-            (VALID, Output, AxiWidth::Fixed(1), None),
+            ($channel, $rtl, Output),
+            ($fifo, "offset"),
+            (ADDR, AxiWidth::Address, None),
+            (BURST, AxiWidth::Fixed(2), None),
+            (CACHE, AxiWidth::Fixed(4), Some("4'b0011")),
+            (ID, AxiWidth::Id { write: $write }, None),
+            (LEN, AxiWidth::Fixed(8), None),
+            (LOCK, AxiWidth::Fixed(1), Some("1'b0")),
+            (PROT, AxiWidth::Fixed(3), Some("3'b000")),
+            (QOS, AxiWidth::Fixed(4), Some("4'b0000")),
+            (READY, AxiWidth::Fixed(1), None),
+            (SIZE, AxiWidth::Fixed(3), None),
+            (VALID, AxiWidth::Fixed(1), None),
         )
     };
 }
 
 /// Read and write address channels omit REGION, which HLS does not drive.
-pub const AXI_AR: AxiChannelInfo = address_channel!("AR", "read_addr", false);
-pub const AXI_AW: AxiChannelInfo = address_channel!("AW", "write_addr", true);
+pub const AXI_AR: AxiChannelInfo = address_channel!("AR", "ar", "read_addr", false);
+pub const AXI_AW: AxiChannelInfo = address_channel!("AW", "aw", "write_addr", true);
 pub const AXI_B: AxiChannelInfo = channel!(
-    "B",
-    "write_resp",
-    "peek",
-    (ID, Input, AxiWidth::Id { write: true }, None),
-    (READY, Output, AxiWidth::Fixed(1), None),
-    (RESP, Input, AxiWidth::Fixed(2), None),
-    (VALID, Input, AxiWidth::Fixed(1), None),
+    ("B", "b", Input),
+    ("write_resp", "peek"),
+    (ID, AxiWidth::Id { write: true }, None),
+    (READY, AxiWidth::Fixed(1), None),
+    (RESP, AxiWidth::Fixed(2), None),
+    (VALID, AxiWidth::Fixed(1), None),
 );
 pub const AXI_R: AxiChannelInfo = channel!(
-    "R",
-    "read_data",
-    "peek",
-    (DATA, Input, AxiWidth::Data, None),
-    (ID, Input, AxiWidth::Id { write: false }, None),
-    (LAST, Input, AxiWidth::Fixed(1), None),
-    (READY, Output, AxiWidth::Fixed(1), None),
-    (RESP, Input, AxiWidth::Fixed(2), None),
-    (VALID, Input, AxiWidth::Fixed(1), None),
+    ("R", "r", Input),
+    ("read_data", "peek"),
+    (DATA, AxiWidth::Data, None),
+    (ID, AxiWidth::Id { write: false }, None),
+    (LAST, AxiWidth::Fixed(1), None),
+    (READY, AxiWidth::Fixed(1), None),
+    (RESP, AxiWidth::Fixed(2), None),
+    (VALID, AxiWidth::Fixed(1), None),
 );
 pub const AXI_W: AxiChannelInfo = channel!(
-    "W",
-    "write_data",
-    "peek",
-    (DATA, Output, AxiWidth::Data, None),
-    (LAST, Output, AxiWidth::Fixed(1), None),
-    (READY, Input, AxiWidth::Fixed(1), None),
-    (STRB, Output, AxiWidth::Strobe, None),
-    (VALID, Output, AxiWidth::Fixed(1), None),
+    ("W", "w", Output),
+    ("write_data", "peek"),
+    (DATA, AxiWidth::Data, None),
+    (LAST, AxiWidth::Fixed(1), None),
+    (READY, AxiWidth::Fixed(1), None),
+    (STRB, AxiWidth::Strobe, None),
+    (VALID, AxiWidth::Fixed(1), None),
 );
 
 /// Emitted channels and sub-ports in canonical order.

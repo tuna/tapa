@@ -171,10 +171,12 @@ pub unsafe fn tapa_protocol::PortDir::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_protocol::PortDir
 pub fn tapa_protocol::PortDir::from(T) -> T
 pub struct tapa_protocol::AxiChannelInfo
+pub tapa_protocol::AxiChannelInfo::direction: tapa_protocol::PortDir
 pub tapa_protocol::AxiChannelInfo::fifo: &'static str
 pub tapa_protocol::AxiChannelInfo::fifo_extra: &'static str
 pub tapa_protocol::AxiChannelInfo::ports: &'static [tapa_protocol::AxiPort]
 pub tapa_protocol::AxiChannelInfo::ready: &'static str
+pub tapa_protocol::AxiChannelInfo::rtl_name: &'static str
 pub tapa_protocol::AxiChannelInfo::valid: &'static str
 impl tapa_protocol::AxiChannelInfo
 pub fn tapa_protocol::AxiChannelInfo::compact_ports(&self) -> impl core::iter::traits::iterator::Iterator<Item = &tapa_protocol::AxiPort>

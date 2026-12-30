@@ -318,10 +318,12 @@ leaf's frame pins for direction and width. Bank indices use eight bits
 and the control signals each use one. The address must reach every
 element in every bank.
 
-Each AXI channel in `tapa-protocol` records its `async_mmap` FIFO name
-and its offset or peek input. Custom shells, bridge wiring and HLS report
-lookup use those names. For an array lane the primary signal starts
-with `q_2_s` and its peek starts with `q_peek_2`.
+Each `AxiChannelInfo` in `tapa-protocol` sets the RTL name and payload
+direction for master pins, routing and pipeline hierarchy. VALID follows
+the payload and READY travels back. Custom shells, bridge wiring and HLS
+report lookup use the same record's `async_mmap` FIFO and offset or peek
+name. For an array lane the primary signal starts with `q_2_s` and its
+peek starts with `q_peek_2`.
 
 Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
 AXI channel on the first bridge lookup per module. Reserve the resolved
