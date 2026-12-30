@@ -59,6 +59,11 @@ impl MmapSegment {
         &self.path
     }
 
+    /// Whether this mapping still owns its shared-memory filename.
+    pub fn owns_name(&self) -> bool {
+        self.owner.load(Ordering::Relaxed)
+    }
+
     /// Releases an owned name while keeping the mapping usable. Call this
     /// before exiting if drop may never run. A missing name counts as
     /// success. Other errors allow a later retry, including on drop.

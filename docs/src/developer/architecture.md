@@ -1963,7 +1963,10 @@ declared data port cannot establish a single bus width.
 
 For nonempty host mmaps, `frt` rounds simulated storage up to 4 KiB pages
 to accommodate the last beat. Upload and readback copy only the bytes in
-the host buffer.
+the host buffer. Automatic runs can keep an owned segment when the new
+binding needs the same allocation size. Once kill releases a filename,
+rebinding uses a new one. Setup-only runs replace the segment so an
+earlier manual configuration cannot use a later binding.
 
 Fast cosimulation and XRT issue host buffer transfers in increasing
 kernel argument ID order. In fast cosimulation, XML arguments with the

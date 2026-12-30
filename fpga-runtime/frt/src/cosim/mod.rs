@@ -468,19 +468,20 @@ impl Device for CosimDevice {
         }
         let (pos, slot) = self.bindings.buffer(index)?;
         let name = &self.spec.args[pos].name;
+        let segment = &self.ctx.buffers[name].segment;
+        let bytes = segment.byte_len();
         if self.runner.is_some() {
-            self.ctx
-                .resize_buffer(name, padded_buffer_bytes(host.bytes())?)?;
-        } else {
-            // The saved segment is the only source of simulation results.
-            // Resizing it on a short bind loses the rest on a later read.
-            let bytes = self.ctx.buffers[name].segment.byte_len();
-            if host.bytes() > bytes {
-                return Err(FrtError::MetadataParse(format!(
-                    "resumed buffer `{name}` has {bytes} mapped bytes but the host requests {}",
-                    host.bytes()
-                )));
+            let size = padded_buffer_bytes(host.bytes())?.max(1);
+            // A manual setup can still refer to the file. Kill releases its name.
+            if self.setup_only || size != bytes || !segment.owns_name() {
+                self.ctx.resize_buffer(name, size)?;
             }
+        } else if host.bytes() > bytes {
+            // Resume can read any prefix of the recorded segment, never resize it.
+            return Err(FrtError::MetadataParse(format!(
+                "resumed buffer `{name}` has {bytes} mapped bytes but the host requests {}",
+                host.bytes()
+            )));
         }
         *slot = Some((host, pos));
         Ok(())
@@ -912,9 +913,10 @@ mod tests {
             kernel(vec![buf0(), stream32(1, &name, StreamDir::In, 2)]),
             5.0,
         );
+        let word = &raw mut host_word;
         // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut host_word) };
-        dev.set_buffer_arg(0, buffer).expect("set buffer");
+        let binding = || unsafe { word_buffer(word) };
+        dev.set_buffer_arg(0, binding()).expect("set buffer");
         dev.exec().expect("spawn simulation");
         let SimulationState::Running(run) = &dev.simulation_state else {
             panic!("missing simulation");
@@ -937,11 +939,19 @@ mod tests {
         write_buf0(&mut dev, 42);
         dev.read_from_device().expect("read back");
         assert_eq!(host_word, 42);
+
+        // Even an equal-size rebind needs a fresh name after kill.
+        dev.set_buffer_arg(0, binding()).expect("rebind");
+        let live = dev.ctx.buffers["buf0"].segment.path().to_owned();
+        assert_ne!(live, files[1]);
+        assert!(live.exists());
+
         // The old directory names are free for another run.
         for path in &dirs {
             std::fs::create_dir_all(path).expect("reuse the directory name");
         }
         dev.kill().expect("kill again");
+        assert!(!live.exists());
         drop(dev);
         for path in &dirs {
             std::fs::remove_dir(path).expect("the replacement directory survives");
@@ -955,9 +965,10 @@ mod tests {
         let mut host_word = 10u32;
         let mut dev = device(kernel(vec![buf0()]), 0.01);
         dev.setup_only = true;
+        let word = &raw mut host_word;
         // SAFETY: the word outlives the device and is idle during transfers.
-        let buffer = unsafe { word_buffer(&raw mut host_word) };
-        dev.set_buffer_arg(0, buffer).expect("set buffer");
+        let binding = || unsafe { word_buffer(word) };
+        dev.set_buffer_arg(0, binding()).expect("set buffer");
         dev.write_to_device().expect("upload");
         dev.exec().expect("set up");
         assert!(dev.is_finished().expect("set up is complete"));
@@ -988,6 +999,11 @@ mod tests {
         assert!(error.to_string().contains("buf0"));
         resumed.finish().unwrap();
         assert_eq!(output[..4], 0x1234_5678u32.to_le_bytes());
+
+        // A new binding invalidates the previous manual configuration.
+        dev.set_buffer_arg(0, binding())
+            .expect("rebind before setup");
+        assert!(resume_context(&dev.spec, &dev.tb_dir).is_err());
     }
 
     #[test]
@@ -1198,6 +1214,11 @@ mod tests {
         sim.as_mut_slice()[..4].copy_from_slice(&73u32.to_ne_bytes());
         dev.finish().expect("finish");
         assert_eq!((original, replacement), (73, 87));
+
+        bind(&mut dev, &raw mut replacement).expect("rebind after finish");
+        assert_eq!(dev.ctx.buffers["buf0"].segment.path(), sim.path());
+        dev.read_from_device().expect("read retained device bytes");
+        assert_eq!(replacement, 73);
     }
 
     #[test]
