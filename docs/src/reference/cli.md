@@ -479,6 +479,10 @@ The target recorded in the package selects the linker. With
 | `xilinx-slash` | `slashkit` | Matching [service or compute shell](../howto/v80.md) and configuration |
 | `xilinx-hls` | None | Use the packaged RTL directly. |
 
+For XO links and floorplan sweeps, use the installed platform name
+without leading or trailing whitespace. TAPA rejects directory markers
+(`.` and `..`), paths and `.xpfm` names before replacing link outputs.
+
 AI Engine ZIP links and VCK5000 controller builds also accept a platform
 directory. TAPA passes its `.xpfm` to `v++` as an absolute path. If you
 used a relative directory, run those steps from the same directory as

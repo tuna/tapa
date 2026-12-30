@@ -143,7 +143,7 @@ fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
     if job.platform.trim().is_empty() {
         return link_error("platform must not be empty");
     }
-    if platform_looks_like_path(&job.platform) {
+    if !is_platform_name(&job.platform) {
         return link_error(format!(
             "platform `{}` must be an installed platform name, not a path",
             job.platform
@@ -322,11 +322,16 @@ fn aie_inputs(job: &VitisLinkJob, files: &mut LinkFiles) -> Result<Option<AieInp
     }))
 }
 
-fn platform_looks_like_path(platform: &str) -> bool {
-    platform.contains(['/', '\\'])
-        || Utf8Path::new(platform)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("xpfm"))
+/// XO links and placement sweeps pass an installed name to v++.
+/// The tools run in their own directories, possibly on another host.
+#[must_use]
+pub fn is_platform_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.trim() == name
+        && !name.contains(['/', '\\', '\0'])
+        && !name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xpfm"))
 }
 
 fn ensure_under(path: &Utf8Path, root: &Utf8Path, item: &str, root_name: &str) -> Result<()> {
@@ -1294,7 +1299,15 @@ ap_clk             -0.100       -1.000
 
     #[test]
     fn rejects_platform_paths_and_non_xclbin_outputs_before_invocation() {
-        for platform in ["/opt/platform.xpfm", "platforms/test", "test.xpfm"] {
+        for platform in [
+            "/opt/platform.xpfm",
+            "platforms/test",
+            "test.xpfm",
+            ".XpFm",
+            "..",
+            "board ",
+            "a\0b",
+        ] {
             let mut fixture = Fixture::new();
             fixture.job.platform = platform.to_string();
             let error = fixture.rejected("path must fail");

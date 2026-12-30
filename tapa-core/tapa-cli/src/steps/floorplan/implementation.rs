@@ -53,7 +53,7 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
                 .to_string(),
         )
     })?;
-    if flow == Target::XilinxVitis && !is_logical_platform_name(platform) {
+    if flow == Target::XilinxVitis && !tapa_xilinx::tools::vitis::is_platform_name(platform) {
         return Err(CliError::InvalidArg(format!(
             "implementation platform `{platform}` must be an installed platform name, not a path",
         )));
@@ -75,13 +75,6 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
     };
     select_device(part_num, shell).map_err(|error| CliError::Floorplan(error.to_string()))?;
     Ok(target)
-}
-
-fn is_logical_platform_name(platform: &str) -> bool {
-    !platform.is_empty()
-        && platform == platform.trim()
-        && !platform.contains(['/', '\\'])
-        && !platform.to_ascii_lowercase().ends_with(".xpfm")
 }
 
 fn candidate_worker_count(requested_jobs: usize, candidate_count: usize) -> usize {
