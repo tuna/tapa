@@ -2129,13 +2129,14 @@ The PL graph must expose the AXIS identifier used by ADF and the link
 configuration. For a mixed call named `stage-0`, the local crossing
 `mid` becomes `stage_0_mid` on the PL side. After adding the memory
 movers, the compiler renames a conflicting private FIFO and its child
-bindings together. A generated memory channel can also claim a private
-PL FIFO by name or contain consecutive underscores, which Vivado forbids
-in block-design nets. In either case the compiler names the channel
-`tapa_mover_s<index>` using its partition stream index. If the prefix is
-taken, the compiler appends `x` characters to it. The host plan, ADF graph
-and PL mover all use that name. A private name cannot resolve collisions
-between public arguments, including individual memory lanes.
+bindings together. A memory channel that would claim a private PL FIFO
+by name gets the private pin `tapa_mover_s<index>` using its partition
+stream index. Memory channels and FIFO crossings also use this pin if
+their generated name contains consecutive underscores, which Vivado
+forbids in block-design nets. If the prefix is taken, the compiler appends
+`x` characters to it. The host plan, ADF graph and PL kernel use the
+same pin. A private name cannot resolve collisions between public
+arguments, including individual memory lanes.
 
 A lifted PLIO and a local queue can have distinct graph names but the
 same RTL spelling. For example, `x[0]_mid` and `x_0_mid` both become

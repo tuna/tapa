@@ -80,8 +80,10 @@ through a PLIO channel, and `tapa analyze` lists each crossing. An upper task
 whose tasks run on both is dissolved into its parent when the design is
 built. Its streams become the parent's, named `<instance>_<stream>`.
 For example, naming the call `"stage-0"` makes its local stream `mid`
-a crossing named `stage_0_mid` on the AXIS interface. Give each crossing
-a name distinct from the other kernel arguments. The mixed task must be
+a crossing named `stage_0_mid` on the AXIS interface. If the generated
+identifier contains consecutive underscores, TAPA gives the crossing a
+private AXIS name that Vivado accepts. Give each crossing a name distinct
+from the other kernel arguments. The mixed task must be
 invoked joined or detached and must invoke its own tasks joined or detached.
 Hybrid cosimulation and a simulator package
 run the body of such a task on the host and split the run among the tasks

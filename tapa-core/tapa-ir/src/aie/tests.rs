@@ -700,6 +700,23 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
         Some(crate::EndpointRef("Load".into(), 0))
     );
 
+    // A lifted channel can cross the hierarchy with a valid source
+    // spelling that gives Vivado a forbidden double underscore.
+    let mut labelled = g;
+    calls_mut(&mut labelled, "Top", "Mid")[0].name = Some("stage_".into());
+    labelled
+        .tasks
+        .get_mut("Mid")
+        .unwrap()
+        .rename_fifos(BTreeMap::from([("a_q".into(), "a[0]".into())]));
+    let (part, pl) = AiePartition::split(&labelled, TopFrames::Gmio).unwrap();
+    let pl = pl.unwrap();
+    pl.validate().expect("renamed PL crossings");
+    for stream in part.unwrap().streams {
+        assert!(!stream.name.contains("__"), "{}", stream.name);
+        assert_eq!(pl.tasks["Top"].fifos[&stream.name].depth, None);
+    }
+
     let err = derive_gmio(&vadd_below(1)).expect_err("sequential mixed upper");
     assert!(err.0.contains("invoked sequentially (step 1)"), "{err}");
 

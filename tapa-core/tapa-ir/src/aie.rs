@@ -22,8 +22,8 @@ use self::package::AieTile;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
-    array_channel, private_prefix_with, rtl_array_name, rtl_identifier, sanitize_identifier_name,
-    ArgCategory, IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
+    matches_array_name, private_prefix_with, rtl_identifier, sanitize_identifier_name, ArgCategory,
+    IdentifierPrefix, Port, MAX_AXI_BEAT_BITS,
 };
 use crate::synth_target::SynthTarget;
 use crate::task::{visit_instances, Invocation, PortDeclarations, Task, TaskLevel};
@@ -443,7 +443,7 @@ impl AiePartition {
             top_frames,
             path: String::new(),
             source: String::new(),
-            mover_conflicts: Vec::new(),
+            private_plios: Vec::new(),
             kernels,
             streams: Vec::new(),
         };
@@ -469,8 +469,8 @@ impl AiePartition {
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
-        // Reserve all source and ADF names before renaming memory PLIOs.
-        if !builder.mover_conflicts.is_empty() {
+        // Reserve all source and ADF names before renaming any PLIO.
+        if !builder.private_plios.is_empty() {
             let reserved = top
                 .fifos
                 .keys()
@@ -480,10 +480,13 @@ impl AiePartition {
             // Letter padding avoids both Vivado's forbidden double underscore
             // and the numbered lane of a public array called `tapa_mover`.
             let prefix = private_prefix_with("tapa_mover_s", 'x', reserved);
-            for index in builder.mover_conflicts {
+            for (index, mover) in builder.private_plios {
                 let stream = &mut partition.streams[index];
                 stream.name = format!("{prefix}{index}");
-                stream.fifo.clone_from(&stream.name);
+                // Ordinary crossings retain their source FIFO until projection.
+                if mover {
+                    stream.fifo.clone_from(&stream.name);
+                }
             }
         }
         partition.assign_locations(source)?;
@@ -864,7 +867,7 @@ impl AiePartition {
             if stream.ring.is_some() {
                 top.fifos.remove(&stream.fifo);
             } else if let Some(fifo) = top.fifos.get_mut(&stream.fifo) {
-                if stream.name != stream.fifo && array_channel(&stream.fifo).is_none() {
+                if !matches_array_name(&stream.fifo, &stream.name) {
                     aliases.insert(stream.fifo.clone(), stream.name.clone());
                 }
                 fifo.depth = None;
@@ -1693,9 +1696,9 @@ fn name_pl_fifos(top: &mut Task, mut aliases: PinNames) {
         }
     }
 
-    let renamed = top
-        .local_fifos()
-        .filter(|&(_, raw)| rtl_identifier(raw) != rtl_array_name(raw) || ports.contains_key(raw));
+    let renamed = top.local_fifos().filter(|&(_, raw)| {
+        !matches_array_name(raw, &rtl_identifier(raw)) || ports.contains_key(raw)
+    });
     top.assign_fifo_names(&mut aliases, renamed);
     top.rename_fifos(aliases);
 }
@@ -1747,8 +1750,8 @@ struct Builder<'g> {
     // prefix ends, so even a deep hierarchy needs one copy of its names.
     path: String,
     source: String,
-    // Memory channels with illegal Vivado names or a private FIFO collision.
-    mover_conflicts: Vec<usize>,
+    // (PLIO index, generated mover) for channels needing a private pin.
+    private_plios: Vec<(usize, bool)>,
     kernels: Vec<(AieKernel, Option<String>)>,
     streams: Vec<(AieStream, Option<String>)>,
 }
@@ -1838,7 +1841,11 @@ impl<'g> Builder<'g> {
                 TopFrames::Rings => return Ok(self.push_ring(name, words, frame, input)),
             }
         };
-        let id = self.push_stream(sanitize_identifier_name(name), name, words, frame, kind);
+        let pin = sanitize_identifier_name(name);
+        if matches!(kind, AieStreamKind::Plio { .. }) && pin.contains("__") {
+            self.private_plios.push((self.streams.len(), false));
+        }
+        let id = self.push_stream(pin, name, words, frame, kind);
         Ok(Binding::Stream(id, None))
     }
 
@@ -1891,7 +1898,7 @@ impl<'g> Builder<'g> {
                 || (self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
                     && self.declarations.exact(&graph.top, &name).is_none())
             {
-                self.mover_conflicts.push(index);
+                self.private_plios.push((index, true));
             }
             self.push_stream(name.clone(), name, words, None, kind);
         }

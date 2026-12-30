@@ -119,6 +119,15 @@ pub fn rtl_array_name(name: &str) -> Cow<'_, str> {
     array_fragments(name, false).map_or(Cow::Borrowed(name), |parts| Cow::Owned(parts.concat()))
 }
 
+/// Compare a physical pin with the spelling of a logical stream lane
+/// without allocating a temporary string for every lane.
+pub(crate) fn matches_array_name(name: &str, pin: &str) -> bool {
+    let Some(parts) = array_fragments(name, false) else {
+        return name == pin;
+    };
+    parts.into_iter().try_fold(pin, str::strip_prefix) == Some("")
+}
+
 /// Return a private prefix disjoint from every existing name. Each
 /// generated name must start with this prefix and have a nonempty suffix.
 #[must_use]
