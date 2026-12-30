@@ -16,10 +16,12 @@ use crate::port::{Direction, Port, Width, Widths};
 use crate::signal::{Signal, SignalKind};
 use crate::VerilogModule;
 
-#[derive(Clone)]
-struct Assignment {
-    lhs: Expr,
-    rhs: Expr,
+/// Generated logic is appended in three groups in Verilog emission order.
+#[derive(Clone, Default)]
+struct Logic {
+    instances: Vec<ModuleInstance>,
+    assignments: Vec<(Expr, Expr)>,
+    registers: Vec<(Box<str>, Box<str>, Expr)>,
 }
 
 /// A typed interface, editable body and generated logic.
@@ -30,10 +32,7 @@ pub struct MutableModule {
     /// Raw body text between port declarations and `endmodule`.
     pub body_text: String,
     preserve_syntax: bool,
-    /// New instances in emission order.
-    added_instances: Vec<ModuleInstance>,
-    assignments: Vec<Assignment>,
-    registers: Vec<(Expr, Assignment)>,
+    logic: Logic,
 }
 
 /// A port and a signal can share a name. Keep the first of each kind.
@@ -51,9 +50,7 @@ pub struct Declarations<'a> {
     ports: &'a mut Vec<Port>,
     signals: &'a mut Vec<Signal>,
     syntax: &'a mut BTreeMap<Box<str>, Option<SignalSyntax>>,
-    instances: &'a mut Vec<ModuleInstance>,
-    assignments: &'a mut Vec<Assignment>,
-    registers: &'a mut Vec<(Expr, Assignment)>,
+    logic: &'a mut Logic,
     names: HashMap<Box<str>, Positions>,
 }
 
@@ -178,12 +175,12 @@ impl Declarations<'_> {
 
     /// Add a module instance to the body.
     pub fn add_instance(&mut self, instance: ModuleInstance) {
-        self.instances.push(instance);
+        self.logic.instances.push(instance);
     }
 
     /// Drive a net or part-select continuously.
     pub fn assign(&mut self, lhs: Expr, rhs: Expr) {
-        self.assignments.push(Assignment { lhs, rhs });
+        self.logic.assignments.push((lhs, rhs));
     }
 
     /// Drive a complete named signal continuously.
@@ -193,11 +190,9 @@ impl Declarations<'_> {
 
     /// Sample `value` into `output` on each rising edge of `clock`.
     pub fn register(&mut self, clock: &str, output: &str, value: Expr) {
-        let assignment = Assignment {
-            lhs: Expr::ident(output),
-            rhs: value,
-        };
-        self.registers.push((Expr::ident(clock), assignment));
+        self.logic
+            .registers
+            .push((clock.into(), output.into(), value));
     }
 }
 
@@ -255,9 +250,7 @@ impl MutableModule {
             body_text: String::new(),
             preserve_syntax: false,
             inner: module,
-            added_instances: Vec::new(),
-            assignments: Vec::new(),
-            registers: Vec::new(),
+            logic: Logic::default(),
         }
     }
 
@@ -308,9 +301,7 @@ impl MutableModule {
             ports,
             signals,
             syntax: &mut self.inner.signal_syntax,
-            instances: &mut self.added_instances,
-            assignments: &mut self.assignments,
-            registers: &mut self.registers,
+            logic: &mut self.logic,
             names,
         }
     }
@@ -386,7 +377,7 @@ impl MutableModule {
             let _ = writeln!(out, "{body}\n");
         }
         let mut names = HashSet::new();
-        for inst in &self.added_instances {
+        for inst in &self.logic.instances {
             check_args(&inst.ports, &mut names)?;
             check_args(&inst.params, &mut names)?;
             if let Some(attribute) = attribute {
@@ -394,10 +385,11 @@ impl MutableModule {
             }
             let _ = writeln!(out, "{inst}");
         }
-        for Assignment { lhs, rhs } in &self.assignments {
+        for (lhs, rhs) in &self.logic.assignments {
             let _ = writeln!(out, "assign {lhs} = {rhs};");
         }
-        for (clock, Assignment { lhs, rhs }) in &self.registers {
+        for (clock, output, rhs) in &self.logic.registers {
+            let (clock, lhs) = (crate::emit::ident(clock), crate::emit::ident(output));
             let _ = writeln!(
                 out,
                 "always @(posedge {clock}) begin\n  {lhs} <= {rhs};\nend\n"
@@ -426,15 +418,15 @@ impl MutableModule {
     // Ports and their backing storage can share a name. Instances cannot.
     // Index only new instances, even for a large retained HLS header.
     fn check_instances(&self) -> Result<(), BuilderError> {
-        if self.added_instances.is_empty() {
+        if self.logic.instances.is_empty() {
             return Ok(());
         }
         let conflict = |name: &str| BuilderError::ConflictingInstance {
             module: self.inner.name.clone(),
             name: name.to_owned(),
         };
-        let mut instances = HashSet::with_capacity(self.added_instances.len());
-        for inst in &self.added_instances {
+        let mut instances = HashSet::with_capacity(self.logic.instances.len());
+        for inst in &self.logic.instances {
             checked_name(&inst.module_name)?;
             let key = checked_name(&inst.instance_name)?;
             if !instances.insert(key) {
