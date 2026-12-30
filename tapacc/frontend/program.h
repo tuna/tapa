@@ -197,9 +197,6 @@ struct TaskDecl {
     return IsUpper() && target == SynthTarget::HLS &&
            !signature.Parameter(param).channels;
   }
-  bool operator<(const TaskDecl& other) const {
-    return signature.name < other.signature.name;
-  }
 };
 
 // Only an upper task has a graph of child instances and FIFOs.

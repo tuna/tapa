@@ -18,6 +18,7 @@
 #include "clang/AST/Mangle.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "build_program.h"
 #include "codegen/tree_writer.h"
@@ -190,9 +191,6 @@ class ProgramBuilder {
       Function& task;
       bool changed_graph = false;
       size_t name_length;  // Before the internal linkage suffix.
-      bool IsOrdinaryTask() const {
-        return task.selected && !task.is_template_spec;
-      }
     };
     // Both stages refer to the same program-owned keys. A declaration
     // absent from the index has no task to rewrite in the second pass.
@@ -221,8 +219,8 @@ class ProgramBuilder {
 
     // Only written functions have their own spelling to rewrite.
     std::vector<const clang::FunctionDecl*> file_funcs, instantiated;
-    // Ordinary tasks and the wrappers visible here, in hardware-name order.
-    std::set<TaskDecl> ordinary, wrappers;
+    // Selected declarations in hardware-name order, including specializations.
+    llvm::SmallVector<const Binding*, 8> outputs;
     // A shared header needs the same movers in declaration order.
     std::vector<PortDecl> mover_sites;
 

@@ -638,7 +638,9 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   // Own the whole redeclaration chain once, including in a TU that
   // sees several forward declarations but no definition. Start at the
   // last declaration so adjacent line markers stay in the same order.
-  for (const auto& model : tu.ordinary) {
+  for (const auto* source : tu.outputs) {
+    if (source->task.is_template_spec) continue;
+    const TaskDecl model{source->task, source->decl};
     const auto& name = model.signature.name;
     for (const auto* decl : model.def->getMostRecentDecl()->redecls()) {
       if (decl->isThisDeclarationADefinition()) continue;
@@ -681,8 +683,8 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   // canonical declaration identifies a task in this TU.
   for (const auto* func : tu.file_funcs) {
     const auto* source = tu.Source(func);
-    if (source && source->IsOrdinaryTask()) continue;
     auto* task = source ? &source->task : nullptr;
+    if (task && task->selected && !task->is_template_spec) continue;
     const auto* variants =
         task && task->variants ? &task->variants->guards : nullptr;
     if (variants ||
@@ -744,9 +746,16 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     tails[after->getEndLoc()] +=
         "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n";
   };
-  for (const auto& model : tu.wrappers) {
-    emit_after(model.invoker, model.signature.name,
-               Backend(model).GenerateWrapper());
+  for (const auto* source : tu.outputs) {
+    const auto& task = source->task;
+    if (!task.is_template_spec ||
+        (task.IsFramedKernel() && task.EntryOwner() != task.invoker))
+      continue;
+    // A shared forward declaration must render identically in each TU.
+    if (const auto* invoker = tu.Definition(*task.invoker))
+      emit_after(
+          invoker->decl, task.name,
+          Backend({task, source->decl, invoker->decl}).GenerateWrapper());
   }
   for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})

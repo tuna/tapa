@@ -949,10 +949,11 @@ TEST(Rewrite, SharedWrapperDoesNotRequireALaterTypeAlias) {
       void Forward(tapa::ostream<Value>& out, Token token) { out.write(N); }
     }
   )tapa";
+  // Sort the invoker after the wrapper to exercise guard and wrapper order.
   const std::string top = R"tapa(
     namespace app {
       using Value = float;
-      inline void Top(tapa::ostream<int>& x, device::Token key) {
+      inline void worker(tapa::ostream<int>& x, device::Token key) {
         tapa::task().invoke(::device::Forward<4>, x, key);
       }
     }
@@ -968,7 +969,7 @@ TEST(Rewrite, SharedWrapperDoesNotRequireALaterTypeAlias) {
           #include "top.h"
           #include "leaf.h"
         )tapa"}},
-      "Top", {}, {"-std=c++17"},
+      "worker", {}, {"-std=c++17"},
       {{"/proj/leaf.h", leaf}, {"/proj/top.h", top}});
   ASSERT_TRUE(run.ok);
   // The common alias keeps the private record accessible in both files.

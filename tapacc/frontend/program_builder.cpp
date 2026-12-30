@@ -890,20 +890,13 @@ bool ProgramBuilder::BindTasks(TuIndex& tu) {
         task.target != SynthTarget::Ignore)
       DiagnoseTaskBody(source);
     compatible &= tu.BindInterface(source, def);
-    if (source.IsOrdinaryTask()) {
-      tu.ordinary.insert({task, def});
-      continue;
-    }
-    if (task.level == TaskLevel::kLower && task.call_name.empty())
+    if (task.is_template_spec && task.level == TaskLevel::kLower &&
+        task.call_name.empty())
       task.call_name = task.TemplateCallName(def);
-    // The mangled wrapper is spliced after its invoker's definition; a TU
-    // holding only the invoker's declaration must not splice anything into
-    // it, or the header holding that declaration would render differently
-    // than in the TU that owns the definition.
-    if (task.IsFramedKernel() && task.EntryOwner() != task.invoker) continue;
-    if (const auto* invoker = tu.Definition(*task.invoker))
-      tu.wrappers.insert({task, def, invoker->decl});
+    tu.outputs.push_back(&source);
   }
+  llvm::sort(tu.outputs,
+             [](auto* a, auto* b) { return a->task.name < b->task.name; });
   return compatible;
 }
 
