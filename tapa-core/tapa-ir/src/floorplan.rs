@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use strum::{EnumString, IntoStaticStr};
 
 use crate::connectivity::MemoryBank;
@@ -136,7 +136,7 @@ pub enum Resource {
 }
 
 impl<'de> Deserialize<'de> for Resource {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let WireText(name) = WireText::deserialize(de)?;
         name.parse().map_err(|_| {
             serde::de::Error::invalid_value(
@@ -211,13 +211,13 @@ impl fmt::Display for Coor {
 }
 
 impl Serialize for Coor {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for Coor {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let WireText(name) = WireText::deserialize(de)?;
         Self::from_region_or_slot_name(&name)
             .ok_or_else(|| serde::de::Error::custom(format!("invalid region `{name}`")))
@@ -675,62 +675,50 @@ impl fmt::Display for SlotTag {
 }
 
 impl Serialize for SlotTag {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-/// Only the JSON boundary handles route tags. The planner, RTL, and XDC
-/// all consume the same ordered coordinates, including repeated registers.
-mod slot_path {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use super::{Coor, Slot, SlotTag, WireText};
-
-    pub fn serialize<S: Serializer>(path: &[Slot], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(path.iter().copied().map(SlotTag))
+impl<'de> Deserialize<'de> for SlotTag {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let WireText(name) = WireText::deserialize(de)?;
+        Coor::from_region_or_slot_name(&name)
+            .and_then(Coor::atomic_slot)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid slot `{name}`")))
     }
+}
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Slot>, D::Error> {
-        Vec::<WireText>::deserialize(de)?
-            .into_iter()
-            .map(|WireText(name)| {
-                Coor::from_region_or_slot_name(&name)
-                    .and_then(Coor::atomic_slot)
-                    .ok_or_else(|| serde::de::Error::custom(format!("invalid slot `{name}`")))
-            })
-            .collect()
-    }
+fn write_path<S: Serializer>(path: &[Slot], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(path.iter().copied().map(SlotTag))
+}
+
+fn read_path<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Slot>, D::Error> {
+    let path = Vec::<SlotTag>::deserialize(de)?;
+    Ok(path.into_iter().map(|tag| tag.0).collect())
 }
 
 // Usage is per slot. Keep the rectangle spelling on disk and reject
 // repeated keys even when two spellings designate the same coordinate.
-mod slot_usage {
-    use std::collections::BTreeMap;
+fn write_usage<S: Serializer>(
+    usage: &BTreeMap<Slot, Area>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(usage.iter().map(|(&(x, y), area)| (Coor::slot(x, y), area)))
+}
 
-    use serde::{Deserializer, Serializer};
-
-    use super::{Area, Coor, Slot};
-
-    pub fn serialize<S: Serializer>(
-        usage: &BTreeMap<Slot, Area>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(usage.iter().map(|(&(x, y), area)| (Coor::slot(x, y), area)))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<BTreeMap<Slot, Area>, D::Error> {
-        de.deserialize_map(crate::error::UniqueMap {
-            expected: "per-slot resource usage",
-            entries: BTreeMap::new(),
-            key: |region: Coor| {
-                region
-                    .atomic_slot()
-                    .ok_or_else(|| format!("usage key `{region}` is not an atomic slot"))
-            },
-            duplicate: |&(x, y)| format!("duplicate usage for `{}`", Coor::slot(x, y)),
-        })
-    }
+fn read_usage<'de, D: Deserializer<'de>>(de: D) -> Result<BTreeMap<Slot, Area>, D::Error> {
+    de.deserialize_map(crate::error::UniqueMap {
+        expected: "per-slot resource usage",
+        entries: BTreeMap::new(),
+        key: |region: Coor| {
+            region
+                .atomic_slot()
+                .ok_or_else(|| format!("usage key `{region}` is not an atomic slot"))
+        },
+        duplicate: |&(x, y)| format!("duplicate usage for `{}`", Coor::slot(x, y)),
+    })
 }
 
 /// Physical route and register placement for one typed channel.
@@ -741,13 +729,13 @@ pub struct PipelineRoute {
     pub channel: RoutedChannel,
     /// The slot path the channel takes, head to tail, e.g.
     /// `["SLOT_X0Y0", "SLOT_X0Y1"]`.
-    #[serde(with = "slot_path")]
+    #[serde(serialize_with = "write_path", deserialize_with = "read_path")]
     pub route: Vec<Slot>,
     /// How registers are distributed across the route's hops.
     #[serde(deserialize_with = "crate::error::label")]
     pub scheme: PipelineScheme,
     /// Ordered per-Body-cell slot assignment (one entry per Body cell).
-    #[serde(with = "slot_path")]
+    #[serde(serialize_with = "write_path", deserialize_with = "read_path")]
     pub reg_regions: Vec<Slot>,
 }
 
@@ -804,7 +792,7 @@ pub struct FloorplanResult {
     pub routes: Vec<PipelineRoute>,
     /// Achieved per-slot resource usage, including generated stream pipeline
     /// storage and registers, keyed by slot for reporting and DRCs.
-    #[serde(with = "slot_usage")]
+    #[serde(serialize_with = "write_usage", deserialize_with = "read_usage")]
     pub slot_usage: BTreeMap<Slot, Area>,
 }
 
@@ -1246,7 +1234,7 @@ mod tests {
             ("SLOT_X1Y2_TO_SLOT_X2Y3", Coor::span(1, 2, 2, 3), None),
         ] {
             assert_eq!(Coor::from_region_or_slot_name(tag), Some(expected), "{tag}");
-            let path = slot_path::deserialize(json!([tag]));
+            let path = read_path(json!([tag]));
             assert_eq!(path.ok(), atomic.map(|slot| vec![slot]), "{tag}");
         }
     }
@@ -1262,7 +1250,7 @@ mod tests {
         ] {
             assert_eq!(Coor::from_region_name(tag), None, "{tag}");
             assert_eq!(Coor::from_region_or_slot_name(tag), None, "{tag}");
-            assert!(slot_path::deserialize(json!([tag])).is_err(), "{tag}");
+            assert!(read_path(json!([tag])).is_err(), "{tag}");
         }
     }
 
@@ -1552,8 +1540,13 @@ mod tests {
                 "SLOT_X0Y0_TO_SLOT_X0Y4294967295",
             ] {
                 route[field][1] = stage.into();
-                let err = serde_json::from_value::<PipelineRoute>(route.clone()).unwrap_err();
-                assert!(err.to_string().contains(stage), "{field}: {err}");
+                let err = crate::error::parse_json::<PipelineRoute>(&route.to_string())
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    err.contains(stage) && err.contains(&format!("{field}[1]")),
+                    "{err}"
+                );
             }
             route[field][1] = saved;
         }
