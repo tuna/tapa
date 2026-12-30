@@ -329,8 +329,9 @@ parameter, for example `[[tapa::ring(8)]] tapa::istream<float>& rows`.
   a memory lane or an AI Engine PLIO, already uses a name such as
   `rows_host_frames`, TAPA appends `_tapa` to the register name until it
   is free. XRT and cosimulation use those final registers and
-  leave the original argument visible to the host. The runtime owns the
-  ring buffer and rejects a host mmap binding at that argument index.
+  reject host scalar bindings to them. The original argument remains
+  visible to the host. The runtime owns the ring buffer and rejects a host
+  mmap binding at that argument index.
   Cosimulation shares one memory segment per argument name. If another
   mmap index in `kernel.xml` names the same segment, the runtime rejects
   a host mmap binding there too.

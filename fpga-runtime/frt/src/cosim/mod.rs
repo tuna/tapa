@@ -2,7 +2,7 @@ use crate::device::{Bindings, Device, HostBuffer, HostRing, Port, StreamVisitor}
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
-use frt_cosim::metadata::{ArgKind, ArgSpec, KernelSpec};
+use frt_cosim::metadata::{ring_args, ArgKind, ArgSpec, KernelSpec};
 use frt_cosim::runner::verilator::VerilatorRunner;
 use frt_cosim::runner::xsim::XsimRunner;
 use frt_cosim::runner::{SimRunner, Simulation};
@@ -81,10 +81,11 @@ impl CosimDevice {
         let work_dir = frt_shm::env_non_empty_os(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
         let parallel = env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL);
         let (tb_dir, temp_tb) = make_tb_dir(work_dir.as_deref(), parallel)?;
+        let (bindings, registers) = Self::bindings(&spec)?;
         let (ctx, rings, runner) = if env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM) {
             (resume_context(&spec, &tb_dir)?, Vec::new(), None)
         } else {
-            let rings = CosimRing::of(&spec)?;
+            let rings = CosimRing::of(&spec, registers)?;
             let ctx = CosimContext::new(&spec)?;
             let runner: Box<dyn SimRunner + Send> = match sim {
                 Simulator::Verilator => Box::new(VerilatorRunner {
@@ -103,7 +104,7 @@ impl CosimDevice {
             (ctx, rings, Some(runner))
         };
         Ok(Self {
-            bindings: Self::bindings(&spec)?,
+            bindings,
             spec,
             ctx,
             runner,
@@ -116,18 +117,20 @@ impl CosimDevice {
         })
     }
 
-    fn bindings(spec: &KernelSpec) -> Result<Bindings<usize>> {
+    fn bindings(spec: &KernelSpec) -> Result<(Bindings<usize>, &[[ArgSpec; 3]])> {
+        let (users, registers) = ring_args(&spec.args)?;
         // Several XML IDs may name the same physical segment, even on
         // different buses. Protect every alias of a ring from replacement.
         let mut names = HashMap::new();
         for (at, (arg, _)) in spec.ring_ports().enumerate() {
             names.insert(arg.name.as_str(), Port::Ring(at as u32));
         }
-        Bindings::new(&spec.args, |arg, slots| {
+        let bindings = Bindings::new(users, |arg, slots| {
             Ok(*names
                 .entry(&arg.name)
                 .or_insert_with(|| slots.reserve_buffer()))
-        })
+        })?;
+        Ok((bindings, registers))
     }
 
     /// A new launch supersedes any read scheduled on a finished run,
@@ -681,7 +684,7 @@ mod tests {
     use super::*;
     use crate::device::BufferAccess;
     use crate::fixtures::{mmap, scalar, stream32};
-    use frt_cosim::metadata::{ring_args, ArgSpec, Mode, StreamDir};
+    use frt_cosim::metadata::{ArgSpec, Mode, StreamDir};
     use std::collections::HashMap;
     use std::process::Command;
     use std::time::Duration;
@@ -718,10 +721,11 @@ mod tests {
 
     fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
         let (tb_dir, temp_tb) = make_tb_dir(None, false).expect("create temp dir");
+        let (bindings, registers) = CosimDevice::bindings(&spec).expect("bindings");
         CosimDevice {
-            bindings: CosimDevice::bindings(&spec).expect("bindings"),
+            bindings,
             ctx: CosimContext::new(&spec).expect("create cosim context"),
-            rings: CosimRing::of(&spec).expect("ring"),
+            rings: CosimRing::of(&spec, registers).expect("ring"),
             spec,
             runner: Some(Box::new(SleepRunner { sleep_seconds })),
             tb_dir,
@@ -1067,7 +1071,7 @@ mod tests {
         spec.args[1].name = "buf0_kernel_frames".into();
         spec.args[2].name = "buf0_host_frames".into();
         ring_args(&spec.args).expect_err("reversed counters");
-        assert!(CosimRing::of(spec).is_err());
+        assert!(CosimDevice::bindings(spec).is_err());
 
         for arg in &mut spec.args {
             arg.register = frt_cosim::metadata::Register::Missing;
@@ -1075,11 +1079,15 @@ mod tests {
         append_controls(spec, "_tapa");
         let (_, registers) = ring_args(&spec.args).unwrap();
         assert_eq!(registers[0].each_ref().map(|arg| arg.id), [4, 5, 6]);
-        CosimRing::of(spec).expect("use the generated counters");
+        let mut dev = device(spec.clone(), 0.0);
+        for id in 1..=3 {
+            dev.set_scalar_arg(id, &[1]).expect("user scalar");
+            dev.set_scalar_arg(id + 3, &[1]).expect_err("pump control");
+        }
 
         // A stream can also claim the natural shape name.
         spec.args[3] = stream32(3, "buf0_ring_shape", StreamDir::In, 2);
-        CosimRing::of(spec).expect("stream forces the shape suffix");
+        device(spec.clone(), 0.0);
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
         ring_args(&spec.args).expect_err("unexpected suffix");
@@ -1350,7 +1358,7 @@ mod tests {
             stream32(2, "s_out", StreamDir::Out, 16),
             scalar(7, "n", 32),
         ];
-        dev.bindings = CosimDevice::bindings(&dev.spec).unwrap();
+        dev.bindings = CosimDevice::bindings(&dev.spec).unwrap().0;
         dev.runner = None;
         dev
     }

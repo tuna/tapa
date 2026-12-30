@@ -1436,8 +1436,8 @@ identifies the rings.
 In argument ID order, TAPA appends one register triple per ring in memory
 argument order. Each triple contains two 32-bit counters (host, then kernel)
 and the 64-bit shape. XRT and cosimulation verify the names, order and
-widths against the ring arguments before starting the pumps. XRT leaves
-all other scalars visible to the host.
+widths against the ring arguments before starting the pumps. Both runtimes
+reserve these registers for the pumps and expose all other scalars to the host.
 
 #### Run the conformance test
 

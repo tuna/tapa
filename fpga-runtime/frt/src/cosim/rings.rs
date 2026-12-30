@@ -54,8 +54,7 @@ pub(super) struct CosimRing {
 impl CosimRing {
     /// The rings of `spec`, each at its memory argument, with its registers
     /// at the offsets the control slave gives them.
-    pub(super) fn of(spec: &KernelSpec) -> Result<Vec<Self>> {
-        let (_, registers) = frt_cosim::metadata::ring_args(&spec.args)?;
+    pub(super) fn of(spec: &KernelSpec, registers: &[[ArgSpec; 3]]) -> Result<Vec<Self>> {
         if registers.len() != spec.rings.len() {
             return Err(FrtError::MetadataParse(
                 "kernel and graph disagree on frame rings".into(),
