@@ -77,15 +77,9 @@ impl CliError {
     /// conventional status 2 for command-line usage errors.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        // A vendor error that carries a child status forwards it. Which of
-        // its variants those are is `XilinxError`'s to say, not ours.
-        if let Self::Xilinx(error) = self {
-            if let Some(code) = error.tool_exit_code() {
-                return normalize_child_exit_code(code);
-            }
-        }
-        match self {
-            Self::TapaccFailed { code, .. } => normalize_child_exit_code(*code),
+        let child = match self {
+            Self::TapaccFailed { code, .. } => Some(*code),
+            Self::Xilinx(error) => error.tool_exit_code(),
             Self::ClapParse { .. }
             | Self::WorkDir(..)
             | Self::MissingState { .. }
@@ -93,25 +87,21 @@ impl CliError {
             | Self::InvalidArg(..)
             | Self::RemoteConfigParse { .. }
             | Self::TapaccNotFound { .. }
-            | Self::TapaccNotExecutable { .. } => 2,
+            | Self::TapaccNotExecutable { .. } => return 2,
             Self::Io(..)
             | Self::Json(..)
             | Self::Schema(..)
-            | Self::Xilinx(..)
             | Self::Aie(..)
             | Self::Archive(..)
             | Self::Update(..)
             | Self::Codegen(..)
             | Self::Floorplan(..)
-            | Self::Report(..) => 1,
-        }
-    }
-}
-
-fn normalize_child_exit_code(code: i32) -> u8 {
-    match u8::try_from(code) {
-        Ok(0) | Err(_) => 1,
-        Ok(code) => code,
+            | Self::Report(..) => None,
+        };
+        child
+            .and_then(|code| u8::try_from(code).ok())
+            .filter(|&code| code != 0)
+            .unwrap_or(1)
     }
 }
 
@@ -135,31 +125,19 @@ mod tests {
 
     #[test]
     fn child_tool_exit_status_is_preserved() {
-        assert_eq!(
-            CliError::TapaccFailed {
-                code: 7,
-                stderr: "failed".to_owned(),
-            }
-            .exit_code(),
-            7
-        );
-        assert_eq!(
-            CliError::Xilinx(tapa_xilinx::XilinxError::ToolFailure {
-                program: "vivado".to_owned(),
-                code: 3,
-                stderr: "failed".to_owned(),
-            })
-            .exit_code(),
-            3
-        );
-        assert_eq!(
-            CliError::TapaccFailed {
-                code: -1,
-                stderr: "signal".to_owned(),
-            }
-            .exit_code(),
-            1
-        );
+        for (code, expected) in [(-1, 1), (0, 1), (3, 3), (7, 7), (255, 255), (256, 1)] {
+            let frontend = CliError::TapaccFailed {
+                code,
+                stderr: String::new(),
+            };
+            let vendor = CliError::Xilinx(tapa_xilinx::XilinxError::ToolFailure {
+                program: "vivado".into(),
+                code,
+                stderr: String::new(),
+            });
+            assert_eq!(frontend.exit_code(), expected);
+            assert_eq!(vendor.exit_code(), expected);
+        }
     }
 
     #[test]
