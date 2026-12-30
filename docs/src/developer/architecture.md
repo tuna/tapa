@@ -1439,7 +1439,10 @@ M-AXI masters differ only in case, the packer gives the later one a
 `_tapa` suffix, repeating it until the name is free. A master that would
 overlap a declared stream gets the same treatment. Reserve every XML
 interface before choosing aliases, even when the RTL header omits its
-pins. Only the packaging copy of the top RTL and the XML port binding
+pins. Skip names used by the top module in any conditional branch,
+including instance and named block identifiers. A helper module's own
+ports and names after a dot do not occupy the top's namespace.
+Only the packaging copy of the top RTL and the XML port binding
 use the new name. Argument names, IDs, offsets and the synthesis tree
 stay unchanged. The packer bridges each renamed pin at the module
 boundary and reuses its storage.

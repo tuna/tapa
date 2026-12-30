@@ -138,6 +138,14 @@ impl VerilogModule {
         std::iter::once(self).chain(&self.original.alternatives)
     }
 
+    /// Words in all selected task declarations, including conditional
+    /// branches. Neighboring modules and comments do not contribute tokens.
+    pub fn source_words(&self) -> impl Iterator<Item = &str> {
+        self.variants().flat_map(|m| {
+            tapa_protocol::verilog::declaration_words(&m.source()[m.original.declaration.clone()])
+        })
+    }
+
     /// Names occupied by ports, parameters and signals, without Verilog
     /// escape markers. Include all conditional task declarations.
     pub fn declared_names(&self) -> impl Iterator<Item = &str> {

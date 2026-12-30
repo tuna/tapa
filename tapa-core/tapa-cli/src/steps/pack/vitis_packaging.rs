@@ -193,8 +193,8 @@ fn assign_master_aliases<'a>(
     module: &VerilogModule,
     ports: &'a mut [KernelXmlPort],
 ) -> BTreeMap<&'a str, &'a str> {
-    // Vivado groups all interfaces without regard to case. Streams keep
-    // their declared spelling, even if they come after a matching master.
+    // Vivado folds case. Claim streams before masters, including arguments
+    // without a surviving RTL pin.
     let master = |name: &str| {
         let (prefix, base) = name.split_at_checked(M_AXI_PREFIX.len())?;
         prefix
@@ -206,8 +206,6 @@ fn assign_master_aliases<'a>(
         .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
         .filter_map(|p| Some((master(&p.name)?, None)))
         .collect();
-    // Claim every declared bus before allocating aliases. Even a master
-    // with no surviving pin still has an entry in kernel.xml.
     let mut conflicts = Vec::new();
     for port in ports
         .iter_mut()
@@ -222,11 +220,15 @@ fn assign_master_aliases<'a>(
     if conflicts.is_empty() {
         return aliases;
     }
-    // Internal pins can reserve an alias even without a kernel argument.
-    taken.extend(module.declared_names().filter_map(|pin| {
-        let (bus, _) = pin.rsplit_once('_')?;
-        let (_, tail) = bus.rsplit_once('_')?;
-        if !tail.eq_ignore_ascii_case("tapa") {
+    // Instances and named blocks can also occupy a pin name. Names after
+    // a dot belong to another scope, e.g. a child port in a connection.
+    let mut member = false;
+    taken.extend(module.source_words().filter_map(|word| {
+        if std::mem::replace(&mut member, word == ".") {
+            return None;
+        }
+        let (bus, _) = identifier(word).rsplit_once('_')?;
+        if !bus.rsplit_once('_')?.1.eq_ignore_ascii_case("tapa") {
             return None;
         }
         Some((master(bus)?, None))
@@ -793,11 +795,14 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Top.v");
-        let rtl = r"module Helper(input [127:0] m_axi_A_RDATA); endmodule
+        let rtl = r"module Helper(input [127:0] m_axi_A_RDATA,
+                         input m_axi_A_tapa_tapa_tapa_ARVALID); endmodule
                       (* keep_hierarchy = 1 *) module Top(input [3:0] m_axi_a_ARREGION,
                       input signed [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
                       output reg m_axi_A_ARVALID, event_seen, output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
                       input wire [31:0] m_axi_b_TDATA);
+                      Helper m_axi_A_tapa_tapa_ARVALID(
+                        .m_axi_A_RDATA({4{m_axi_A_RDATA}}), .m_axi_A_tapa_tapa_tapa_ARVALID(1'b0));
                       wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;
                       always @* {m_axi_A_ARVALID, event_seen} = sign_mask[1:0];
                       assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0]; endmodule";
@@ -833,18 +838,18 @@ mod tests {
         assert_eq!(ports[3].width, 64);
         assert_eq!(ports[4].name, "m_axi_b");
         assert_eq!(ports[1].name, "A");
-        assert_eq!(ports[1].port, "A_tapa_tapa");
+        assert_eq!(ports[1].port, "A_tapa_tapa_tapa");
         assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
         assert!(src.starts_with(rtl.split_once("Top(").unwrap().0));
         assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
-        assert!(src.contains("output wire m_axi_A_tapa_tapa_ARVALID, output reg event_seen"));
+        assert!(src.contains("output wire m_axi_A_tapa_tapa_tapa_ARVALID, output reg event_seen"));
         assert!(src.contains("wire signed [31:0] m_axi_A_RDATA;"));
         assert!(src.contains("reg m_axi_A_ARVALID;"));
         assert!(src.contains("wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;"));
         assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_tapa_RDATA;"));
-        assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_RDATA;"));
-        assert!(src.contains("assign m_axi_A_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
+        assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_tapa_RDATA;"));
+        assert!(src.contains("assign m_axi_A_tapa_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
         assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
     }
 

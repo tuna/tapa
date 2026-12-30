@@ -217,6 +217,7 @@ pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self
 pub fn tapa_rtl::module::VerilogModule::parse_task(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::parse_top(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
+pub fn tapa_rtl::module::VerilogModule::source_words(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::with_port_aliases(&self, impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> core::result::Result<alloc::string::String, tapa_rtl::ParseError>
@@ -747,6 +748,7 @@ pub fn tapa_rtl::module::VerilogModule::parse(&str) -> core::result::Result<Self
 pub fn tapa_rtl::module::VerilogModule::parse_task(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::parse_top(&str, &str) -> core::result::Result<Self, tapa_rtl::ParseError>
 pub fn tapa_rtl::module::VerilogModule::source(&self) -> &str
+pub fn tapa_rtl::module::VerilogModule::source_words(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 pub fn tapa_rtl::module::VerilogModule::unconditionally_zero_driven_names(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl tapa_rtl::module::VerilogModule
 pub fn tapa_rtl::module::VerilogModule::with_port_aliases(&self, impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> core::result::Result<alloc::string::String, tapa_rtl::ParseError>
