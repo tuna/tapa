@@ -917,16 +917,14 @@ impl<'a> HlsPins<'a> {
         }
     }
 
-    // Keep a mixed group's normal bindings when they are complete.
-    // Reserve aliases in order so a later input can take its numbered
-    // alternative. The final binding pass also handles control signals.
+    // Reserve aliases in order. A scalar named for a control pin needs
+    // its own alias before a mixed group can be considered complete.
     fn inputs_resolve(&mut self, names: &[&str], inputs: &mut InputNames<'a>) -> bool {
         let bound = names.iter().all(|&name| {
-            if !matches!(self.scalars.get(name), Some(None)) || control_alias(name) {
-                return true;
-            }
-            self.scalar_alias(name, inputs)
-                .is_some_and(|pin| self.aliases.insert(pin))
+            !matches!(self.scalars.get(name), Some(None))
+                || self
+                    .scalar_alias(name, inputs)
+                    .is_some_and(|pin| self.aliases.insert(pin))
         }) && names
             .iter()
             .all(|&name| !self.memories.contains_key(name) || self.memory_offset(name).is_some());

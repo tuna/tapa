@@ -458,8 +458,11 @@ arguments with the same stem in interface order only when the counts
 and all spellings agree. Every suffix must account for earlier uses of
 the same case-folded name. A direct memory with a separate `<bus>_offset`
 input takes its address there and occupies no slot among the `_r` pins.
-An address in the group must match its position. Keep a complete
-assignment when ordinary scalars and addresses have distinct inputs.
+An address in the group must match its position. Keep an existing
+assignment only when every scalar and address has its own input. For
+example, after a memory named `ap_start_r`, HLS can place its address on
+`ap_start_r_r` and a scalar named `ap_start` on `ap_start_r_r_r`.
+The task still uses `ap_start` for the handshake.
 
 In non-ANSI modules the header sets the interface order. Grouping
 declarations by direction or width in the body cannot reorder arguments.

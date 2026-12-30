@@ -1196,18 +1196,25 @@ mod tests {
         let args = (0..)
             .zip(["ap_done", "AP_DONE", "ap_done_r", "q", "Q"])
             .map(|(id, name)| scalar(id, name, 32))
+            .chain([mmap(5, "ap_start_r", 32), scalar(6, "ap_start", 32)])
             .collect();
         let spec = KernelSpec::new("Top".into(), Mode::Hls, args);
         for (first, last) in [("ap_done_r", "ap_done_r_r"), ("ap_done_r_r", "ap_done_r")] {
             // The body reverses two pins that could supply either argument.
             let code = format!(
-                "#(parameter W=32) (ap_done, {first}, AP_DONE_r1, {last}, q, Q, Q_r);
-                 output ap_done; input [W-1:0] {last}, AP_DONE_r1, {first}, q, Q, Q_r;"
+                "#(parameter W=32) (ap_done, {first}, AP_DONE_r1, {last}, q, Q, Q_r,
+                    ap_start, m_axi_ap_start_r_ARADDR, ap_start_r_r, ap_start_r_r_r);
+                 output ap_done; input [W-1:0] {last}, AP_DONE_r1, {first}, q, Q, Q_r;
+                 input ap_start; output [63:0] m_axi_ap_start_r_ARADDR;
+                 input [31:0] ap_start_r_r_r; input [63:0] ap_start_r_r;"
             );
             let args = classify(&spec, &Dut::parse(&code)).unwrap();
             assert_eq!(args.scalars[0].port, first);
             assert_eq!(args.scalars[2].port, last);
             assert_eq!(args.scalars[4].port, "Q");
+            // HLS 2025.2 reserves ap_start for the handshake.
+            assert_eq!(args.mmaps[0].offset_port, "ap_start_r_r");
+            assert_eq!(args.scalars[5].port, "ap_start_r_r_r");
         }
     }
 
