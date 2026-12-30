@@ -12,11 +12,13 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "edit_sink.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
@@ -502,15 +504,11 @@ clang::SourceRange DeclarationRange(const clang::FunctionDecl* func,
 constexpr char kExternOpen[] = "extern \"C\" {\n\n";
 constexpr char kExternClose[] = "\n\n}  // extern \"C\"\n";
 
-std::string GuardOpening(const std::vector<std::string>& defines,
+std::string GuardOpening(llvm::ArrayRef<std::string> defines,
                          bool first = true) {
   if (first && defines.size() == 1) return "#ifdef " + defines.front() + "\n";
-  std::string condition = first ? "#if " : "#elif ";
-  for (size_t i = 0; i < defines.size(); ++i) {
-    if (i > 0) condition += " || ";
-    condition += "defined(" + defines[i] + ")";
-  }
-  return condition + "\n";
+  return (first ? "#if defined(" : "#elif defined(") +
+         llvm::join(defines, ") || defined(") + ")\n";
 }
 
 std::string GuardClosing(const std::string& fallback) {
@@ -649,7 +647,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       CleanSignature(decl, edits, &model);
       if (model.signature.IsAieKernel())
         RewriteFrameParameters(model, decl, edits,
-                               GuardOpening({TaskGuardDefine(name)}));
+                               GuardOpening(TaskGuardDefine(name)));
       // The PL variant of an AI Engine top keeps portable declarations.
       else if (model.IsUpper() && model.target == SynthTarget::HLS) {
         const auto begin = DeclarationRange(decl, edits).getBegin();
@@ -670,12 +668,12 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       }
     }
     if (!model.def->isThisDeclarationADefinition()) continue;
-    using Variant = std::pair<SynthTarget, std::vector<std::string>>;
+    using Variant = std::pair<SynthTarget, std::string>;
     llvm::SmallVector<Variant, 2> variants;
-    variants.push_back({model.target, {TaskGuardDefine(name)}});
+    variants.emplace_back(model.target, TaskGuardDefine(name));
     // An AI Engine top with frame rings also has a host-facing PL kernel.
     if (model.signature.HasPlKernelVariant())
-      variants.push_back({SynthTarget::HLS, {PlKernelGuardDefine(name)}});
+      variants.emplace_back(SynthTarget::HLS, PlKernelGuardDefine(name));
     guard_task(model, variants);
   }
 
