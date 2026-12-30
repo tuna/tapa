@@ -110,7 +110,7 @@ class ProgramBuilder {
     std::vector<Function*> owned;
   };
 
-  // The first sighting owns the ports and body analysis. A shared
+  // The first sighting owns the ports and graph. A shared
   // definition has one task name, target and template binding.
   struct Function : TaskModel {
     explicit Function(const clang::FunctionDecl* decl);
@@ -136,6 +136,7 @@ class ProgramBuilder {
     bool is_template_spec = false;
     bool selected = false;
     bool returns = false;
+    bool no_exit = false;
     bool issues_calls = false;
     const bool internal;
     // A target is either the flow default, explicitly selected here, or
@@ -176,7 +177,7 @@ class ProgramBuilder {
   class TuIndex {
    public:
     TuIndex(ProgramBuilder& builder, clang::ASTContext& ctx,
-            const std::set<clang::FileID>& files, bool index, CallCheck check);
+            const std::set<clang::FileID>& files, SourcePass pass, bool single);
 
     struct Binding : SourceFunction {
       Binding(Function& task, size_t length)

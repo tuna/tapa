@@ -21,9 +21,9 @@
 
 namespace tapa::cc {
 
-bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
+ExitPath FindExit(const clang::FunctionDecl* func, ReturnCache& cache) {
   const clang::FunctionDecl* def = nullptr;
-  if (func == nullptr || !func->hasBody(def)) return false;
+  if (func == nullptr || !func->hasBody(def)) return ExitPath::kUnknown;
   // Start optimistically, including on recursive calls. A function loses
   // its last path to the exit at most once. Revisit only the callers that
   // relied on that path, even when they share mutually recursive helpers.
@@ -32,9 +32,10 @@ bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
   llvm::SmallSetVector<Decl, 8> revisit;
   llvm::SmallDenseMap<Decl, llvm::SmallSetVector<Decl, 2>> callers;
   const auto discover = [&](Decl body) {
-    auto [it, fresh] = cache.try_emplace(body, true);
+    auto [it, fresh] = cache.try_emplace(body, ExitPath::kPossible);
     if (fresh) work.push_back(body);
-    return it->second.value_or(true);
+    return it->second == ExitPath::kPossible ||
+           it->second == ExitPath::kUnknown;
   };
   discover(def);
   // Visit fresh bodies first. Several non-returning callees can then
@@ -43,12 +44,12 @@ bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
     const auto body =
         work.empty() ? revisit.pop_back_val() : work.pop_back_val();
     auto& result = cache.at(body);
-    if (!result.value_or(false)) continue;
+    if (result != ExitPath::kPossible) continue;
     const auto cfg =
         clang::CFG::buildCFG(body, body->getBody(), &body->getASTContext(),
                              clang::CFG::BuildOptions());
     if (!cfg) {
-      result.reset();  // No analysis. A caller must still assume a return.
+      result = ExitPath::kUnknown;
       continue;
     }
     const auto stops = [&](const clang::CFGElement& element) {
@@ -72,11 +73,13 @@ bool CanReturn(const clang::FunctionDecl* func, ReturnCache& cache) {
         ++block;
     }
     if (!block.nodeVisited(&cfg->getExit())) {
-      result = false;
+      result = llvm::is_contained(llvm::depth_first(cfg.get()), &cfg->getExit())
+                   ? ExitPath::kBlocked
+                   : ExitPath::kAbsent;
       revisit.insert_range(callers[body]);
     }
   }
-  return cache.at(def).value_or(false);
+  return cache.at(def);
 }
 
 const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt) {

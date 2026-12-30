@@ -401,8 +401,13 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
   )cpp";
   constexpr char kFinite[] = R"cpp(
     void Finite(int n) {
+#ifdef CONTINUOUS
+      for (;;) {
+      }
+#else
       for (int i = 0; i < n; ++i) {
       }
+#endif
     }
   )cpp";
   const test_support::TreePipelineRun run = test_support::RunTreePipeline(
@@ -415,6 +420,16 @@ TEST(InvokeParser, DetachedLeafThatCanReturnWarns) {
                                 "detached task 'Leave' can return",
                                 "detached task 'Quit' can return",
                                 "detached task 'Recursive' can return"));
+
+  // Repeated compile commands must not let the last body decide.
+  const auto conflict = test_support::RunTreePipeline(
+      {{"/proj/top.cpp", kTop},
+       {"/proj/finite.cpp", kFinite},
+       {"/proj/finite.cpp", kFinite, {"-std=c++17", "-DCONTINUOUS"}}});
+  EXPECT_FALSE(conflict.ok);
+  EXPECT_THAT(conflict.builder.errors(),
+              MessageSubstrings("can return in one translation unit but has no "
+                                "exit path in another"));
 }
 
 TEST(InvokeParser, ConstantUsesChildPortWidth) {

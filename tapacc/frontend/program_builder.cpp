@@ -232,16 +232,15 @@ void ProgramBuilder::TuIndex::CheckAnnotations(const clang::FunctionDecl* func,
 ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
                                  clang::ASTContext& ctx,
                                  const std::set<clang::FileID>& files,
-                                 bool index, CallCheck check)
+                                 SourcePass pass, bool single)
     : ctx(ctx),
-      unit(builder.UnitFor(ctx, index)),
+      unit(builder.UnitFor(ctx, pass != SourcePass::kRewrite)),
       builder_(builder),
-      index_(index) {
-  const bool single = builder.tree_writer_.main_files().size() == 1;
+      index_(pass != SourcePass::kRewrite) {
   // A single-command index may supply stream-close analysis after merge.
   file_funcs = CollectSourceFunctions(
       ctx, files, single || builder.stream_closes_ ? &instantiated : nullptr,
-      check);
+      pass == SourcePass::kVendorIndex ? ScanVendorCall : nullptr);
   llvm::SmallPtrSet<const Function*, 8> detached;
   const auto written = file_funcs.size();
   for (size_t i = 0; i < file_funcs.size(); ++i) {
@@ -291,16 +290,18 @@ ProgramBuilder::TuIndex::TuIndex(ProgramBuilder& builder,
   }
   file_funcs.resize(written);
 
-  // Only a detached invoke can warn about a returning leaf. With more
-  // than one input its invoker may be in another translation unit.
+  // Only detached leaves can warn in a single command. With more than
+  // one command, shared definitions must also agree on local exits.
   if (!index_ || (single && detached.empty())) return;
   ReturnCache returns;
   for (const auto& [key, source] : visible) {
     auto* task = &source.task;
-    if (task->tu == &unit && task->level == TaskLevel::kLower &&
-        !task->internal && !task->pattern &&
-        (!single || detached.contains(task)))
-      task->returns = CanReturn(source.decl, returns);
+    if (task->level == TaskLevel::kLower && !task->internal && !task->pattern &&
+        (!single || detached.contains(task))) {
+      const auto exit = FindExit(source.decl, returns);
+      task->returns |= exit == ExitPath::kPossible;
+      task->no_exit |= exit == ExitPath::kAbsent;
+    }
   }
 }
 
@@ -761,6 +762,10 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
                   " and " + first->Where() +
                   "; task names must be unique across the program");
     }
+    if (task.target == SynthTarget::HLS && task.returns && task.no_exit)
+      return Fail("task '" + task.name + "' at " + task.loc +
+                  " can return in one translation unit but has no exit path "
+                  "in another. Give each shared task the same definition");
     task.tu->owned.push_back(&task);
     const auto* entry = task.IsAieKernel() ? task.EntryOwner() : nullptr;
     by_name_.emplace(task.name, Entry{task, entry});
@@ -979,8 +984,7 @@ bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
                                const TaskTargets* merge) {
   auto files = MirrorFiles(ctx, tree_writer_.main_files(), log);
   const bool index = pass != SourcePass::kRewrite;
-  TuIndex tu(*this, ctx, tree_writer_.Index(files), index,
-             pass == SourcePass::kVendorIndex ? ScanVendorCall : nullptr);
+  TuIndex tu(*this, ctx, tree_writer_.Index(files), pass, merge != nullptr);
   if (index && (!merge || ctx.getDiagnostics().hasErrorOccurred() ||
                 !MergeAndDiscover(*merge)))
     return false;
