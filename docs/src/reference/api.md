@@ -765,7 +765,7 @@ In that case an update can affect later reads of an aliased operand.
 ### `tapa::u<W>` / `tapa::i<W>`
 
 Choose `tapa::u<32>` for a 32-bit unsigned value and `tapa::i<32>` for
-a 32-bit signed value. Both work in software and synthesis. The host can
+a 32-bit signed value. Both work in software and HLS. The host can
 compile these types without vendor headers.
 
 ```cpp

@@ -114,7 +114,7 @@ a top if they run outside XRT.
 | `peek`, `empty`, `full` | No. AI Engine streams expose no occupancy. |
 | `async_mmap` | Yes, served from the PL. Element widths must be powers of two from 32 to 1024 bits. See [Memory](#memory). |
 | `mmap`, `mmaps`, `hmap` | No, except a `tapa::mmap` an upper task hands on (see [Memory](#memory)). Use an `async_mmap`, or read memory in a PL task and stream the data in. |
-| Scalars | Yes. A runtime parameter carries the bits of a top scalar argument unchanged. It may be an 8-, 16-, 32- or 64-bit integer, a `bool` or a `float`, including a type alias. The graph records built-in arithmetic types on the AI Engine leaf, so a `double` stays unsupported under an alias. TAPA integer aliases such as `double_count` keep their spelling. An invoke-site constant is compiled into the kernel. |
+| Scalars | Yes. A runtime parameter carries the bits of a top scalar argument unchanged. It may be an 8-, 16-, 32- or 64-bit integer, a `bool` or a `float`, including a type alias. The graph records built-in arithmetic types on the AI Engine leaf, so a `double` stays unsupported under an alias. An invoke-site constant is compiled into the kernel. |
 | Local variables and arrays | Yes. They live on the kernel's stack, which the graph sizes as ADF's default 1 KB plus the locals declared by the kernel and its callees. Each local counts once per concrete definition, including constructors and lambda call operators. The stack must fit in the tile's 32 KB data memory. |
 | `[[tapa::pipeline]]` on a loop | Requests `chess_prepare_for_pipelining`. TAPA fully unrolls nested loops unless they specify their own unroll factor. On a function the attribute is ignored with a remark. |
 | `[[tapa::pipeline(false)]]` on a loop | Requests `chess_no_prepare_for_pipelining`. This loop no longer forces its nested loops to unroll, which can increase the time between output beats. An enclosing enabled pipeline can still unroll them. |
@@ -122,6 +122,12 @@ a top if they run outside XRT.
 | `tapa::wait()`, `tapa::reg()` | Accepted. As in software simulation, `wait` does nothing and `reg` returns its argument. The core has no PL clock cycle to yield. |
 | `[[tapa::tripcount(min, max)]]` on a loop | Lowered to `chess_loop_range(min, max)`. HLS only reports the range, but the AI Engine compiler optimizes on it. A loop that runs fewer than `min` or more than `max` times is undefined behavior on the AI Engine. |
 | HLS-only attributes such as `partition`, `dependence` and `flatten` | Ignored with a remark. They still affect the PL build. The AI Engine compiler does not merge loop nests, so `flatten` has nothing to control there. |
+
+For integers shared with AI Engine code, use types such as `uint32_t` from
+`<cstdint>`. The AI Engine version of `<tapa.h>` does not declare `tapa::u`,
+`tapa::i`, `tapa::fixed` or `tapa::ufixed`. Including the CPU implementation
+from `<tapa/base/int.h>` can work in `x86sim`, but it requires `<istream>`
+and `<ostream>`, which the device compiler does not provide.
 
 When `if constexpr` tests a Boolean or integer literal spelled directly in
 the source, TAPA excludes the discarded arm from stack and memory mover
