@@ -32,9 +32,8 @@ extern crate self as tapa_ir;
 mod fixtures;
 
 pub use aie::{
-    AieError, AieKernel, AieKernelPort, AieMemoryPort, AieMemoryReads, AieMemoryWrites,
-    AiePartition, AiePortKind, AieStream, AieStreamKind, HostTask, MemoryCrossing, RingPlio,
-    TopFrames,
+    AieError, AieKernel, AieKernelPort, AieMemoryPort, AiePartition, AiePortKind, AieStream,
+    AieStreamKind, HostTask, MemoryCrossing, RingPlio, TopFrames,
 };
 pub use bindings::{FifoBindings, PortBinding};
 pub use clock::ClockPeriod;

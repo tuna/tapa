@@ -1913,11 +1913,14 @@ holds one stream index and, for an output ring, the index of its
 count PLIO. The wrapper writes the count when the producer returns.
 The count uses a physical output without taking a host argument slot.
 
-In Rust, `Port::aie_movers` holds a boxed pair of optional mover names
-only on ports that carry this metadata. The graph JSON keeps the same
-`aie_movers` object. Once the partition binds a memory, its top argument
-and the names in `AieMemoryReads` and `AieMemoryWrites` are fixed-length
-strings (`Box<str>`).
+In Rust, `Port::aie_movers` holds a boxed `AieMovers` with optional
+read and write task names (`Box<str>`). The graph JSON stores them in
+`aie_movers`. Each `AieMemoryPort` in the partition carries the same pair,
+the memory name, the first stream index and whether the write mover
+returns acknowledgements. The active channels occupy consecutive stream
+indices in tuple order. When reads are absent the write request takes
+the first index. `AieMemoryPort::channels()` gives the stream index and
+direction for each active slot.
 
 The `value` of `AiePortKind::Scalar` keeps the argument resolved through
 the enclosing tasks. `ArgSource::Name` selects a top-level runtime

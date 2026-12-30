@@ -435,7 +435,7 @@ impl<'a> Wrapper<'a, '_> {
                 },
                 AiePortKind::Memory(memory) => {
                     let mut sep = "std::make_tuple(";
-                    let labels = ["read_addr", "read_data", "write", "write_resp"];
+                    let labels = tapa_ir::AieMemoryPort::CHANNEL_NAMES;
                     for (label, channel) in labels.into_iter().zip(memory.channels()) {
                         invoke.push_str(sep);
                         sep = ", ";
@@ -723,12 +723,12 @@ pub(crate) mod tests {
     fn a_memory_port_takes_one_adf_port_per_channel_its_body_uses() {
         let memory = tapa_ir::AieMemoryPort {
             memory: "buf".into(),
-            reads: Some(tapa_ir::AieMemoryReads {
-                mover: "Reads".into(),
-                requests: 0,
-                data: 1,
-            }),
-            writes: None,
+            first_stream: 0,
+            movers: tapa_ir::AieMovers {
+                reads: Some("Reads".into()),
+                writes: None,
+            },
+            write_responses: false,
         };
         let partition = AiePartition {
             kernels: vec![AieKernel {

@@ -139,38 +139,18 @@ pub enum AiePortKind {
 }
 
 /// An AI Engine task's `async_mmap` port: the PLIO channels of each
-/// direction its body uses, which PL movers serve from a memory of the top.
-/// The fields of the directions index [`AiePartition::streams`].
+/// direction its body uses, served by PL movers in channel order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AieMemoryPort {
     /// The top task's memory argument the port is bound to.
     pub memory: Box<str>,
-    pub reads: Option<AieMemoryReads>,
-    pub writes: Option<AieMemoryWrites>,
-}
-
-/// The reads of an [`AieMemoryPort`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AieMemoryReads {
-    /// The PL task serving them.
-    pub mover: Box<str>,
-    /// Requests, from the AI Engine to the PL.
-    pub requests: usize,
-    /// Data, from the PL to the AI Engine.
-    pub data: usize,
-}
-
-/// The writes of an [`AieMemoryPort`]. A kernel has two output stream ports,
-/// so each write request and then its data share one channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AieMemoryWrites {
-    /// The PL task serving them.
-    pub mover: Box<str>,
-    /// Requests, each followed by its data, from the AI Engine to the PL.
-    pub requests: usize,
-    /// Acknowledgements, from the PL to the AI Engine, when the body reads
-    /// them.
-    pub responses: Option<usize>,
+    /// Index in [`AiePartition::streams`] where the enabled channels in
+    /// [`Self::channels`] begin. Disabled channels take no slot.
+    pub first_stream: usize,
+    /// The PL tasks serving the enabled directions.
+    pub movers: crate::AieMovers,
+    /// Whether a present write mover also returns acknowledgements.
+    pub write_responses: bool,
 }
 
 /// The ports of the movers (tapa/base/mover.h): `serve_reads(mem,
@@ -187,6 +167,9 @@ const DATA: MoverPort = MoverPort::new("data", ArgCategory::Ostream);
 const RESPONSES: MoverPort = MoverPort::new("responses", ArgCategory::Ostream);
 
 impl AieMemoryPort {
+    /// PLIO suffixes and the corresponding ADF wrapper arguments.
+    pub const CHANNEL_NAMES: [&str; 4] = ["read_addr", "read_data", "write", "write_resp"];
+
     /// The stream index and whether it feeds the kernel, in argument order:
     /// read requests, read data, writes and write replies.
     #[must_use]
@@ -196,14 +179,19 @@ impl AieMemoryPort {
     }
 
     fn pins(&self) -> [Option<(&str, MoverPort, usize)>; 4] {
-        let reads = self.reads.as_ref();
-        let writes = self.writes.as_ref();
+        let reads = self.movers.reads.as_deref();
+        let writes = self.movers.writes.as_deref();
+        let responses = writes.filter(|_| self.write_responses);
+        // Only a present mover advances the index. A malformed range must
+        // stay out of bounds, including past the last representable index.
+        let mut streams = self.first_stream..=usize::MAX;
         [
-            reads.map(|r| (r.mover.as_ref(), REQUESTS, r.requests)),
-            reads.map(|r| (r.mover.as_ref(), DATA, r.data)),
-            writes.map(|w| (w.mover.as_ref(), REQUESTS, w.requests)),
-            writes.and_then(|w| w.responses.map(|i| (w.mover.as_ref(), RESPONSES, i))),
+            (reads, REQUESTS),
+            (reads, DATA),
+            (writes, REQUESTS),
+            (responses, RESPONSES),
         ]
+        .map(|(mover, pin)| Some((mover?, pin, streams.next().unwrap_or(usize::MAX))))
     }
 }
 
@@ -1836,7 +1824,7 @@ impl<'g> Builder<'g> {
         port: &Port,
         memory: &str,
     ) -> Result<AieMemoryPort, AieError> {
-        let movers = port.aie_movers.as_ref().ok_or_else(|| {
+        let movers = port.aie_movers.as_deref().ok_or_else(|| {
             AieError(format!(
                 "the async_mmap port `{}` of the AI Engine task `{task_name}` names no PL \
                  movers; re-run `tapa analyze` with this version of TAPA",
@@ -1848,8 +1836,26 @@ impl<'g> Builder<'g> {
         for mover in movers.names() {
             MEM.resolve(graph, mover, port.width)?;
         }
+        let memory = AieMemoryPort {
+            memory: memory.into(),
+            first_stream: self.streams.len(),
+            movers: movers.clone(),
+            // A third port must serve acknowledgements even if misnamed.
+            write_responses: movers
+                .writes
+                .as_deref()
+                .is_some_and(|name| graph.tasks[name].ports.len() == 3),
+        };
+        // A `tapa::burst` request is two `int64_t` values. The shared
+        // write channel transfers both requests and data in whole beats.
+        let burst = 2 * i64::BITS;
+        let widths = [burst, port.width, burst.min(port.width), u32::BITS];
         prefix.append(&mut self.path, &port.name);
-        let mut channel = |mover: &str, pin: MoverPort, channel: &str, bits| {
+        let labels = AieMemoryPort::CHANNEL_NAMES;
+        for ((pin, channel), bits) in memory.pins().into_iter().zip(labels).zip(widths) {
+            let Some((mover, pin, index)) = pin else {
+                continue;
+            };
             let pl = pin.resolve(graph, mover, bits)?;
             let name = [self.path.as_str(), "_", channel].concat();
             let words = pl.width / u32::BITS;
@@ -1857,41 +1863,11 @@ impl<'g> Builder<'g> {
             if self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
                 && self.declarations.exact(&graph.top, &name).is_none()
             {
-                self.mover_conflicts.push(self.streams.len());
+                self.mover_conflicts.push(index);
             }
-            Ok::<_, AieError>(self.push_stream(name.clone(), name, words, None, kind))
-        };
-        // A `tapa::burst` request is two `int64_t` values. On the shared
-        // write channel both the request and the data occupy whole beats.
-        let request_bits = 2 * i64::BITS;
-        let reads = match &movers.reads {
-            Some(mover) => Some(AieMemoryReads {
-                mover: mover.as_str().into(),
-                requests: channel(mover, REQUESTS, "read_addr", request_bits)?,
-                data: channel(mover, DATA, "read_data", port.width)?,
-            }),
-            None => None,
-        };
-        let writes = match &movers.writes {
-            Some(mover) => {
-                // A third port must be the acknowledgement stream, even
-                // when a malformed declaration gives it the wrong name.
-                let respond = task(graph, mover)?.ports.len() == 3;
-                Some(AieMemoryWrites {
-                    mover: mover.as_str().into(),
-                    requests: channel(mover, REQUESTS, "write", port.width.min(request_bits))?,
-                    responses: respond
-                        .then(|| channel(mover, RESPONSES, "write_resp", u32::BITS))
-                        .transpose()?,
-                })
-            }
-            None => None,
-        };
-        Ok(AieMemoryPort {
-            memory: memory.into(),
-            reads,
-            writes,
-        })
+            self.push_stream(name.clone(), name, words, None, kind);
+        }
+        Ok(memory)
     }
 
     fn push_stream(

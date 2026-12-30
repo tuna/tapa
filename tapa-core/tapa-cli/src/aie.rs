@@ -284,7 +284,8 @@ pub fn warn_narrow_boundaries(partition: &AiePartition) {
     let mut responses = BTreeSet::new();
     for port in partition.kernels.iter().flat_map(|kernel| &kernel.ports) {
         if let tapa_ir::AiePortKind::Memory(memory) = &port.kind {
-            responses.extend(memory.writes.as_ref().and_then(|writes| writes.responses));
+            let [_, _, _, reply] = memory.channels();
+            responses.extend(reply.map(|(index, _)| index));
         }
     }
     for (index, stream) in partition.streams.iter().enumerate() {

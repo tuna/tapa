@@ -658,7 +658,7 @@ impl TaskGraph {
             .iter()
             .filter_map(|port| port.aie_movers.as_deref())
             .flat_map(crate::AieMovers::names)
-            .filter_map(|name| Some((name.as_str(), self.tasks.get(name)?)))
+            .filter_map(|name| Some((name, self.tasks.get(name)?)))
     }
 
     /// Summarize each definition reachable from `roots` once, after its

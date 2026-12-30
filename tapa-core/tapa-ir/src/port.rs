@@ -391,16 +391,16 @@ pub struct AieMovers {
     /// Serves the port's reads, when the body names `read_addr` or
     /// `read_data`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reads: Option<String>,
+    pub reads: Option<Box<str>>,
     /// Serves the port's writes, when the body names `write_addr`,
     /// `write_data` or `write_resp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub writes: Option<String>,
+    pub writes: Option<Box<str>>,
 }
 
 impl AieMovers {
-    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
-        self.reads.iter().chain(&self.writes)
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.reads.iter().chain(&self.writes).map(AsRef::as_ref)
     }
 }
 

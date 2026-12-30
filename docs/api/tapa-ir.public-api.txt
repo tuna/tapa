@@ -693,10 +693,12 @@ pub unsafe fn tapa_ir::aie::AieKernelPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::from(T) -> T
 pub struct tapa_ir::aie::AieMemoryPort
+pub tapa_ir::aie::AieMemoryPort::first_stream: usize
 pub tapa_ir::aie::AieMemoryPort::memory: alloc::boxed::Box<str>
-pub tapa_ir::aie::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
-pub tapa_ir::aie::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
+pub tapa_ir::aie::AieMemoryPort::movers: tapa_ir::port::AieMovers
+pub tapa_ir::aie::AieMemoryPort::write_responses: bool
 impl tapa_ir::aie::AieMemoryPort
+pub const tapa_ir::aie::AieMemoryPort::CHANNEL_NAMES: [&str; 4]
 pub fn tapa_ir::aie::AieMemoryPort::channels(&self) -> [core::option::Option<(usize, bool)>; 4]
 impl core::clone::Clone for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::clone(&self) -> tapa_ir::aie::AieMemoryPort
@@ -735,88 +737,6 @@ impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryPort where T: core
 pub unsafe fn tapa_ir::aie::AieMemoryPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::from(T) -> T
-pub struct tapa_ir::aie::AieMemoryReads
-pub tapa_ir::aie::AieMemoryReads::data: usize
-pub tapa_ir::aie::AieMemoryReads::mover: alloc::boxed::Box<str>
-pub tapa_ir::aie::AieMemoryReads::requests: usize
-impl core::clone::Clone for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::clone(&self) -> tapa_ir::aie::AieMemoryReads
-impl core::cmp::Eq for tapa_ir::aie::AieMemoryReads
-impl core::cmp::PartialEq for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::eq(&self, &tapa_ir::aie::AieMemoryReads) -> bool
-impl core::fmt::Debug for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::AieMemoryReads
-impl core::marker::Freeze for tapa_ir::aie::AieMemoryReads
-impl core::marker::Send for tapa_ir::aie::AieMemoryReads
-impl core::marker::Sync for tapa_ir::aie::AieMemoryReads
-impl core::marker::Unpin for tapa_ir::aie::AieMemoryReads
-impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryReads
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryReads
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryReads
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::From<T>
-pub fn tapa_ir::aie::AieMemoryReads::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::Into<T>
-pub type tapa_ir::aie::AieMemoryReads::Error = core::convert::Infallible
-pub fn tapa_ir::aie::AieMemoryReads::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::AieMemoryReads::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::AieMemoryReads::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::AieMemoryReads where T: core::clone::Clone
-pub type tapa_ir::aie::AieMemoryReads::Owned = T
-pub fn tapa_ir::aie::AieMemoryReads::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::AieMemoryReads::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::AieMemoryReads where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::AieMemoryReads where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::AieMemoryReads where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryReads where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::AieMemoryReads::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::from(T) -> T
-pub struct tapa_ir::aie::AieMemoryWrites
-pub tapa_ir::aie::AieMemoryWrites::mover: alloc::boxed::Box<str>
-pub tapa_ir::aie::AieMemoryWrites::requests: usize
-pub tapa_ir::aie::AieMemoryWrites::responses: core::option::Option<usize>
-impl core::clone::Clone for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::clone(&self) -> tapa_ir::aie::AieMemoryWrites
-impl core::cmp::Eq for tapa_ir::aie::AieMemoryWrites
-impl core::cmp::PartialEq for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::eq(&self, &tapa_ir::aie::AieMemoryWrites) -> bool
-impl core::fmt::Debug for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Freeze for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Send for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Sync for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Unpin for tapa_ir::aie::AieMemoryWrites
-impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryWrites
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::From<T>
-pub fn tapa_ir::aie::AieMemoryWrites::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::Into<T>
-pub type tapa_ir::aie::AieMemoryWrites::Error = core::convert::Infallible
-pub fn tapa_ir::aie::AieMemoryWrites::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::AieMemoryWrites::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::AieMemoryWrites::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::AieMemoryWrites where T: core::clone::Clone
-pub type tapa_ir::aie::AieMemoryWrites::Owned = T
-pub fn tapa_ir::aie::AieMemoryWrites::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::AieMemoryWrites::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::AieMemoryWrites where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::AieMemoryWrites where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::AieMemoryWrites where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryWrites where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::AieMemoryWrites::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::from(T) -> T
 pub struct tapa_ir::aie::AiePartition
 pub tapa_ir::aie::AiePartition::kernels: alloc::vec::Vec<tapa_ir::aie::AieKernel>
 pub tapa_ir::aie::AiePartition::pl_less: bool
@@ -2895,8 +2815,8 @@ impl<T> core::convert::From<T> for tapa_ir::port::ArgCategory
 pub fn tapa_ir::port::ArgCategory::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::port::ArgCategory where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::port::AieMovers
-pub tapa_ir::port::AieMovers::reads: core::option::Option<alloc::string::String>
-pub tapa_ir::port::AieMovers::writes: core::option::Option<alloc::string::String>
+pub tapa_ir::port::AieMovers::reads: core::option::Option<alloc::boxed::Box<str>>
+pub tapa_ir::port::AieMovers::writes: core::option::Option<alloc::boxed::Box<str>>
 impl core::clone::Clone for tapa_ir::port::AieMovers
 pub fn tapa_ir::port::AieMovers::clone(&self) -> tapa_ir::port::AieMovers
 impl core::cmp::Eq for tapa_ir::port::AieMovers
@@ -5115,10 +5035,12 @@ pub unsafe fn tapa_ir::aie::AieKernelPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::from(T) -> T
 pub struct tapa_ir::AieMemoryPort
+pub tapa_ir::AieMemoryPort::first_stream: usize
 pub tapa_ir::AieMemoryPort::memory: alloc::boxed::Box<str>
-pub tapa_ir::AieMemoryPort::reads: core::option::Option<tapa_ir::aie::AieMemoryReads>
-pub tapa_ir::AieMemoryPort::writes: core::option::Option<tapa_ir::aie::AieMemoryWrites>
+pub tapa_ir::AieMemoryPort::movers: tapa_ir::port::AieMovers
+pub tapa_ir::AieMemoryPort::write_responses: bool
 impl tapa_ir::aie::AieMemoryPort
+pub const tapa_ir::aie::AieMemoryPort::CHANNEL_NAMES: [&str; 4]
 pub fn tapa_ir::aie::AieMemoryPort::channels(&self) -> [core::option::Option<(usize, bool)>; 4]
 impl core::clone::Clone for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::clone(&self) -> tapa_ir::aie::AieMemoryPort
@@ -5157,91 +5079,9 @@ impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryPort where T: core
 pub unsafe fn tapa_ir::aie::AieMemoryPort::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryPort
 pub fn tapa_ir::aie::AieMemoryPort::from(T) -> T
-pub struct tapa_ir::AieMemoryReads
-pub tapa_ir::AieMemoryReads::data: usize
-pub tapa_ir::AieMemoryReads::mover: alloc::boxed::Box<str>
-pub tapa_ir::AieMemoryReads::requests: usize
-impl core::clone::Clone for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::clone(&self) -> tapa_ir::aie::AieMemoryReads
-impl core::cmp::Eq for tapa_ir::aie::AieMemoryReads
-impl core::cmp::PartialEq for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::eq(&self, &tapa_ir::aie::AieMemoryReads) -> bool
-impl core::fmt::Debug for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::AieMemoryReads
-impl core::marker::Freeze for tapa_ir::aie::AieMemoryReads
-impl core::marker::Send for tapa_ir::aie::AieMemoryReads
-impl core::marker::Sync for tapa_ir::aie::AieMemoryReads
-impl core::marker::Unpin for tapa_ir::aie::AieMemoryReads
-impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryReads
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryReads
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryReads
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::From<T>
-pub fn tapa_ir::aie::AieMemoryReads::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::Into<T>
-pub type tapa_ir::aie::AieMemoryReads::Error = core::convert::Infallible
-pub fn tapa_ir::aie::AieMemoryReads::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::AieMemoryReads where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::AieMemoryReads::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::AieMemoryReads::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::AieMemoryReads where T: core::clone::Clone
-pub type tapa_ir::aie::AieMemoryReads::Owned = T
-pub fn tapa_ir::aie::AieMemoryReads::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::AieMemoryReads::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::AieMemoryReads where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::AieMemoryReads where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::AieMemoryReads where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryReads::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryReads where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::AieMemoryReads::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryReads
-pub fn tapa_ir::aie::AieMemoryReads::from(T) -> T
-pub struct tapa_ir::AieMemoryWrites
-pub tapa_ir::AieMemoryWrites::mover: alloc::boxed::Box<str>
-pub tapa_ir::AieMemoryWrites::requests: usize
-pub tapa_ir::AieMemoryWrites::responses: core::option::Option<usize>
-impl core::clone::Clone for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::clone(&self) -> tapa_ir::aie::AieMemoryWrites
-impl core::cmp::Eq for tapa_ir::aie::AieMemoryWrites
-impl core::cmp::PartialEq for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::eq(&self, &tapa_ir::aie::AieMemoryWrites) -> bool
-impl core::fmt::Debug for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Freeze for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Send for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Sync for tapa_ir::aie::AieMemoryWrites
-impl core::marker::Unpin for tapa_ir::aie::AieMemoryWrites
-impl core::marker::UnsafeUnpin for tapa_ir::aie::AieMemoryWrites
-impl core::panic::unwind_safe::RefUnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl core::panic::unwind_safe::UnwindSafe for tapa_ir::aie::AieMemoryWrites
-impl<T, U> core::convert::Into<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::From<T>
-pub fn tapa_ir::aie::AieMemoryWrites::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::Into<T>
-pub type tapa_ir::aie::AieMemoryWrites::Error = core::convert::Infallible
-pub fn tapa_ir::aie::AieMemoryWrites::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for tapa_ir::aie::AieMemoryWrites where U: core::convert::TryFrom<T>
-pub type tapa_ir::aie::AieMemoryWrites::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn tapa_ir::aie::AieMemoryWrites::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for tapa_ir::aie::AieMemoryWrites where T: core::clone::Clone
-pub type tapa_ir::aie::AieMemoryWrites::Owned = T
-pub fn tapa_ir::aie::AieMemoryWrites::clone_into(&self, &mut T)
-pub fn tapa_ir::aie::AieMemoryWrites::to_owned(&self) -> T
-impl<T> core::any::Any for tapa_ir::aie::AieMemoryWrites where T: 'static + ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for tapa_ir::aie::AieMemoryWrites where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for tapa_ir::aie::AieMemoryWrites where T: ?core::marker::Sized
-pub fn tapa_ir::aie::AieMemoryWrites::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for tapa_ir::aie::AieMemoryWrites where T: core::clone::Clone
-pub unsafe fn tapa_ir::aie::AieMemoryWrites::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for tapa_ir::aie::AieMemoryWrites
-pub fn tapa_ir::aie::AieMemoryWrites::from(T) -> T
 pub struct tapa_ir::AieMovers
-pub tapa_ir::AieMovers::reads: core::option::Option<alloc::string::String>
-pub tapa_ir::AieMovers::writes: core::option::Option<alloc::string::String>
+pub tapa_ir::AieMovers::reads: core::option::Option<alloc::boxed::Box<str>>
+pub tapa_ir::AieMovers::writes: core::option::Option<alloc::boxed::Box<str>>
 impl core::clone::Clone for tapa_ir::port::AieMovers
 pub fn tapa_ir::port::AieMovers::clone(&self) -> tapa_ir::port::AieMovers
 impl core::cmp::Eq for tapa_ir::port::AieMovers

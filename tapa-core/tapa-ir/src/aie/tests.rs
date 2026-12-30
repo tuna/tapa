@@ -1125,6 +1125,20 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
         let err = partition.pl_projection(&graph).expect_err(reason);
         assert_eq!(partition.host_tasks(&graph).expect_err(reason), err);
     };
+    let mut invalid = partition.clone();
+    let AiePortKind::Memory(port) = &mut invalid.kernels[0].ports[0].kind else {
+        panic!("missing memory port");
+    };
+    // An absent direction consumes no IDs, including at nonzero offsets.
+    port.movers.reads = None;
+    port.first_stream = 2;
+    assert_eq!(
+        port.channels(),
+        [None, None, Some((2, false)), Some((3, true))],
+        "write-only channels start at the first assigned stream"
+    );
+    port.first_stream = usize::MAX;
+    reject(&invalid, "overflowing channel range");
     partition.streams[0].kind = AieStreamKind::Plio {
         input: true,
         width: 128,
