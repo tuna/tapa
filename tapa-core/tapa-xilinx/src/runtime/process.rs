@@ -47,14 +47,14 @@ impl ToolInvocation {
     /// following literal option prefixes.
     #[must_use]
     pub fn input_arg(mut self, value: ToolValue) -> Self {
-        self.uploads.extend(value.paths().cloned());
+        self.uploads.extend(value.paths().map(ToOwned::to_owned));
         self.arg(value)
     }
 
     /// Download every path embedded in an output argument.
     #[must_use]
     pub fn output_arg(mut self, value: ToolValue) -> Self {
-        self.downloads.extend(value.paths().cloned());
+        self.downloads.extend(value.paths().map(ToOwned::to_owned));
         self.arg(value)
     }
 
