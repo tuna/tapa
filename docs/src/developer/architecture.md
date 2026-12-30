@@ -1063,7 +1063,10 @@ incoming binding. For example, a top-level RTL header can expose both
 the read side.
 Unused ports and lanes can remain unbound. A local FIFO with storage
 supplies only stream connections. Scalars and memories with the same
-name keep their incoming bindings. The hierarchy walk checks bindings
+name keep their incoming bindings. A frame lookup inside a task can
+follow a local FIFO. A lookup through a call stops at the child port if
+a local FIFO with that name supplies the frame.
+The hierarchy walk checks bindings
 before flattening, so a missing argument cannot capture a same-named
 kernel port. A kernel argument such as `q[0]` keeps its identity beside
 a local FIFO called `q`, even if the graph omits the argument's depthless

@@ -533,6 +533,10 @@ impl TaskGraph {
         let mut path = Vec::new();
         move |task, port, mut declaration| {
             path.clear();
+            // A binding supplies its child declaration. Local queries and
+            // top rings start within the named task. After the first hop,
+            // every lookup reaches a child through its incoming port.
+            let mut incoming = !ring && declaration.is_some();
             let mut next = (task, port);
             let frame = loop {
                 let (task, port) = next;
@@ -552,7 +556,7 @@ impl TaskGraph {
                 if own.cat.is_frames() || (ring && leaf) {
                     break own.individual_frame()?;
                 }
-                if leaf || !own.cat.is_stream() {
+                if leaf || !own.cat.is_stream() || (incoming && !def.forwards_stream(port)) {
                     return None;
                 }
                 let range = links.get_or_insert_with(|| {
@@ -579,6 +583,7 @@ impl TaskGraph {
                 edges[id].3 = Some(None);
                 path.push(id);
                 next = (child, pin);
+                incoming = true;
             };
             for &id in &path {
                 edges[id].3 = Some(Some(frame));
@@ -1160,11 +1165,14 @@ impl Task {
         })
     }
 
+    fn forwards_stream(&self, name: &str) -> bool {
+        self.fifos.get(name).is_none_or(|f| f.depth.is_none())
+    }
+
     /// A nested call must supply the name and kind its body forwards.
     fn forwarded_arguments(&self) -> impl Iterator<Item = Forwarding<'_>> {
-        self.named_arguments().filter(|(name, cat, ..)| {
-            !cat.is_stream() || self.fifos.get(*name).is_none_or(|f| f.depth.is_none())
-        })
+        self.named_arguments()
+            .filter(|(name, cat, ..)| !cat.is_stream() || self.forwards_stream(name))
     }
 
     fn check_streams<'g>(
@@ -2193,6 +2201,14 @@ mod tests {
         let g = check(through("in")).expect("a view through an upper task");
         assert_eq!(g.view_frame("Dst", "in"), Some(8));
         assert_eq!(g.view_frame("Src", "out"), None);
+
+        // Local storage with the same name never reaches the caller.
+        let mut local = through("in");
+        local["Dst"]["fifos"]["in"] = json!({"depth": 8, "consumed_by": ["View", 0]});
+        let g = check(local).expect("the frame view binds the local FIFO");
+        assert_eq!(g.view_frame("Dst", "in"), Some(8));
+        assert_eq!(frame_channel(&g), None);
+
         rejects(
             through("z"),
             "`z` is bound to `in`, but `Dst` declares no port or FIFO `z`",
