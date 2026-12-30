@@ -1487,6 +1487,9 @@ host and kernel objects linked into the executable and relink it.
   On Unix, FRT passes the original path bytes to XRT for the `.xclbin`
   and to the dynamic loader for explicit XRT, libvrtd and libzmq paths.
   The C entry point requires UTF-8 artifact paths.
+  FRT selects XRT on first use. GMIO calls use device and buffer handles
+  from that installation, so FRT resolves their extra symbols in the same
+  library when it first opens an AI Engine top.
 
 The linker and VRT deserialize the same `tapa_ir::vbin::SystemMap`.
 It contains one kernel, the execution platform, the shell (service by

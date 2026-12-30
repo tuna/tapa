@@ -32,7 +32,9 @@ pub(super) trait FrameTransport: Send {
 }
 
 dl_api! {
-    struct Api = api(open, LIBRARY, FrtError::Vrt) {
+    open, LIBRARY, FrtError::Vrt;
+
+    struct Api = api {
         ctx_new() -> *mut c_void = c"zmq_ctx_new";
         socket(*mut c_void, c_int) -> *mut c_void = c"zmq_socket";
         connect(*mut c_void, *const c_char) -> c_int = c"zmq_connect";

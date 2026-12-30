@@ -82,8 +82,10 @@ pub(super) const RUN_SKERROR: c_int = 10;
 pub(super) const RUN_SKCRASHED: c_int = 11;
 
 dl_api! {
+    open, LIBRARY, FrtError::NoXrtRuntime;
+
     /// XRT C signatures from `xrt_device.h`, `xrt_kernel.h`, `xrt_bo.h` and `xrt_graph.h`.
-    pub struct Api = api(open, LIBRARY, FrtError::NoXrtRuntime) {
+    pub struct Api = api {
         device_open(c_uint) -> Handle = c"xrtDeviceOpen";
         device_open_by_bdf(*const c_char) -> Handle = c"xrtDeviceOpenByBDF";
         device_close(Handle) -> c_int = c"xrtDeviceClose";
@@ -126,6 +128,20 @@ dl_api! {
         /// the graph; `0` waits for it to finish.
         graph_wait(Handle, u64) -> c_int = c"xrtGraphWait";
         graph_update_rtp(Handle, *const c_char, *const c_char, usize) -> c_int = c"xrtGraphUpdateRTP";
+    }
+
+    /// What a graph with GMIOs needs on top of [`Api`], which XRT's embedded
+    /// runtime alone provides. Resolve it only when such a graph opens so other
+    /// XRT installations do not need these symbols.
+    pub struct GmioApi = gmio_api {
+        // XRT exports the two GMIO calls with C++ linkage (xrt_aie.h).
+        /// `xrtSyncBOAIENB(device, bo, gmio, direction, size, offset)`: posts a
+        /// transfer of a buffer to or from a GMIO.
+        sync_bo_nb(Handle, Handle, *const c_char, c_int, usize, usize) -> c_int =
+            c"_Z14xrtSyncBOAIENBPvS_PKc18xclBOSyncDirectionmm";
+        /// `xrtGMIOWait(device, gmio)`: waits for every transfer posted there.
+        wait(Handle, *const c_char) -> c_int = c"_Z11xrtGMIOWaitPvPKc";
+        graph_read_rtp(Handle, *const c_char, *mut c_char, usize) -> c_int = c"xrtGraphReadRTP";
     }
 }
 
@@ -299,19 +315,3 @@ fn open() -> std::result::Result<Library, String> {
 /// `xclBOSyncDirection` between a buffer and the AI Engine.
 pub(super) const SYNC_GMIO_TO_AIE: c_int = 2;
 pub(super) const SYNC_AIE_TO_GMIO: c_int = 3;
-
-dl_api! {
-    /// What a graph with GMIOs needs on top of [`Api`], which XRT's embedded
-    /// runtime alone provides. Resolve it only when such a graph opens so other
-    /// XRT installations do not need these symbols.
-    pub struct GmioApi = gmio_api(open, LIBRARY, FrtError::NoXrtRuntime) {
-        // XRT exports the two GMIO calls with C++ linkage (xrt_aie.h).
-        /// `xrtSyncBOAIENB(device, bo, gmio, direction, size, offset)`: posts a
-        /// transfer of a buffer to or from a GMIO.
-        sync_bo_nb(Handle, Handle, *const c_char, c_int, usize, usize) -> c_int =
-            c"_Z14xrtSyncBOAIENBPvS_PKc18xclBOSyncDirectionmm";
-        /// `xrtGMIOWait(device, gmio)`: waits for every transfer posted there.
-        wait(Handle, *const c_char) -> c_int = c"_Z11xrtGMIOWaitPvPKc";
-        graph_read_rtp(Handle, *const c_char, *mut c_char, usize) -> c_int = c"xrtGraphReadRTP";
-    }
-}

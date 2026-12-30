@@ -48,8 +48,10 @@ pub(super) struct VrtdBuffer {
 }
 
 dl_api! {
+    open, "libvrtd", FrtError::Vrt;
+
     /// The entry points FRT uses, resolved once per process.
-    pub(super) struct Api = api(open, "libvrtd", FrtError::Vrt) {
+    pub(super) struct Api = api {
         connect(*const c_char) -> c_int = c"vrtd_connect";
         get_device_by_bdf(c_int, *const c_char, *mut u32) -> c_int = c"vrtd_get_device_by_bdf";
         design_write_file(c_int, u32, *const c_char, u8) -> c_int = c"vrtd_design_write_file";

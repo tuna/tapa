@@ -19,6 +19,11 @@ pub fn candidates(override_path: Option<&OsStr>, names: &[&str], dirs: &[&str]) 
 /// A successful handle stays open for the lifetime of the process.
 pub struct Library(*mut c_void);
 
+// SAFETY: the loader handle is never closed and dlsym is thread-safe.
+unsafe impl Send for Library {}
+// SAFETY: the only shared operation on this process-wide handle is dlsym.
+unsafe impl Sync for Library {}
+
 /// Open the first loadable library among `candidates`, reporting every
 /// loader reason in order. `header` leads the error when none loads.
 pub fn open_library(
@@ -59,40 +64,63 @@ impl Library {
     }
 }
 
-/// Declare each foreign symbol with its pinned C signature. Each table has
-/// an independent first-use cache, including its first loader error.
+/// Resolve each table on first use in one shared library. Optional symbols
+/// can use handles from the main API without becoming prerequisites.
 macro_rules! dl_api {
-    (
+    ($open:path, $lib:expr, $error:path; $(
         $(#[$doc:meta])*
-        $vis:vis struct $api:ident = $get:ident($open:path, $lib:expr, $error:path) {
+        $vis:vis struct $api:ident = $get:ident {
             $($(#[$attr:meta])* $field:ident($($arg:tt)*) $(-> $ret:ty)? = $symbol:literal;)*
         }
-    ) => {
-        $(#[$doc])*
-        $vis struct $api {
-            $($(#[$attr])* pub $field: unsafe extern "C" fn($($arg)*) $(-> $ret)?,)*
-        }
+    )+) => {
+        static LIB: std::sync::LazyLock<std::result::Result<$crate::dl::Library, String>> =
+            std::sync::LazyLock::new($open);
+        $(
+            $(#[$doc])*
+            $vis struct $api {
+                $($(#[$attr])* pub $field: unsafe extern "C" fn($($arg)*) $(-> $ret)?,)*
+            }
 
-        $vis fn $get() -> $crate::Result<&'static $api> {
-            static API: std::sync::OnceLock<std::result::Result<$api, String>> =
-                std::sync::OnceLock::new();
-            API.get_or_init(|| {
-                let library = $open()?;
-                Ok($api {
-                    $($field: {
-                        let address = library.symbol($lib, $symbol)?;
-                        // SAFETY: the declaration gives this symbol's C ABI.
-                        // The library stays open for the process lifetime.
-                        unsafe { std::mem::transmute::<
-                            *mut std::ffi::c_void, unsafe extern "C" fn($($arg)*) $(-> $ret)?
-                        >(address) }
-                    },)*
-                })
-            })
-            .as_ref()
-            .map_err(|reason| $error(reason.clone()))
-        }
+            $vis fn $get() -> $crate::Result<&'static $api> {
+                static API: std::sync::LazyLock<std::result::Result<$api, String>> =
+                    std::sync::LazyLock::new(|| {
+                        let library = LIB.as_ref().map_err(Clone::clone)?;
+                        Ok($api {
+                            $($field: {
+                                let address = library.symbol($lib, $symbol)?;
+                                // SAFETY: the declaration gives this symbol's C ABI.
+                                // The library stays open for the process lifetime.
+                                unsafe { std::mem::transmute::<
+                                    *mut std::ffi::c_void, unsafe extern "C" fn($($arg)*) $(-> $ret)?
+                                >(address) }
+                            },)*
+                        })
+                    });
+                API.as_ref().map_err(|reason| $error(reason.clone()))
+            }
+        )+
     };
 }
 
 pub(crate) use dl_api;
+
+#[test]
+fn extension_resolves_in_the_already_open_library() {
+    fn open() -> Result<Library, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static OPENED: AtomicBool = AtomicBool::new(false);
+        if OPENED.swap(true, Ordering::Relaxed) {
+            return Err("the installation changed".into());
+        }
+        Ok(Library(libc::RTLD_DEFAULT))
+    }
+
+    dl_api! {
+        open, "process", crate::error::FrtError::NoXrtRuntime;
+        struct Core = core { pid() -> libc::pid_t = c"getpid"; }
+        struct Extension = extension { pid() -> libc::pid_t = c"getpid"; }
+    }
+    let first = core().unwrap().pid;
+    let second = extension().unwrap().pid;
+    assert!(std::ptr::fn_addr_eq(first, second));
+}
