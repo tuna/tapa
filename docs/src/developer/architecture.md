@@ -1146,6 +1146,10 @@ Checking for missing control channels requires both the
 child and global placements. Every placed child without a control route
 must fit the same slot as the global controller and all other unrouted
 children. Overlap with the global rectangle alone is insufficient.
+When checking for missing stream routes, these children use the common
+controller region. A local controller also narrows its child's declared
+region when a global placement or a control route establishes distributed
+control. Missing child placements remain unknown.
 When both Launch and Reset are present, their paths, schemes and
 register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion

@@ -1414,6 +1414,17 @@ fn floorplanned_stream_checks_routes_and_tail_capacity() {
         .insert("producer_0".into(), tapa_ir::Coor::span(0, 0, 0, 1));
     let rtl = render_rtl(&state, Some(&overlap)).expect("both ends can occupy slot (0, 1)");
     rtl.files()["rtl/top.v"].assert_contains(&["fifo_almost_full"]);
+    // Only the consumer has a control pipeline. The producer must
+    // share the global slot even though its rectangle covers both.
+    let mut remote = control_floorplan(
+        [(0, 0), (1, 0)],
+        PipelineScheme::Single,
+        &[("consumer_0", true)],
+    );
+    remote
+        .regions
+        .insert("producer_0".into(), tapa_ir::Coor::span(0, 0, 1, 0));
+    reject(&state, Some(&remote), &["fifo_0", "missing its route"]);
     // A crossing pins the producer to (0, 0), even in a wider region.
     // An unplaced consumer still permits a sparse plan.
     let word = token("int", 32);

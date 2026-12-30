@@ -937,6 +937,17 @@ impl FloorplanResult {
         origins: &[TaskOccurrence],
     ) -> Result<RoutedFloorplan<'_>, String> {
         self.check_grid()?;
+        let mut checked = RoutedFloorplan {
+            regions: &self.regions,
+            streams: BTreeMap::new(),
+            controls: BTreeMap::new(),
+            buses: BTreeMap::new(),
+            terminals: BTreeMap::new(),
+            flush_cycles: 0,
+        };
+        if self.routes.is_empty() && self.regions.is_empty() {
+            return Ok(checked);
+        }
         let global = self.regions.get(global_controller_instance_name());
         // A unique call identifies the binding and join policy even if
         // it has no explicit placement. Duplicate labels prove neither.
@@ -959,22 +970,13 @@ impl FloorplanResult {
                 }
             }
         }
-        let known = |pin: &Pin, declared| pin.get().filter(|_| declared);
         let endpoints = |fifo: &crate::InterconnectDefinition| {
             [&fifo.produced_by, &fifo.consumed_by].map(|endpoint| {
                 let (task, index, call) = top?.invocation(endpoint.as_ref()?)?;
-                let (pin, declared, owner) =
-                    placements.get(call.canonical_name(task, index).as_ref())?;
-                owner.map(|_| (pin, known(pin, *declared)))
+                let (name, (pin, declared, owner)) =
+                    placements.get_key_value(call.canonical_name(task, index).as_ref())?;
+                owner.map(|_| (name.as_ref(), pin, *declared))
             })
-        };
-        let mut checked = RoutedFloorplan {
-            regions: &self.regions,
-            streams: BTreeMap::new(),
-            controls: BTreeMap::new(),
-            buses: BTreeMap::new(),
-            terminals: BTreeMap::new(),
-            flush_cycles: 0,
         };
         for route in &self.routes {
             let latency = route.checked_latency()?;
@@ -982,7 +984,7 @@ impl FloorplanResult {
                 let Some(stream) = task.fifos.get(fifo).filter(|f| f.depth.is_some()) else {
                     return Err(format!("stream route names unknown internal FIFO `{fifo}`"));
                 };
-                let [src, dst] = endpoints(stream).map(|end| end.map(|(pin, _)| pin));
+                let [src, dst] = endpoints(stream).map(|end| end.map(|(_, pin, _)| pin));
                 route.check_ends([("producer", src), ("consumer", dst)])?;
             }
             checked.insert(route, latency)?;
@@ -999,23 +1001,20 @@ impl FloorplanResult {
             &placements
         };
         checked.resolve_banks(owners)?;
-        let mut root = checked.resolve_controls(global.copied(), origins, owners)?;
-        // A supplied path narrows an explicit placement for every other
-        // crossing. An observed pin alone never demands a missing route.
+        let root = checked.resolve_controls(global.copied(), origins, owners)?;
+        // An unrouted child shares the final controller slot, including
+        // any narrowing by its siblings. Only declared endpoints count.
         for (name, fifo) in top.into_iter().flat_map(|t| &t.fifos) {
             if fifo.depth.is_none() || checked.streams.contains_key(name.as_str()) {
                 continue;
             }
-            let [src, dst] = endpoints(fifo).map(|p| p?.1);
+            let [src, dst] = endpoints(fifo).map(|p| {
+                let (name, pin, true) = p? else { return None };
+                root.filter(|_| !checked.controls.contains_key(name))
+                    .or_else(|| pin.get())
+            });
             if src.zip(dst).is_some_and(|(a, b)| a.distance(b) > 0) {
                 return Err(format!("cross-slot stream `{name}` is missing its route"));
-            }
-        }
-        if root.is_some() || !checked.controls.is_empty() {
-            for (instance, (pin, declared, call)) in placements {
-                if let Some(call) = call {
-                    checked.check_child(&instance, call, &mut root, known(&pin, declared))?;
-                }
             }
         }
         Ok(checked)
@@ -1059,43 +1058,6 @@ impl<'a> RoutedFloorplan<'a> {
         Ok(())
     }
 
-    fn check_child(
-        &self,
-        instance: &str,
-        call: &crate::TaskInstance,
-        global: &mut Option<Coor>,
-        child: Option<Coor>,
-    ) -> Result<(), String> {
-        let paths = self.controls.get(instance);
-        if call.is_autorun()
-            && paths.is_some_and(|p| p[ControlChannel::Completion as usize].is_some())
-        {
-            return Err(format!(
-                "autorun child `{instance}` must not have a Completion route"
-            ));
-        }
-        let Some(child) = child else { return Ok(()) };
-        // All unrouted children must share one global slot, even if
-        // each separately fits inside the controller's rectangle.
-        if paths.is_none() {
-            let leaf = self.local_region(instance, child)?;
-            if let Some(slot) = global.and_then(|root| root.intersection(leaf)) {
-                *global = Some(slot);
-                return Ok(());
-            }
-        }
-        if global.is_some() {
-            for channel in call.control_channels() {
-                if paths.is_none_or(|p| p[channel as usize].is_none()) {
-                    return Err(format!(
-                        "cross-slot child `{instance}` is missing its {channel:?} route"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn local_region(&self, instance: &str, child: Coor) -> Result<Coor, String> {
         let local = local_controller_instance_name(instance);
         let Some(&region) = self.regions.get(&local) else {
@@ -1115,7 +1077,7 @@ impl<'a> RoutedFloorplan<'a> {
         let root = Cell::new(declared);
         let data_latency = self.flush_cycles;
         for (&instance, paths) in &self.controls {
-            let (child, _, _) = placements.get(instance).ok_or_else(|| {
+            let (child, placed, call) = placements.get(instance).ok_or_else(|| {
                 format!("control route names unknown child instance `{instance}`")
             })?;
             for (channel, path) in ControlChannel::ALL.into_iter().zip(paths) {
@@ -1132,6 +1094,22 @@ impl<'a> RoutedFloorplan<'a> {
                 self.local_region(instance, slot)?;
             }
             let [launch, reset, completion] = *paths;
+            if let Some(call) = call {
+                if call.is_autorun() && completion.is_some() {
+                    return Err(format!(
+                        "autorun child `{instance}` must not have a Completion route"
+                    ));
+                }
+                if *placed && declared.is_some() {
+                    for channel in call.control_channels() {
+                        if paths[channel as usize].is_none() {
+                            return Err(format!(
+                                "cross-slot child `{instance}` is missing its {channel:?} route"
+                            ));
+                        }
+                    }
+                }
+            }
             if let Some((a, b)) = launch.zip(reset) {
                 if a.route != b.route || a.scheme != b.scheme || a.reg_regions != b.reg_regions {
                     return Err(format!(
@@ -1159,9 +1137,24 @@ impl<'a> RoutedFloorplan<'a> {
                 })?);
             }
         }
-        // Paths constrain a controller even without a placement. Only
-        // explicit placements require the remaining control channels.
-        Ok(declared.and(root))
+        // Only an explicit placement requires more control routes. An
+        // unrouted child must fit the same slot as all its local siblings.
+        let mut global = declared.and(root);
+        if declared.is_some() || !self.controls.is_empty() {
+            for (name, (child, placed, call)) in placements {
+                if !placed || call.is_none() || self.controls.contains_key(name.as_ref()) {
+                    continue;
+                }
+                let leaf = self.local_region(name, child.get().expect("placed child"))?;
+                child.set(Some(leaf));
+                if let Some(region) = &mut global {
+                    *region = region.intersection(leaf).ok_or_else(|| {
+                        format!("cross-slot child `{name}` is missing its Launch route")
+                    })?;
+                }
+            }
+        }
+        Ok(global)
     }
 
     fn resolve_banks(&mut self, placements: &Children) -> Result<(), String> {
@@ -1182,10 +1175,8 @@ impl<'a> RoutedFloorplan<'a> {
                 }
             }
             let mut common = None;
-            for route in paths.iter().flatten() {
-                let RoutedChannel::Axi { channel, .. } = route.channel else {
-                    unreachable!("indexed only AXI routes")
-                };
+            for (channel, path) in AxiChannel::all().zip(paths) {
+                let Some(route) = path else { continue };
                 let source = route.route[0];
                 let destination = *route.route.last().expect("checked path");
                 let (child, terminal, position) = if channel.flows_to_memory() {
