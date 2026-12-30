@@ -515,6 +515,7 @@ impl AiePartition {
         // A memory-only host plan never looks up a stream binding.
         let plios = std::cell::LazyCell::new(|| self.data_plios().collect());
         let top = task(graph, &graph.top)?;
+        let bound = bound_plios(top, || &plios);
         let mut scope = String::new();
         let mut kernel = String::new();
         // Keep both spellings of the path through the last retained scope.
@@ -528,8 +529,7 @@ impl AiePartition {
                 let (start, parent) = *prefix;
                 let def = task(graph, name)?;
                 let local = || call.canonical_name(name, index);
-                let crossing =
-                    |arg: &Arg| bound_plio(arg, *owner, &scope, bindings.as_ref(), || &plios);
+                let crossing = |arg: &Arg| bound(arg, *owner, &scope, bindings.as_ref());
                 let body = &expanded.live[name];
                 if body.host_entries.0 > 1 {
                     let next = call
@@ -1119,6 +1119,7 @@ impl AiePartition {
             plios.insert(fifo, plio);
         }
         let top = task(graph, &graph.top)?;
+        let bound = bound_plios(top, || &plios);
         let mut path = String::new();
         visit_instances(
             top.invocations(),
@@ -1128,8 +1129,7 @@ impl AiePartition {
                 let def = task(graph, child)?;
                 let mut next = BTreeMap::new();
                 for (port, arg) in &instance.args {
-                    let Some(i) = bound_plio(arg, *owner, &path, bindings.as_ref(), || &plios)
-                    else {
+                    let Some(i) = bound(arg, *owner, &path, bindings.as_ref()) else {
                         continue;
                     };
                     let dir = arg.cat.is_input_stream();
@@ -1153,6 +1153,7 @@ impl AiePartition {
                 Ok(Some((def.invocations(), (path.len(), local, Some(next)))))
             },
         )?;
+        drop(bound);
         for (index, (bits, _)) in requests {
             if let AieStreamKind::Plio { width, .. } = &mut self.streams[index].kind {
                 *width = bits;
@@ -1296,22 +1297,51 @@ fn host_calls<'g>(
     Ok(calls.into_iter().flatten())
 }
 
+/// Scope stored FIFOs before lifting bindings, keeping top arguments
+/// separate even when a source stream has no FIFO declaration. No
+/// ordinary path can begin with a fresh first component.
+fn scoped_fifos(top: &Task) -> impl Fn(&str, &str) -> String + '_ {
+    let ports = std::cell::LazyCell::new(|| top.lift_conflicts(""));
+    let prefix = std::cell::OnceCell::new();
+    move |path, local| {
+        let key = scoped_name(path, local);
+        if !path.is_empty() && ports.binary_search(&key.as_str()).is_ok() {
+            let prefix = prefix.get_or_init(|| {
+                let calls = top
+                    .invocations()
+                    .map(|(name, i, call)| call.canonical_name(name, i));
+                let names = ports
+                    .iter()
+                    .copied()
+                    .chain(top.fifos.keys().map(String::as_str));
+                private_prefix_with("tapafifo", 'x', calls.chain(names.map(Into::into)))
+                    .into_owned()
+            });
+            format!("{prefix}__{key}")
+        } else {
+            key
+        }
+    }
+}
+
+type PlioBindings<'a> = BTreeMap<&'a str, usize>;
+
 /// Only the root sees every crossing. Nested calls receive their bound
 /// ports and inlined tasks can also lift their local FIFOs.
-fn bound_plio<'a>(
-    arg: &Arg,
-    owner: Option<&Task>,
-    path: &str,
-    bindings: Option<&BTreeMap<&str, usize>>,
-    plios: impl FnOnce() -> &'a BTreeMap<&'a str, usize>,
-) -> Option<usize> {
-    let (local, _) = arg.stream_endpoint()?;
-    let plios = plios();
-    if let Some(&plio) = bindings.unwrap_or(plios).get(local) {
-        return Some(plio);
+fn bound_plios<'a>(
+    top: &'a Task,
+    plios: impl Fn() -> &'a PlioBindings<'a> + 'a,
+) -> impl Fn(&Arg, Option<&Task>, &str, Option<&PlioBindings<'_>>) -> Option<usize> + 'a {
+    let scoped = scoped_fifos(top);
+    move |arg, owner, path, bindings| {
+        let (local, _) = arg.stream_endpoint()?;
+        let plios = plios();
+        if let Some(&plio) = bindings.unwrap_or(plios).get(local) {
+            return Some(plio);
+        }
+        owner?.fifos.get(local)?.depth?;
+        plios.get(scoped(path, local).as_str()).copied()
     }
-    owner?.fifos.get(local)?.depth?;
-    plios.get(scoped_name(path, local).as_str()).copied()
 }
 
 /// One call in the compiler's host plan, in preorder.
@@ -1541,7 +1571,8 @@ fn by_fabric<'g>(graph: &'g TaskGraph, expanded: &mut Expansion<'g>) -> Result<(
         for (child, calls) in source.call_groups().filter(|(child, _)| !inline(child)) {
             owner.tasks.insert(child.clone(), calls.clone());
         }
-        let resolve = lift_fifos(source, &mut owner.fifos, "", true, scoped_name)
+        let scoped = scoped_fifos(source);
+        let resolve = lift_fifos(source, &mut owner.fifos, "", true, &scoped)
             .map_err(|e| AieError(e.to_string()))?;
         let args = Vec::<(&str, Arg)>::new();
         let root = (name, 0, 0, false, resolve, args);
@@ -1570,7 +1601,7 @@ fn by_fabric<'g>(graph: &'g TaskGraph, expanded: &mut Expansion<'g>) -> Result<(
                     let def = &graph.tasks[child];
                     let args = scoped_args(call, global, bindings);
                     append_scope(&mut path, &call.canonical_name(child, index));
-                    let resolve = lift_fifos(def, &mut owner.fifos, &path, false, scoped_name)
+                    let resolve = lift_fifos(def, &mut owner.fifos, &path, false, &scoped)
                         .map_err(|e| AieError(e.to_string()))?;
                     let position = if direct { call.position } else { *position };
                     let detached = *detached || call.is_autorun();

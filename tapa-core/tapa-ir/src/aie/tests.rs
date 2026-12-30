@@ -749,6 +749,33 @@ fn an_upper_task_mixing_fabrics_is_inlined_into_its_parent() {
     assert_eq!(host_tasks(&twice).expect("host calls"), expected);
 }
 
+#[test]
+fn inlining_keeps_local_queues_distinct_from_the_top_arguments() {
+    let mut g = vadd_below(0);
+    let scalar = "Mid_0_a_q";
+    g.tasks.get_mut("Top").unwrap().ports[0].name = scalar.into();
+    let args = &mut calls_mut(&mut g, "Top", "Mid")[0].args;
+    args.get_mut("n").unwrap().arg = ArgSource::Name(scalar.into());
+    g.tasks.get_mut("Add").unwrap().ports[0].aie_plio = Some(128);
+    g.validate().unwrap();
+    let part = partition_of(&g);
+    let pin = part.streams[0].name.as_str();
+    let pl = part.pl_projection(&g).unwrap();
+    pl.validate().unwrap();
+    assert_eq!(pl.tasks["Top"].port(pin).unwrap().aie_plio, Some(128));
+    let host = part.host_tasks(&g).unwrap();
+    assert!(matches!(&host[2], HostTask::Pl { streams } if streams[0].as_deref() == Some(pin)));
+
+    // The same local queue stays entirely on the PL when only Store
+    // runs on the array. Its name still cannot capture the scalar.
+    let add = g.tasks.get_mut("Add").unwrap();
+    add.synth = SynthTarget::Hls;
+    add.ports[0].aie_plio = None;
+    g.tasks.get_mut("Store").unwrap().synth = SynthTarget::Aie;
+    let pl = partition_of(&g).pl_projection(&g).unwrap();
+    pl.validate().unwrap();
+}
+
 /// A PL leaf inside an AI Engine upper task runs on the PL: the upper's tag
 /// is only the default its leaves inherit.
 #[test]

@@ -2169,6 +2169,9 @@ ranges into the lists preserve the original graph order for kernel
 generation and tile pins. The host still follows C++ invoke positions.
 A lifted call inherits the outer position and any enclosing detach.
 An illegal sequential step names the original caller and callee.
+If an inlined FIFO would reuse a top argument's name, it gets a private
+key before its endpoints are rebound. A crossing with that key uses
+the same private PLIO naming rule as the memory channels below.
 
 Like hierarchy flattening, the partitioner keeps call arguments in formal
 name order for lookup. Local FIFOs take precedence over those bindings.

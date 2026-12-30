@@ -351,7 +351,7 @@ impl Task {
     // Only names ending in the top scope can capture a lifted queue.
     // Partial graphs can bind an external stream without declaring it.
     // Two explicit FIFO declarations still conflict in lift_fifos.
-    fn lift_conflicts(&self, top: &str) -> Vec<&str> {
+    pub(crate) fn lift_conflicts(&self, top: &str) -> Vec<&str> {
         let declared = self.ports.iter().map(|p| p.name.as_str()).filter(|name| {
             name.ends_with(top) && self.fifos.get(*name).is_none_or(|f| f.depth.is_some())
         });
