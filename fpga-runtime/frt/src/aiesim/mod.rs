@@ -54,8 +54,8 @@ use crate::host_frames::POLL;
 
 /// Where a run's simulator writes its output PLIO files, under `data/`; its
 /// input files are under `data/` of the run directory itself. Both are
-/// passed explicitly: `aiesimulator` does not find them relative to its
-/// working directory when `Work/` is a link.
+/// passed explicitly, relative to the run directory. Omitted arguments
+/// can point inside the package when `Work/` is a symlink.
 const OUTPUT_DIR: &str = "out";
 
 pub struct AieSimDevice {
@@ -205,11 +205,8 @@ impl AieSimDevice {
         unsafe { command.pre_exec(|| setsid().map(drop).map_err(Into::into)) };
         let child = command
             .arg("--pkg-dir=./Work")
-            .arg(format!("--input-dir={}", dir.display()))
-            .arg(format!(
-                "--output-dir={}",
-                dir.join(OUTPUT_DIR).display()
-            ))
+            .arg("--input-dir=.")
+            .arg(format!("--output-dir={OUTPUT_DIR}"))
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)

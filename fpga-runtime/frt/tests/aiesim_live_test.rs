@@ -1,8 +1,8 @@
 //! A live AI Engine simulation against a stand-in `x86simulator`.
 //!
-//! Its own test binary: the stand-in is found on `PATH`, which the test
-//! changes for the whole process.
+//! The subprocess owns the simulator search path and temporary directory.
 
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,12 @@ use frt_shm::SharedMemoryQueue;
 /// Writes 33 three-word elements and one padding word on a two-word PLIO.
 const SIMULATOR: &str = "#!/bin/sh
 for arg in \"$@\"; do
-  case $arg in --output-dir=*) out=${arg#--output-dir=};; esac
+  case $arg in
+    --input-dir=*) dir=${arg#--input-dir=};;
+    --output-dir=*) out=${arg#--output-dir=};;
+  esac
 done
+test \"$dir/rtp.txt\" -ef rtp.txt || exit 1
 mkdir -p \"$out/data\"
 test \"$(cat rtp.txt)\" = \"42
 12
@@ -107,10 +111,7 @@ fn replay_validates_queues_before_recording() {
     assert!(output.is_full());
 }
 
-/// A host coroutine polls while its sibling consumes the output. Joining
-/// the relay too early would block their shared worker.
-#[test]
-fn live_completion_waits_for_output_but_cancellation_does_not() {
+fn launch_live_relay() {
     let root = tempfile::tempdir().expect("temp dir");
     let bin = root.path().join("bin");
     std::fs::create_dir_all(&bin).expect("bin dir");
@@ -128,11 +129,38 @@ fn live_completion_waits_for_output_but_cancellation_does_not() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(&path));
-    std::env::set_var("PATH", std::env::join_paths(paths).expect("PATH"));
+    // No other test should inherit this simulator or its native-only run path.
+    let tmp = root.path().join(std::ffi::OsStr::from_bytes(b"sim-\xff"));
+    std::fs::create_dir_all(&tmp).expect("native temp dir");
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "live_completion_waits_for_output_but_cancellation_does_not",
+        ])
+        .env("FRT_AIE_TEST_PACKAGE", &package)
+        .env("TMPDIR", tmp)
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .status()
+        .expect("launch simulation test");
+    assert!(
+        status.success() && simulator.with_extension("pid").is_file(),
+        "simulator test did not run to completion ({status})"
+    );
+}
+
+/// A host coroutine polls while its sibling consumes the output. Joining
+/// the relay too early would block their shared worker.
+#[test]
+fn live_completion_waits_for_output_but_cancellation_does_not() {
+    let Some(path) = std::env::var_os("FRT_AIE_TEST_PACKAGE") else {
+        return launch_live_relay();
+    };
+    let package = std::path::Path::new(&path);
+    let simulator = package.with_file_name("bin").join("x86simulator");
 
     // One slot: the relay fills it and then waits for the host.
     let queue = SharedMemoryQueue::create(1, 13).expect("queue");
-    let mut device = frt::open(&package, &Simulator::Xsim { legacy: false }).expect("open");
+    let mut device = frt::open(package, &Simulator::Xsim { legacy: false }).expect("open");
     device
         .set_stream_arg(0, &queue.path().to_string_lossy())
         .expect("bind output");
