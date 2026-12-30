@@ -1016,7 +1016,9 @@ endpoints must share a slot inside all applicable rectangles. Packaging
 uses `FloorplanResult::routed_projection` to include the original upper
 scopes. A supplied path constrains its endpoints even when the plan omits
 a placement. Checking for missing control channels requires both the
-child and global placements.
+child and global placements. Every placed child without a control route
+must fit the same slot as the global controller and all other unrouted
+children. Overlap with the global rectangle alone is insufficient.
 When both Launch and Reset are present, their paths, schemes and
 register placements must agree. The reset guard
 covers each child's reset latency plus the longer of its completion

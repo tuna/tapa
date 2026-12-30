@@ -492,7 +492,9 @@ mod tests {
                 "Top",
                 serde_json::json!({
                     "Top": {"level": "upper", "tasks": {"Scope": [{"args": {}, "step": -1}]}},
-                    "Scope": {"level": "upper", "tasks": {"Leaf": [{"args": {}, "step": step}]}},
+                    "Scope": {"level": "upper", "tasks": {"Leaf": [
+                        {"args": {}, "step": step}, {"args": {}, "step": -1}
+                    ]}},
                     "Leaf": {"level": "lower"}
                 }),
             );
@@ -528,6 +530,19 @@ mod tests {
         assert!(
             matches!(check(0, &unrouted), Err(CliError::Floorplan(message))
             if message.contains("Leaf_0") && message.contains("missing its Launch"))
+        );
+        // Without scope constraints either leaf fits the global region
+        // alone. With no crossing, both have to fit the same slot.
+        unrouted
+            .regions
+            .retain(|name, _| !name.contains("Scope_0_Top"));
+        check(0, &unrouted).unwrap();
+        unrouted
+            .regions
+            .insert("Leaf_1".into(), tapa_ir::Coor::slot(0, 0));
+        assert!(
+            matches!(check(0, &unrouted), Err(CliError::Floorplan(message))
+            if message.contains("Leaf_1") && message.contains("missing its Launch"))
         );
         let completion = plan.routes.pop().unwrap();
         plan.routes.reverse();

@@ -1022,7 +1022,7 @@ impl FloorplanResult {
             }
         }
         checked.resolve_banks()?;
-        let root = checked.resolve_controls(global.copied(), origins)?;
+        let mut root = checked.resolve_controls(global.copied(), origins)?;
         if top.is_some() {
             for &instance in checked.controls.keys() {
                 if !placements.contains_key(instance) {
@@ -1046,7 +1046,7 @@ impl FloorplanResult {
         if root.is_some() || !checked.controls.is_empty() {
             for (instance, placement) in placements {
                 if let Some((child, call)) = placement {
-                    checked.check_child(&instance, call, root, child)?;
+                    checked.check_child(&instance, call, &mut root, child)?;
                 }
             }
         }
@@ -1095,7 +1095,7 @@ impl<'a> RoutedFloorplan<'a> {
         &self,
         instance: &str,
         call: &crate::TaskInstance,
-        global: Option<Coor>,
+        global: &mut Option<Coor>,
         child: Option<Coor>,
     ) -> Result<(), String> {
         let paths = self.controls.get(instance);
@@ -1107,15 +1107,16 @@ impl<'a> RoutedFloorplan<'a> {
             ));
         }
         let Some(child) = child else { return Ok(()) };
-        // With both endpoints placed, any checked path proves a crossing.
-        // Without a path the two controllers need a slot in common.
-        let crosses = if paths.is_some() {
-            global.is_some()
-        } else {
+        // All unrouted children must share one global slot, even if
+        // each separately fits inside the controller's rectangle.
+        if paths.is_none() {
             let leaf = self.local_region(instance, child)?;
-            global.is_some_and(|root| root.disjoint(leaf))
-        };
-        if crosses {
+            if let Some(slot) = global.and_then(|root| root.intersection(leaf)) {
+                *global = Some(slot);
+                return Ok(());
+            }
+        }
+        if global.is_some() {
             for channel in call.control_channels() {
                 if paths.is_none_or(|p| p[channel as usize].is_none()) {
                     return Err(format!(
