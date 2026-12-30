@@ -15,7 +15,7 @@ use crate::graph::floor_graph::{fifo_area, stream_storage_area, DirectedNet, Flo
 #[cfg(test)]
 use crate::partition::ilp::MAX_USAGE_LIMIT;
 use crate::route::ilp::{route_nets, RegisterBudget, RouteError, RouteNet};
-use crate::route::paths::Cell;
+use crate::route::paths::{body_count, Cell};
 use crate::solver::{SolveOpts, Solver};
 use crate::ExactDseResourceCaps;
 
@@ -43,29 +43,13 @@ pub enum PipelineError {
     },
 }
 
-/// The router's register budget and the published stages use this same order.
-fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
-    let [_, middle @ .., _] = route else {
-        return Vec::new();
-    };
-    let hops = route.array_windows::<2>();
-    match scheme {
-        PipelineScheme::Single => middle.to_vec(),
-        PipelineScheme::Double => hops.flatten().copied().collect(),
-        PipelineScheme::SingleHDoubleV => {
-            let vertical = hops.clone().filter(|[a, b]| a.1 != b.1).count();
-            let mut cells = Vec::with_capacity(middle.len() + 2 * vertical);
-            for (index, hop @ [a, b]) in hops.enumerate() {
-                if index != 0 {
-                    cells.push(*a);
-                }
-                if a.1 != b.1 {
-                    cells.extend_from_slice(hop);
-                }
-            }
-            cells
-        }
+fn pipeline_reg_cells(path: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
+    let counts = (0..path.len()).map(|i| usize::from(body_count(path, i, scheme)));
+    let mut stages = Vec::with_capacity(counts.clone().sum());
+    for (&cell, count) in path.iter().zip(counts) {
+        stages.extend(std::iter::repeat_n(cell, count));
     }
+    stages
 }
 
 impl DirectedNet {
@@ -155,25 +139,23 @@ pub(crate) fn route_assignment(
 ) -> Result<Vec<PipelineRoute>, PipelineError> {
     let regions = &assignment.regions;
     let usage = &mut assignment.slot_usage;
-    let bodies = |path: &[Cell]| pipeline_reg_cells(path, scheme);
     // Enumerate the directed nets in the same order at readback, without
     // retaining a second list of owners alongside the solver inputs.
     let mut outputs = 0;
     let paths = {
-        let mut nets = Vec::new();
-        for (net, edge) in cross_slot_nets(graph, regions) {
-            nets.push(net);
+        let nets = cross_slot_nets(graph, regions).map(|(net, edge)| {
             outputs += edge.channel_count();
-        }
+            net
+        });
         let budget = RegisterBudget {
-            bodies: &bodies,
+            scheme,
             available: register_budgets(usage, device, caps),
         };
-        route_nets(&nets, device, Some(&budget), solver, opts)?
+        route_nets(nets, device, Some(&budget), solver, opts)?
     };
     let mut routes = Vec::with_capacity(outputs);
     for (path, (_, edge)) in paths.into_iter().zip(cross_slot_nets(graph, regions)) {
-        let registers = bodies(&path);
+        let registers = pipeline_reg_cells(&path, scheme);
         let stages = std::iter::repeat_n((path, registers), edge.channel_count());
         for ((channel, width), (route, reg_regions)) in edge.channels(graph).zip(stages) {
             let route = PipelineRoute {
@@ -214,7 +196,10 @@ impl DirectedNet {
         route: &PipelineRoute,
         width: u32,
     ) -> Result<(), PipelineError> {
-        let error = |detail: &str| accounting_error(channel_label(&route.channel), detail);
+        let error = |detail: &str| PipelineError::Accounting {
+            link: channel_label(&route.channel).to_string(),
+            detail: detail.to_string(),
+        };
         let (src, dst) = (regions[self.src], regions[self.dst]);
         for (endpoint, actual, placed) in [
             ("Head", route.route.first(), src),
@@ -285,13 +270,6 @@ impl DirectedNet {
             add(dst, registers)?;
         }
         Ok(())
-    }
-}
-
-fn accounting_error(link: impl std::fmt::Display, detail: &str) -> PipelineError {
-    PipelineError::Accounting {
-        link: link.to_string(),
-        detail: detail.to_string(),
     }
 }
 

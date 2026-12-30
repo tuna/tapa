@@ -10,6 +10,23 @@
 
 pub use tapa_ir::floorplan::Slot as Cell;
 
+/// `Single` uses each intermediate slot, `Double` both ends of every hop.
+/// `SingleHDoubleV` adds only vertical hop ends to `Single`.
+pub(crate) fn body_count(path: &[Cell], i: usize, scheme: tapa_ir::PipelineScheme) -> u8 {
+    use tapa_ir::PipelineScheme::{Double, Single, SingleHDoubleV};
+    let before = path.get(i.wrapping_sub(1));
+    let after = path.get(i + 1);
+    let middle = u8::from(before.is_some() && after.is_some());
+    match scheme {
+        Single => middle,
+        Double => u8::from(before.is_some()) + u8::from(after.is_some()),
+        SingleHDoubleV => {
+            let vertical = |cell: &Cell| cell.1 != path[i].1;
+            middle + u8::from(before.is_some_and(vertical)) + u8::from(after.is_some_and(vertical))
+        }
+    }
+}
+
 /// Enumerate every simple grid path from `src` to `dst`.
 ///
 /// `grid_cols` and `grid_rows` are the grid dimensions, and `max_detour` is

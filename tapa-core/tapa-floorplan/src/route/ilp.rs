@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use crate::device::model::Device;
-use crate::route::paths::{enumerate_paths, Cell};
+use crate::route::paths::{body_count, enumerate_paths, Cell};
 use crate::solver::assign::ChoiceRow;
 use crate::solver::{
     Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, SolveOpts, Solver, SolverError,
@@ -59,7 +59,7 @@ pub enum RouteError {
     /// A net endpoint is not a slot in the selected device.
     #[error("net {net_index} has invalid {endpoint} slot ({cell_x}, {cell_y})")]
     InvalidEndpoint {
-        /// Net position in the input slice.
+        /// Net position in the input order.
         net_index: usize,
         /// `source` or `destination`.
         endpoint: &'static str,
@@ -71,7 +71,7 @@ pub enum RouteError {
     /// A generated route is structurally invalid.
     #[error("invalid candidate path for net {net_index}: {reason}")]
     InvalidPath {
-        /// Net position in the input slice.
+        /// Net position in the input order.
         net_index: usize,
         /// Failed invariant.
         reason: String,
@@ -82,28 +82,11 @@ pub enum RouteError {
     InvalidSolution(String),
 }
 
-/// Validate net endpoints before candidate generation.
-fn validate_nets(nets: &[RouteNet], device: &Device) -> Result<(), RouteError> {
-    for (net_index, net) in nets.iter().enumerate() {
-        for (endpoint, cell) in [("source", net.src), ("destination", net.dst)] {
-            if device.slot(cell.0, cell.1).is_none() {
-                return Err(RouteError::InvalidEndpoint {
-                    net_index,
-                    endpoint,
-                    cell_x: cell.0,
-                    cell_y: cell.1,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A hard routing constraint. Only positive wire budgets participate in
 /// balancing, while both kinds constrain the chosen paths.
 #[derive(Debug, Clone, Copy)]
 enum Limit {
-    Registers(Cell),
+    Registers(Cell, tapa_ir::PipelineScheme),
     Wires(usize, Cell, Cell),
 }
 
@@ -111,8 +94,9 @@ enum Limit {
 struct Candidate {
     cells: Vec<Cell>,
     /// Units of each limited resource per bit, in constraint order. Computed
-    /// once per path and shared by all nets with the same endpoints.
-    loads: Vec<u64>,
+    /// once per path and shared by all nets with the same endpoints. A
+    /// simple path visits a slot once and leaves at most three Bodies there.
+    loads: Box<[u8]>,
 }
 
 /// Thousands of nets can share a handful of directed slot pairs.
@@ -126,40 +110,51 @@ struct Candidates {
 
 impl Candidates {
     fn new(
-        nets: &[RouteNet],
+        nets: impl IntoIterator<Item = RouteNet>,
         device: &Device,
-        budget: Option<&RegisterBudget<'_>>,
+        budget: Option<&RegisterBudget>,
     ) -> Result<Self, RouteError> {
-        validate_nets(nets, device)?;
-        let mut limits = Vec::new();
+        // Validate endpoints before looking for paths. Even a repeated net
+        // keeps its own width and position in solver order.
+        let mut by_pair = BTreeMap::new();
+        let mut pairs = Vec::new();
+        let nets = nets.into_iter();
+        let mut classes = Vec::with_capacity(nets.size_hint().0);
+        for (net_index, net) in nets.enumerate() {
+            let pair = *by_pair.entry((net.src, net.dst)).or_insert(pairs.len());
+            classes.push((pair, net.width));
+            if pair < pairs.len() {
+                continue;
+            }
+            for (endpoint, cell) in [("source", net.src), ("destination", net.dst)] {
+                if device.slot(cell.0, cell.1).is_none() {
+                    return Err(RouteError::InvalidEndpoint {
+                        net_index,
+                        endpoint,
+                        cell_x: cell.0,
+                        cell_y: cell.1,
+                    });
+                }
+            }
+            pairs.push((net_index, net.src, net.dst));
+        }
+        let mut limits = Vec::with_capacity(budget.map_or(0, |b| b.available.len()));
         if let Some(budget) = budget {
-            limits.extend(
-                budget
-                    .available
-                    .iter()
-                    .map(|(&slot, &cap)| (Limit::Registers(slot), cap)),
-            );
+            for (&slot, &cap) in &budget.available {
+                limits.push((Limit::Registers(slot, budget.scheme), cap));
+            }
         }
         for (index, b) in device.boundaries().into_iter().enumerate() {
             if let Some(capacity) = b.capacity {
                 limits.push((Limit::Wires(index, b.a, b.b), capacity));
             }
         }
-        let mut by_pair = BTreeMap::new();
-        let mut paths = Vec::new();
-        let mut classes = Vec::with_capacity(nets.len());
-        for (net_index, net) in nets.iter().enumerate() {
-            // New pairs take the next free index. Repeats only add a net.
-            let pair = *by_pair.entry((net.src, net.dst)).or_insert(paths.len());
-            classes.push((pair, net.width));
-            if pair < paths.len() {
-                continue;
-            }
-            let routes = enumerate_paths(net.src, net.dst, device.cols, device.rows, MAX_DETOUR);
+        let mut paths = Vec::with_capacity(pairs.len());
+        for (net_index, src, dst) in pairs {
+            let routes = enumerate_paths(src, dst, device.cols, device.rows, MAX_DETOUR);
             if routes.is_empty() {
                 return Err(RouteError::Infeasible(format!(
-                    "net {net_index} has no path from {:?} to {:?} within {MAX_DETOUR} extra hops",
-                    net.src, net.dst,
+                    "net {net_index} has no path from {src:?} to {dst:?} within {MAX_DETOUR} extra hops",
                 )));
             }
             let mut set = Vec::with_capacity(routes.len());
@@ -172,16 +167,15 @@ impl Candidates {
                         reason: format!("slot {cell:?} is outside the device"),
                     });
                 }
-                let bodies = budget.map_or_else(Vec::new, |b| (b.bodies)(&cells));
                 let loads = limits
                     .iter()
                     .map(|&(limit, _)| match limit {
-                        Limit::Registers(cell) => {
-                            u64::try_from(bodies.iter().filter(|&&c| c == cell).count())
-                                .expect("register count fits u64")
-                        }
+                        Limit::Registers(cell, scheme) => cells
+                            .iter()
+                            .position(|&p| p == cell)
+                            .map_or(0, |i| body_count(&cells, i, scheme)),
                         Limit::Wires(_, a, b) => {
-                            u64::from(cells.windows(2).any(|hop| hop == [a, b] || hop == [b, a]))
+                            u8::from(cells.windows(2).any(|hop| hop == [a, b] || hop == [b, a]))
                         }
                     })
                     .collect();
@@ -207,7 +201,7 @@ impl Candidates {
             let choices = add_path_row(lp, i, paths.len());
             for (path, var) in paths.iter().zip(choices.vars()) {
                 for (expr, &load) in rows.iter_mut().zip(&path.loads) {
-                    expr.push(load.as_f64() * f64::from(width), var);
+                    expr.push(f64::from(load) * f64::from(width), var);
                 }
                 if balance.is_none() {
                     let hops = u32::try_from(path.cells.len() - 1).expect("hop count fits u32");
@@ -220,7 +214,7 @@ impl Candidates {
         // Registers in slot order, then wires in physical boundary order.
         for (mut expr, &(limit, capacity)) in rows.into_iter().zip(&self.limits) {
             let name = match limit {
-                Limit::Registers((x, y)) => format!("slot_{x}_{y}_registers"),
+                Limit::Registers((x, y), _) => format!("slot_{x}_{y}_registers"),
                 Limit::Wires(i, ..) => format!("bound_{i}_capacity"),
             };
             let cap = capacity.as_f64();
@@ -277,7 +271,7 @@ impl Candidates {
         }
         if let Some((limit, demand, capacity)) = self.overloads(routes.iter().copied()).next() {
             let what = match limit {
-                Limit::Registers(cell) => {
+                Limit::Registers(cell, _) => {
                     format!("slot {cell:?} holds {demand} pipeline registers")
                 }
                 Limit::Wires(_, a, b) => format!("boundary {a:?}->{b:?} carries {demand} wires"),
@@ -323,7 +317,7 @@ impl Candidates {
                  against a budget of {capacity}; place the endpoints closer together, or widen the \
                  boundary's declared wire capacity",
             ),
-            Some((Limit::Registers(cell), demand, available)) => format!(
+            Some((Limit::Registers(cell, _), demand, available)) => format!(
                 "no boundary is over-subscribed, but on shortest paths slot {cell:?} would hold \
                  {demand} pipeline registers with only {available} flip-flops left; place the \
                  endpoints closer together, lower --usage-limit, or choose a lighter --pp-scheme"
@@ -341,10 +335,9 @@ impl Candidates {
 /// only the route picks — so this is where they are budgeted. Without it the
 /// router is free to detour a wide bundle through a slot that has no room, and
 /// the overflow surfaces afterwards as a hard accounting failure.
-pub struct RegisterBudget<'a> {
-    /// The Body-register slots a candidate path would occupy, with repeats.
-    /// Supplied by the caller, which owns the pipeline scheme.
-    pub bodies: &'a dyn Fn(&[Cell]) -> Vec<Cell>,
+pub struct RegisterBudget {
+    /// Register placement for every candidate path.
+    pub scheme: tapa_ir::PipelineScheme,
     /// Flip-flops each slot may spend on those registers.
     pub available: BTreeMap<Cell, u64>,
 }
@@ -357,13 +350,14 @@ fn add_path_row(lp: &mut LpModel, net: usize, count: usize) -> ChoiceRow {
 /// Route every net, returning a chosen slot path (`src` first, `dst` last) per
 /// net in input order.
 pub fn route_nets(
-    nets: &[RouteNet],
+    nets: impl IntoIterator<Item = RouteNet>,
     device: &Device,
-    budget: Option<&RegisterBudget<'_>>,
+    budget: Option<&RegisterBudget>,
     solver: &dyn Solver,
     opts: &SolveOpts,
 ) -> Result<Vec<Vec<Cell>>, RouteError> {
-    if nets.is_empty() {
+    let mut nets = nets.into_iter().peekable();
+    if nets.peek().is_none() {
         return Ok(Vec::new());
     }
     let candidates = Candidates::new(nets, device, budget)?;
@@ -440,7 +434,7 @@ mod tests {
             threads: Some(1),
             ..SolveOpts::default()
         };
-        match route_nets(nets, device, None, &CbcSolver::new(), &opts) {
+        match route_nets(nets.iter().copied(), device, None, &CbcSolver::new(), &opts) {
             Err(RouteError::Solver(SolverError::Spawn { .. })) => crate::solver::missing_cbc(),
             result => result,
         }
@@ -533,7 +527,7 @@ mod tests {
         device: &Device,
         answer: &Answer,
     ) -> Result<Vec<Vec<Cell>>, RouteError> {
-        route_nets(&[net], device, None, answer, &SolveOpts::default())
+        route_nets([net], device, None, answer, &SolveOpts::default())
     }
 
     #[test]
@@ -559,14 +553,14 @@ mod tests {
 
     #[test]
     fn a_selected_route_must_fit_repeated_body_registers_in_a_slot() {
-        // The direct path fits the wire budget, but two banks of 8 registers
-        // at its source exceed the 15 flip-flops left after placement.
+        // The first shortest path crosses (0, 1). Two banks of 8 registers
+        // there exceed the 15 flip-flops left after placement.
         let budget = RegisterBudget {
-            bodies: &|path| vec![path[0], path[0]],
-            available: BTreeMap::from([((0, 0), 15)]),
+            scheme: tapa_ir::PipelineScheme::Double,
+            available: BTreeMap::from([((0, 1), 15)]),
         };
         let err = route_nets(
-            &[across(8)],
+            [net((0, 0), (1, 1), 8)],
             &toy_device(100),
             Some(&budget),
             &Answer::Select(LpVar(1), 0.0),
@@ -666,7 +660,7 @@ mod tests {
             net((0, 0), (1, 1), 9),
             net((1, 1), (0, 0), 8),
         ];
-        let candidates = Candidates::new(&nets, &device, None).expect("candidates");
+        let candidates = Candidates::new(nets, &device, None).expect("candidates");
 
         assert_eq!(candidates.paths.len(), 2);
         assert_eq!(candidates.nets, [(0, 8), (0, 9), (1, 8)]);
@@ -680,7 +674,7 @@ mod tests {
             .map(|net| add_path_row(&mut lp, net, 3))
             .collect();
 
-        let candidates = Candidates::new(&nets, &toy_device(100), None).expect("candidates");
+        let candidates = Candidates::new(nets, &toy_device(100), None).expect("candidates");
         candidates.add_symmetry_rows(&mut lp, &path_vars);
 
         let ordered: Vec<&str> = lp
