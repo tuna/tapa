@@ -310,18 +310,17 @@ fn flatten_hoists_leaf_under_nested_upper() {
     // Control lowering must still see both original forwarding boundaries:
     // Outer.n -> Inner.p -> Leaf.q, rather than the substituted leaf binding.
     for (id, label, port, binding) in [
-        (1, "original Inner invocation", "p", "n"),
-        (2, "original Leaf invocation", "q", "p"),
+        (0, "original Inner invocation", "p", "n"),
+        (1, "original Leaf invocation", "q", "p"),
     ] {
         let original = projection
             .source_invocation(&g, OccurrenceId(id))
             .expect(label);
         assert_eq!(original.args[port].name(), Some(binding), "{label}");
     }
-    assert_eq!(
-        projection.occurrences[2].source,
-        Some((OccurrenceId(1), EndpointRef("Leaf".into(), 0)))
-    );
+    assert_eq!(projection.occurrences[1].owner, Some(OccurrenceId(0)));
+    assert_eq!(projection.occurrences[1].definition.as_ref(), "Leaf");
+    assert_eq!(projection.occurrences[1].source_index, 0);
 }
 
 fn worker(output: &str) -> Value {
@@ -360,28 +359,20 @@ fn flat_projection_preserves_repeated_upper_control_ownership() {
     graph["tasks"]["Outer"]["tasks"]["Cluster"][0]["step"] = json!(-1);
     let graph = parse(&graph);
     let projection = flatten_with_origins(&graph).expect("projection");
-    assert_eq!(projection.occurrences[0].definition(), "Outer");
-    assert_eq!(projection.occurrences[0].source, None);
-    assert_eq!(projection.occurrences[0].flat_index, None);
-    assert_eq!(projection.occurrences[0].global_name, "Outer");
-    assert_eq!(projection.source_invocation(&graph, OccurrenceId(0)), None);
-
-    let mut occurrences = projection.occurrences.iter().enumerate().skip(1);
+    let mut occurrences = projection.occurrences.iter().enumerate();
     let mut next = |owner, task: &str, local, flat| {
         let (id, occurrence) = occurrences.next().expect(task);
-        assert_eq!(
-            occurrence.source,
-            Some((owner, EndpointRef(task.into(), local)))
-        );
-        assert_eq!(occurrence.definition(), task);
+        assert_eq!(occurrence.owner, owner);
+        assert_eq!(occurrence.source_index, local);
+        assert_eq!(occurrence.definition.as_ref(), task);
         assert_eq!(occurrence.flat_index, flat);
         let id = OccurrenceId(id);
         let call = projection.source_invocation(&graph, id).expect(task);
-        (id, occurrence.global_name.as_str(), call)
+        (Some(id), occurrence.global_name.as_str(), call)
     };
 
     for (index, cluster, step) in [(0, "west_cluster", -1), (1, "east_cluster", 0)] {
-        let (owner, name, call) = next(OccurrenceId(0), "Cluster", index, None);
+        let (owner, name, call) = next(None, "Cluster", index, None);
         assert_eq!(name, format!("{cluster}_Outer"));
         assert_eq!(call.step, step);
 

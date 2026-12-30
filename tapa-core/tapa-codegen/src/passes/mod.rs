@@ -62,7 +62,7 @@ fn plan_children<'a>(
 
     let bindings = views.fifo_bindings(task_name)?;
     if let Some(projection) = interfaces.projection.filter(|_| top) {
-        for scope in projection.occurrences.iter().skip(1) {
+        for scope in &projection.occurrences {
             if scope.flat_index.is_none() {
                 instances.insert(rtl_identifier(&scope.global_name), &scope.global_name);
             }

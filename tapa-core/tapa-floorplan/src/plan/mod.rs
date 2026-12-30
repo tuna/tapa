@@ -246,7 +246,9 @@ pub fn prepare_plan(
     };
     // Only a top with children needs distributed control. Even calls to
     // empty upper tasks need controllers, although they have no flat leaves.
-    let active_control = inputs.control.filter(|_| projection.occurrences.len() > 1);
+    let active_control = inputs
+        .control
+        .filter(|_| !projection.occurrences.is_empty());
     let control_anchor = active_control
         .map(|control| select_control_anchor(device, control))
         .transpose()?

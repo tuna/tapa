@@ -1040,9 +1040,11 @@ FIFO entry.
 Flattening counts task occurrences before visiting individual calls.
 These counts check the endpoint indices and size each leaf's call list.
 An invocation is identified by its child definition and its index within
-the parent. `TaskOccurrence::source` pairs that invocation with its parent
-occurrence. Only the top has no source. A leaf's `flat_index` selects a
-call to the same definition in the flattened top. The original invocation
+the parent. `FlatProjection::occurrences` lists calls in preorder, starting at
+zero. Each `TaskOccurrence` records the `definition` and `source_index`.
+Its `owner` indexes the invoking scope, or is absent for a call directly
+from the top. A leaf's `flat_index` selects a call to the same definition
+in the flattened top. The original invocation
 owns the arguments and join policy. Each controller collects completions
 from its own joined children. The root also waits for output rings to
 drain. Generated RTL, constraints, reports, and metadata are fixed-name

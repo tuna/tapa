@@ -22,15 +22,19 @@ use crate::task::{visit_instances, Task, TaskLevel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OccurrenceId(pub usize);
 
-/// One original task occurrence and its corresponding physical identity.
+/// One original invocation and its corresponding physical identity.
 ///
 /// The original graph owns every invocation's arguments and step. References
 /// here identify that invocation within its original parent occurrence, so
 /// repeated upper-task instances keep separate controller ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskOccurrence {
-    /// Original owner and its local invocation. Only the top has none.
-    pub source: Option<(OccurrenceId, EndpointRef)>,
+    /// The invoking upper task, or None for a call directly from the top.
+    pub owner: Option<OccurrenceId>,
+    /// Task shared by the original and physical invocations.
+    pub definition: Box<str>,
+    /// Index under that definition in the original owner.
+    pub source_index: u32,
     /// Global scope name for an upper task, or canonical flat leaf name.
     pub global_name: String,
     /// Leaf index under the same task definition in the flattened top.
@@ -41,28 +45,19 @@ impl TaskOccurrence {
     /// The two controllers placed at the root for a nested upper task.
     #[must_use]
     pub fn scope_controllers(&self) -> Option<[String; 2]> {
-        (self.source.is_some() && self.flat_index.is_none()).then(|| {
+        self.flat_index.is_none().then(|| {
             [
                 crate::scope_controller_instance_name(&self.global_name),
                 crate::local_controller_instance_name(&self.global_name),
             ]
         })
     }
-
-    /// Definition shared by the original invocation and its flat endpoint.
-    #[must_use]
-    pub fn definition(&self) -> &str {
-        self.source
-            .as_ref()
-            .map_or(&self.global_name, |(_, endpoint)| &endpoint.0)
-    }
 }
 
 /// A transient flat datapath with references to the original control scopes.
 ///
-/// Occurrence zero is the original top. This projection is derived from one
-/// original graph and must be resolved against that graph; it is not persisted
-/// or edited as a second semantic graph.
+/// Occurrence indices follow invocation preorder and exclude the top.
+/// Resolve this projection against the graph it was derived from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatProjection {
     /// Leaf-task instances and globally named FIFOs for physical planning.
@@ -72,30 +67,24 @@ pub struct FlatProjection {
 }
 
 impl FlatProjection {
-    /// Resolve an occurrence's original task definition.
-    #[must_use]
-    pub fn source_task<'g>(
-        &self,
-        graph: &'g TaskGraph,
-        occurrence: OccurrenceId,
-    ) -> Option<&'g Task> {
-        graph
-            .tasks
-            .get(self.occurrences.get(occurrence.0)?.definition())
-    }
-
     /// Resolve an occurrence's invocation in its original owner's scope.
     ///
-    /// The top has no invocation. The returned arguments are scope-local;
-    /// flattening's substituted leaf arguments do not replace these bindings.
+    /// Arguments retain their original scope before any leaf substitutions.
     pub fn source_invocation<'g>(
         &self,
         graph: &'g TaskGraph,
         occurrence: OccurrenceId,
     ) -> Option<&'g TaskInstance> {
-        let (owner, source) = self.occurrences.get(occurrence.0)?.source.as_ref()?;
-        let parent = self.source_task(graph, *owner)?;
-        parent.invocation(source).map(|(_, _, call)| call)
+        let call = self.occurrences.get(occurrence.0)?;
+        let owner = match call.owner {
+            Some(owner) => self.occurrences.get(owner.0)?.definition.as_ref(),
+            None => &graph.top,
+        };
+        graph
+            .tasks
+            .get(owner)?
+            .invocation_at(&call.definition, call.source_index)
+            .map(|(_, _, instance)| instance)
     }
 }
 
@@ -159,7 +148,8 @@ pub(crate) fn expansion_counts<'g>(
 }
 
 fn flat_definitions(graph: &TaskGraph) -> Result<(usize, ExpansionCounts<'_>), TransformError> {
-    let counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
+    let mut counts = expansion_counts(graph, &graph.top, |_, task| task.level == TaskLevel::Upper)?;
+    counts.remove(graph.top.as_str());
     let total = counts.values().fold(0_usize, |total, &(_, copies)| {
         total.saturating_add(usize::try_from(copies).unwrap_or(usize::MAX))
     });
@@ -212,7 +202,7 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     // The same counts that check endpoint indices size the output lists.
     // Movers need definitions here, but PL projection supplies their calls.
     let (total, counts) = flat_definitions(graph)?;
-    let mut occurrences = instance_list(total)?;
+    let mut occurrences: Vec<TaskOccurrence> = instance_list(total)?;
     let mut new_tasks = BTreeMap::new();
     let mut top = top_def.clone_interface();
     for (&name, &(task, copies)) in &counts {
@@ -229,26 +219,20 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
             }
         }
     }
-    occurrences.push(TaskOccurrence {
-        source: None,
-        global_name: top_name.clone(),
-        flat_index: None,
-    });
     let qualify = |path: &str, name: &str| [name, "_", path].concat();
     let resolve = lift_fifos(top_def, &mut top.fifos, top_name, true, qualify)?;
     visit_instances(
         top_def.invocations(),
-        (OccurrenceId(0), resolve, Vec::<(&str, Arg)>::new()),
+        (None::<OccurrenceId>, resolve, Vec::<(&str, Arg)>::new()),
         |(owner, resolve, bindings), (child, index, instance)| {
             let checked = |i| u32::try_from(i).expect("flat_definitions checked endpoint indices");
-            let at_top = *owner == OccurrenceId(0);
-            let path = &occurrences[owner.0].global_name;
+            let path = owner.map_or(top_name.as_str(), |id| &occurrences[id.0].global_name);
             let global = |name: &str| resolve(path, name);
             let (global_name, flat_index, next) = if let Some(leaves) = top.tasks.get_mut(child) {
                 // Only explicit names nested below the top need a scope.
                 let leaf = TaskInstance {
                     name: instance.explicit_name().map(|name| {
-                        if at_top {
+                        if owner.is_none() {
                             name.to_owned()
                         } else {
                             qualify(path, name)
@@ -266,11 +250,13 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
                 let args = scoped_args(instance, global, bindings);
                 let path = qualify(path, &instance.canonical_name(child, index));
                 let resolve = lift_fifos(def, &mut top.fifos, &path, false, qualify)?;
-                let id = OccurrenceId(occurrences.len());
+                let id = Some(OccurrenceId(occurrences.len()));
                 (path, None, Some((def.invocations(), (id, resolve, args))))
             };
             occurrences.push(TaskOccurrence {
-                source: Some((*owner, EndpointRef(child.to_owned(), checked(index)))),
+                owner: *owner,
+                definition: child.into(),
+                source_index: checked(index),
                 global_name,
                 flat_index,
             });

@@ -24,7 +24,6 @@ use crate::state::Interfaces;
 
 #[derive(Debug)]
 struct ChildControlPlan<'a> {
-    owner: OccurrenceId,
     signals: InstanceSignals<'a>,
     launch_width: u32,
     // Destination, driver and exact field width, in Launch order.
@@ -45,6 +44,7 @@ struct ChildControlPlan<'a> {
 pub struct DistributedControlPlan<'a> {
     prefix: String,
     children: BTreeMap<&'a str, usize>,
+    projection: Option<&'a FlatProjection>,
     nodes: Vec<ChildControlPlan<'a>>,
     root_completion_signals: Vec<String>,
     pub(super) flush_cycles: u32,
@@ -109,13 +109,14 @@ impl<'a> DistributedControlPlan<'a> {
         let count = match interfaces.projection {
             Some(projection) => {
                 validate_scope_inventory(interfaces.floorplan, projection)?;
-                projection.occurrences.len().saturating_sub(1)
+                projection.occurrences.len()
             }
             None => wires.children.len(),
         };
         let mut plan = Self {
             prefix: format!("{}ctl_", wires.prefix),
             children: BTreeMap::new(),
+            projection: interfaces.projection,
             nodes: Vec::with_capacity(count),
             root_completion_signals: Vec::new(),
             flush_cycles: 0,
@@ -125,25 +126,24 @@ impl<'a> DistributedControlPlan<'a> {
         for ordinal in 0..count {
             let (owner, definition, instance, invocation, scope) =
                 if let Some(projection) = interfaces.projection {
-                    let id = OccurrenceId(ordinal + 1);
+                    let id = OccurrenceId(ordinal);
                     let occurrence = &projection.occurrences[id.0];
                     let invocation = projected_invocation(interfaces.design, projection, id)?;
-                    let owner = occurrence.source.as_ref().expect("resolved invocation").0;
-                    let definition = occurrence.definition();
+                    let owner = occurrence.owner;
+                    let definition = occurrence.definition.as_ref();
                     let instance = occurrence.global_name.as_str();
                     let scope = occurrence.flat_index.is_none();
                     (owner, definition, instance, invocation, scope)
                 } else {
                     let ((task, _, call), name) = &wires.children[ordinal];
-                    (OccurrenceId(0), *task, name.as_ref(), *call, false)
+                    (None, *task, name.as_ref(), *call, false)
                 };
-            // Occurrence zero is the root. Every other owner precedes its
-            // children, even when the flattened task groups reorder leaves.
-            let (source, completions) = match (interfaces.projection, owner.0) {
-                (Some(p), id) if id != 0 => {
+            // Owners precede their children even when flat task groups reorder leaves.
+            let (source, completions) = match (interfaces.projection, owner) {
+                (Some(p), Some(OccurrenceId(id))) => {
                     let (signals, done) = plan
                         .nodes
-                        .get_mut(id - 1)
+                        .get_mut(id)
                         .and_then(|n| Some((&n.signals, n.completions.as_mut()?)))
                         .ok_or_else(|| {
                             invalid_floorplan(format!(
@@ -151,7 +151,7 @@ impl<'a> DistributedControlPlan<'a> {
                             ))
                         })?;
                     (
-                        ControlSource::Scope(signals, p.occurrences[id].definition()),
+                        ControlSource::Scope(signals, &p.occurrences[id].definition),
                         done,
                     )
                 }
@@ -177,7 +177,6 @@ impl<'a> DistributedControlPlan<'a> {
                 plan.children.insert(instance, ordinal);
             }
             plan.nodes.push(ChildControlPlan {
-                owner,
                 signals,
                 launch_width,
                 payload,
@@ -224,10 +223,10 @@ impl<'a> DistributedControlPlan<'a> {
 
         let payload = std::mem::take(&mut self.nodes[index].payload);
         let child = &self.nodes[index];
-        let owner = match child.owner {
-            OccurrenceId(0) => None,
-            id => Some(self.nodes[id.0 - 1].signals.instance_name()),
-        };
+        let owner = self
+            .projection
+            .and_then(|p| p.occurrences[index].owner)
+            .map(|id| self.nodes[id.0].signals.instance_name());
         let signals = &child.signals;
         let instance = signals.instance_name();
         // A scope exposes its full controller handshake even when detached.
@@ -374,7 +373,7 @@ fn validate_scope_inventory(
 ) -> Result<(), CodegenError> {
     let global = floorplan.and_then(|plan| plan.regions.get(global_controller_instance_name()));
     let mut names = BTreeSet::from([global_controller_instance_name().to_owned()]);
-    for occurrence in projection.occurrences.iter().skip(1) {
+    for occurrence in &projection.occurrences {
         let pair = occurrence.scope_controllers().unwrap_or_else(|| {
             [
                 sanitize_identifier_name(&occurrence.global_name),
@@ -410,11 +409,11 @@ fn projected_invocation<'a>(
     let occurrence = &projection.occurrences[id.0];
     if let Some(index) = occurrence.flat_index {
         let top = &projection.flat.tasks[&projection.flat.top];
-        let instance = &occurrence.global_name;
+        let instance = occurrence.global_name.as_str();
         let (name, _, flat) = top
-            .invocation_at(occurrence.definition(), index)
+            .invocation_at(&occurrence.definition, index)
             .filter(|&(task, index, call)| {
-                call.canonical_name(task, index) == *instance
+                call.canonical_name(task, index) == instance
                     && call.is_autorun() == invocation.is_autorun()
             })
             .ok_or_else(|| {
