@@ -1,64 +1,66 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 
-pub fn xilinx_environ() -> &'static HashMap<String, String> {
-    static CACHE: OnceLock<HashMap<String, String>> = OnceLock::new();
-    CACHE.get_or_init(compute_xilinx_environ)
-}
-
-fn compute_xilinx_environ() -> HashMap<String, String> {
+/// Read the current tool settings. The caller already inherits everything else.
+pub fn xilinx_environ() -> HashMap<OsString, OsString> {
     let settings = which::which("vitis_hls")
         .or_else(|_| which::which("vivado"))
         .ok()
         .and_then(|bin| Some(bin.parent()?.parent()?.join("settings64.sh")));
-    let setup = std::env::var("XILINX_XRT")
-        .ok()
-        .map(|dir| Path::new(&dir).join("setup.sh"));
-    let mut env = std::env::vars().collect();
-    for script in settings.into_iter().chain(setup).filter(|p| p.exists()) {
-        merge_sourced_env(&script, &mut env);
+    let setup = std::env::var_os("XILINX_XRT").map(|dir| PathBuf::from(dir).join("setup.sh"));
+    source(settings.into_iter().chain(setup))
+}
+
+fn source(scripts: impl Iterator<Item = PathBuf>) -> HashMap<OsString, OsString> {
+    const SOURCE: &str = r#"script=$1; shift; . "$script" >&2 && env -0"#;
+    let mut env = HashMap::new();
+    for script in scripts.filter(|p| p.exists()) {
+        // Give the next script the settings so far. Keep script arguments
+        // empty and separate any banners from the NUL-delimited records.
+        let Ok(out) = Command::new("bash")
+            .envs(&env)
+            .args(["-c", SOURCE, "bash"])
+            .arg(script)
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            env = out.stdout.split(|&b| b == 0).filter_map(change).collect();
+        }
     }
     env
 }
 
-fn merge_sourced_env(script: &Path, env: &mut HashMap<String, String>) {
-    // The path goes in as an argument, not into the command text, where a
-    // space or a `$` in an install path would change what is sourced; the
-    // script then sees no arguments, as when sourced by hand.
-    let Ok(out) = Command::new("bash")
-        .args(["-c", "script=$1; shift; . \"$script\" && env -0", "bash"])
-        .arg(script)
-        .output()
-    else {
-        return;
-    };
-    if out.status.success() {
-        for entry in String::from_utf8_lossy(&out.stdout).split('\0') {
-            if let Some((k, v)) = entry.split_once('=') {
-                env.insert(k.to_owned(), v.to_owned());
-            }
-        }
-    }
+fn change(entry: &[u8]) -> Option<(OsString, OsString)> {
+    let mut fields = entry.splitn(2, |&b| b == b'=').map(OsStr::from_bytes);
+    let (key, value) = (fields.next()?, fields.next()?);
+    (std::env::var_os(key).as_deref() != Some(value)).then(|| (key.to_owned(), value.to_owned()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::merge_sourced_env;
-    use std::collections::HashMap;
+    use super::*;
 
-    /// Tool installs may sit under a path with spaces or shell
-    /// metacharacters; the script is sourced from that path as is.
     #[test]
-    fn a_settings_script_under_any_path_is_sourced() {
+    fn xrt_sees_the_current_tool_settings_in_order() {
         let root = tempfile::tempdir().expect("temp dir");
-        let dir = root.path().join("Xilinx Tools $HOME;");
-        std::fs::create_dir_all(&dir).expect("install dir");
-        let script = dir.join("settings64.sh");
-        std::fs::write(&script, "export FRT_SOURCED_PROBE=1\n").expect("write script");
-        let mut env = HashMap::new();
-        merge_sourced_env(&script, &mut env);
-        assert_eq!(env.get("FRT_SOURCED_PROBE").map(String::as_str), Some("1"));
+        let setup = root.path().join("setup.sh");
+        std::fs::write(&setup, r#"export FRT_CHAIN="$FRT_CHAIN=xrt""#).expect("setup script");
+        for version in ["one", "two"] {
+            let dir = root.path().join(format!("Tools $HOME; {version}"));
+            std::fs::create_dir_all(&dir).expect("tool directory");
+            let settings = dir.join("settings64.sh");
+            let script = format!(r#"test "$#" = 0 && export FRT_CHAIN=$'{version}\xff'"#);
+            std::fs::write(&settings, script).expect("settings script");
+            let env = source([settings, setup.clone()].into_iter());
+            let expected = [version.as_bytes(), b"\xff=xrt"].concat();
+            assert!(env
+                .get(OsStr::new("FRT_CHAIN"))
+                .is_some_and(|v| v.as_bytes() == expected));
+        }
     }
 }

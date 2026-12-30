@@ -78,6 +78,13 @@ want the built-in default.
 
 ### Additional simulator settings
 
+Each automatic XSim or Verilator launch inherits the current host
+environment. FRT looks for `vitis_hls` on `PATH`, falling back to `vivado`.
+It sources that installation's `settings64.sh` and then
+`$XILINX_XRT/setup.sh` when present. Each successful script adds or
+overrides variables for the next step. XRT emulation applies the same
+setup once per process.
+
 | Variable | Default | Effect |
 |---|---|---|
 | `FRT_STREAM_DEBUG` | Unset | Log successful host-bound stream reads and writes. Use a small input. |
