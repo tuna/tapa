@@ -55,6 +55,7 @@
   background: radial-gradient(ellipse closest-side at 50% 54%, #ff7a2480, #ff7e1812 64%, transparent);
 }
 .hardware > svg { display: block; width: 100%; height: auto; }
+.hardware .fpga { height: 100%; background: url(fpga.avif) center / contain no-repeat; }
 .traces { color: #aeb7bc; }
 .copper { stroke: #f96d33; stroke-width: 1.85; }
 .glint, .pulse { opacity: 0; }

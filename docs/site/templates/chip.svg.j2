@@ -74,7 +74,10 @@
   <path d="M199 272 400 144 601 272 400 404Z" fill="#b9afa4"/>
   <path d="M216 225h368v36L400 380 216 261Z" fill="#c33207"/>
   <use href="#die" fill="#fa4d14"/>
-  <image href="{{ assets }}fpga.avif" x="70" y="87" width="660" height="440"/>
+  <!-- A failed CSS background leaves the die visible without a broken-image icon. -->
+  <foreignObject x="70" y="87" width="660" height="440">
+    <div xmlns="http://www.w3.org/1999/xhtml" class="fpga"></div>
+  </foreignObject>
   <g transform="translate(400 229) scale(3.42 2.42) translate(-21 -20)">
     <use href="#chip-mark" y="1.45" fill="#a52b04" opacity=".6" filter="url(#contact)"/>
     <use href="#chip-mark" y="1.2" fill="#a72e0a"/>

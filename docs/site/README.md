@@ -53,6 +53,11 @@ build/site-env/bin/python -m http.server 8081 --bind 127.0.0.1 --directory build
   [the versioned manual](http://localhost:8081/en/latest/). Open a nested
   page and follow a chapter link. Read the Docs links should stay inside
   the same version and use `.html`. Public chapters use `/docs/…/`.
+- Test the homepage fallback in Chromium with JavaScript and caching
+  disabled. Block `/assets/fpga.avif` in DevTools and reload. The orange
+  vector chip and TAPA mark should remain visible without a broken-image
+  icon. Unblock the file and reload. The detailed chip should appear in
+  the same position with a single image request.
 - Search for `--clock-period` and `tapa::async_mmap`. Navigate with arrow
   keys, Enter and Escape. On a narrow screen, open **All chapters**,
   choose **C++ API**, then use **On this page** to jump to **Streams**.
