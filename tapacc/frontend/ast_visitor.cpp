@@ -68,12 +68,15 @@ class AstVisitor : public clang::RecursiveASTVisitor<AstVisitor> {
   }
 
   using Args = llvm::ArrayRef<clang::Expr*>;
-  explicit AstVisitor(const clang::ASTContext& ctx) : ctx(ctx) {}
+  explicit AstVisitor(const clang::ASTContext& ctx,
+                      const clang::FunctionDecl* current = nullptr)
+      : ctx(ctx), current(current) {}
   const clang::ASTContext& ctx;
+  const clang::FunctionDecl* current;
 
   virtual void Follow(const clang::FunctionDecl*, Args,
                       const clang::CallExpr* = nullptr) {}
-  virtual void EnterBody(const clang::FunctionDecl*) {}
+  virtual void EnterBody() {}
   virtual bool SelectBranch(clang::IfStmt*) { return true; }
   virtual void MemberCall(clang::CXXMemberCallExpr*, llvm::StringRef) {}
 
@@ -123,7 +126,8 @@ class AstVisitor : public clang::RecursiveASTVisitor<AstVisitor> {
     while (!work_.empty()) {
       const auto* def = work_.front();
       work_.pop_front();
-      EnterBody(def);
+      current = def;
+      EnterBody();
       if (const auto* ctor = llvm::dyn_cast<clang::CXXConstructorDecl>(def)) {
         for (const auto* init : ctor->inits()) TraverseStmt(init->getInit());
       }
@@ -158,7 +162,7 @@ const char* AieStreamOpProblem(llvm::StringRef op, unsigned num_args) {
 class KernelVisitor final : public AstVisitor {
  public:
   KernelVisitor(const clang::FunctionDecl* def, const TaskModel& task)
-      : AstVisitor(def->getASTContext()),
+      : AstVisitor(def->getASTContext(), def),
         channels(task.ports.size()),
         def_(def),
         task_(task) {}
@@ -166,15 +170,13 @@ class KernelVisitor final : public AstVisitor {
   llvm::SmallVector<AieMemory::Channels, 8> channels;
   uint64_t bytes = 0;
 
-  void EnterBody(const clang::FunctionDecl* def) override { current_ = def; }
-
   bool SelectBranch(clang::IfStmt* stmt) override {
     // Even a discarded arm must have valid nondependent names. Clang
     // can drop that arm from an instantiation, so check its pattern.
-    if (const auto* pattern = current_->getTemplateInstantiationPattern())
+    if (const auto* pattern = current->getTemplateInstantiationPattern())
       syntax_.insert(pattern);
     else if (active_ && IsLiteral(stmt->getCond()))
-      syntax_.insert(current_);
+      syntax_.insert(current);
     else
       return false;
     return active_;
@@ -202,7 +204,7 @@ class KernelVisitor final : public AstVisitor {
     // outside that implementation constrain the device interface.
     if (const char* problem = AieStreamOpProblem(op, call->getNumArgs());
         problem && call->getImplicitObjectArgument() &&
-        current_->getDeclContext() !=
+        current->getDeclContext() !=
             call->getDirectCallee()->getDeclContext() &&
         IsStream(ClassifyTapaType(call->getObjectType())) &&
         reported_.insert(call->getExprLoc()).second) {
@@ -267,7 +269,6 @@ class KernelVisitor final : public AstVisitor {
   const TaskModel& task_;
   std::set<clang::SourceLocation> reported_;
   bool active_ = true;
-  const clang::FunctionDecl* current_ = def_;
   llvm::SmallSetVector<const clang::FunctionDecl*, 4> syntax_;
   llvm::SmallPtrSet<const clang::Decl*, 8> visited_;
 };
@@ -431,45 +432,35 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
         : AstVisitor(ctx), graph(graph), names(ctx) {}
     StreamCloses& graph;
     clang::ASTNameGenerator names;
-    llvm::SmallDenseMap<const clang::FunctionDecl*, Parameters*> seen;
+    llvm::SmallDenseMap<const clang::FunctionDecl*, unsigned> seen;
     llvm::SmallDenseMap<const clang::Stmt*, unsigned> results;
-    using Ports = llvm::SmallVector<PortIndex, 1>;
+    using Ports = llvm::SmallVector<Selection, 1>;
     llvm::SmallDenseMap<const clang::ValueDecl*, Ports> aliases;
 
     // A redeclaration can rename or omit every parameter. Match by
     // position within the linked function, including overloads, methods
     // and template specializations. Local helpers stay local to this AST.
-    Parameters& Bind(const clang::FunctionDecl* func) {
-      auto [it, fresh] = seen.try_emplace(func->getCanonicalDecl());
-      if (fresh) {
-        const auto symbol =
-            func->isExternallyVisible() ? names.getName(func) : "";
-        it->second = symbol.empty() ? &graph.locals_.emplace_back()
-                                    : &graph.symbols_[symbol];
+    unsigned Bind(const clang::FunctionDecl* func) {
+      auto& id = seen[func->getCanonicalDecl()];
+      if (!id) {
+        auto symbol = func->isExternallyVisible() ? names.getName(func) : "";
+        id = ++graph.next_;
+        if (!symbol.empty())
+          id = graph.symbols_.try_emplace(std::move(symbol), id).first->second;
         QueueBody(func);
       }
-      // A later declaration of a linked symbol must keep earlier edges.
-      auto& slots = *it->second;
-      while (slots.size() < func->getNumParams()) {
-        slots.push_back(graph.slots_.size());
-        graph.slots_.push_back({false, {}});
-      }
-      return slots;
+      return id;
     }
 
-    void EnterBody(const clang::FunctionDecl* def) override {
-      const auto& slots = Bind(def);
+    void EnterBody() override {
       aliases.clear();
       results.clear();
-      for (const auto* param : def->parameters())
-        aliases[param].emplace_back(slots[param->getFunctionScopeIndex()],
-                                    std::nullopt);
     }
 
     unsigned Result(const clang::Stmt* site) {
-      auto [it, fresh] = results.try_emplace(site, graph.slots_.size());
-      if (fresh) graph.slots_.push_back({true, {}});
-      return it->second;
+      auto& id = results[site];
+      if (!id) id = ++graph.next_;
+      return id;
     }
 
     // A run-time choice can close either stream. Keep distinct lanes
@@ -488,7 +479,12 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
       }
       Ports ports;
       if (const auto* call = llvm::dyn_cast<clang::CallExpr>(source->object)) {
-        ports.emplace_back(Result(call), std::nullopt);
+        ports.push_back({{0, Result(call)}, std::nullopt});
+      } else if (const auto* param = llvm::dyn_cast_or_null<clang::ParmVarDecl>(
+                     source->Declaration());
+                 param && param->getDeclContext() == current) {
+        ports.push_back(
+            {{Bind(current), param->getFunctionScopeIndex()}, std::nullopt});
       } else {
         ports = aliases.lookup(source->Declaration());
       }
@@ -504,8 +500,7 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
         if (lambda_bodies.empty())
           graph.returns_.push_back(port);
         else
-          graph.slots_[Result(lambda_bodies.back())].inputs.push_back(
-              {port, std::nullopt});
+          graph.inputs_[{0, Result(lambda_bodies.back())}].push_back({port});
       }
       return true;
     }
@@ -525,22 +520,20 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
 
     void Follow(const clang::FunctionDecl* callee, Args args,
                 const clang::CallExpr* site) override {
-      std::optional<unsigned> result;
-      if (auto it = results.find(site); it != results.end()) {
-        result = it->second;
+      const unsigned result = results.lookup(site);
+      if (result) {
         // Captures refer to the enclosing body. Formal arguments still
         // bind separately at each call of this lambda.
         if (const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
             method && method->getParent()->isLambda()) {
           const auto captures =
               Result(method->getParent()->getLambdaCallOperator()->getBody());
-          graph.slots_[*result].inputs.push_back(
-              {{captures, std::nullopt}, std::nullopt});
+          graph.inputs_[{0, result}].push_back({{{0, captures}, std::nullopt}});
         }
       }
       for (unsigned i = 0; i < callee->getNumParams() && i < args.size(); ++i)
         for (auto source : PortsOf(args[i]))
-          graph.slots_[Bind(callee)[i]].inputs.push_back({source, result});
+          graph.inputs_[{Bind(callee), i}].push_back({source, result});
     }
   } visitor(*this, tu.ctx);
 
@@ -556,32 +549,32 @@ void ProgramBuilder::StreamCloses::Collect(const TuIndex& tu) {
   }
   for (const auto* task : tu.unit.owned)
     if (task->level == TaskLevel::kLower && task->target == SynthTarget::HLS)
-      leaves_[task] = &visitor.Bind(tu.Definition(*task)->decl);
+      leaves_[task] = visitor.Bind(tu.Definition(*task)->decl);
   visitor.TraverseBodies();
 }
 
 void ProgramBuilder::StreamCloses::Resolve() {
   // A returned parameter binds only the result of its own call. Resolve
   // those aliases first, then a close can follow ordinary input edges.
-  std::set<PortIndex> returned;
+  std::set<Selection> returned;
   for (bool returning : {true, false}) {
     auto& pending = returning ? returns_ : closes_;
     auto& seen = returning ? returned : closed_;
     while (!pending.empty()) {
-      const auto port = pending.back();
+      const auto [slot, lane] = pending.back();
       pending.pop_back();
-      if (!seen.insert(port).second) continue;
-      const auto& slot = slots_[port.first];
-      for (auto [source, result] : slot.inputs) {
-        if (port.second) source.second = port.second;
-        if (!returning || slot.local) {
+      if (!seen.insert({slot, lane}).second) continue;
+      for (auto [source, result] : inputs_[slot]) {
+        if (lane) source.second = lane;
+        if (!returning || !slot.first) {
           pending.push_back(source);
         } else if (result) {
-          slots_[*result].inputs.push_back({source, std::nullopt});
+          const Slot output{0, result};
+          inputs_[output].push_back({source});
           // A caller may already have forwarded this result, including
           // through a recursive helper or a separate translation unit.
-          for (auto it = returned.lower_bound({*result, std::nullopt});
-               it != returned.end() && it->first == *result; ++it)
+          for (auto it = returned.lower_bound({output, std::nullopt});
+               it != returned.end() && it->first == output; ++it)
             pending.emplace_back(source.first,
                                  it->second ? it->second : source.second);
         }
@@ -593,7 +586,7 @@ void ProgramBuilder::StreamCloses::Resolve() {
 bool ProgramBuilder::StreamCloses::Closed(const Endpoint& producer) const {
   const auto leaf = leaves_.find(producer.task);
   if (leaf == leaves_.end()) return false;
-  const auto slot = (*leaf->second)[producer.port.first];
+  const Slot slot{leaf->second, producer.port.first};
   return closed_.count({slot, producer.port.second}) ||
          closed_.count({slot, std::nullopt});
 }

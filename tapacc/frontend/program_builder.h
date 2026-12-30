@@ -304,23 +304,20 @@ class ProgramBuilder {
     bool Closed(const Endpoint& producer) const;
 
    private:
-    // A slot is a linked parameter or one use of a stream-valued result.
-    // PortIndex here selects a slot and an optional lane within it.
-    using Parameters = std::vector<unsigned>;
+    // A parameter is identified by its linked function and position.
+    // Function zero holds per-call results, each with a unique index.
+    using Slot = std::pair<unsigned, unsigned>;
+    using Selection = std::pair<Slot, std::optional<uint32_t>>;
     struct Input {
-      PortIndex source;
-      std::optional<unsigned> result;
+      Selection source;
+      unsigned result = 0;
     };
-    struct Slot {
-      bool local;
-      std::vector<Input> inputs;
-    };
-    std::vector<Slot> slots_;
-    std::map<std::string, Parameters> symbols_;
-    std::deque<Parameters> locals_;
-    std::map<const TaskModel*, Parameters*> leaves_;
-    std::vector<PortIndex> returns_, closes_;
-    std::set<PortIndex> closed_;
+    unsigned next_ = 0;
+    std::map<Slot, llvm::SmallVector<Input, 1>> inputs_;
+    std::map<std::string, unsigned> symbols_;
+    std::map<const TaskModel*, unsigned> leaves_;
+    std::vector<Selection> returns_, closes_;
+    std::set<Selection> closed_;
   };
   std::unique_ptr<StreamCloses> stream_closes_;
   std::vector<std::string> errors_;
