@@ -155,6 +155,7 @@ impl<A: RingAccess> Ring<A> {
 
     pub fn activate<'a>(rings: &'a [Self], roles: StreamRoles<'a>) -> Result<()> {
         FrameQueue::activate(
+            A::ERROR,
             roles,
             rings
                 .iter()

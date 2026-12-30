@@ -2121,7 +2121,8 @@ rebinding its stream starts a new transmission, even at the same queue
 path. The pump discards any partial input frame and retains completed
 frames and counters. A replacement waits for launch. FRT opens and
 checks the final bindings before any pump can use a replacement.
-An invalid path or a conflict leaves the new queues untouched.
+Each slot must have room for one element and its end flag. An invalid
+path, a narrow slot or a role conflict leaves the new queues untouched.
 
 If a pump fails, polls and waits report an error while the kernel is
 still running or the pump has undelivered output.
@@ -2187,7 +2188,8 @@ connections and simulation updates.
 When FRT opens an XRT image, it reads the complete decimal argument
 index to select the scalar and checks that the parameter occupies 1,
 2, 4 or 8 bytes. It prepares native parameter and drain names once.
-Before starting GMIO transfers it checks every scalar binding.
+Before starting GMIO transfers it checks every scalar binding and
+validates the host queues just as it does for frame rings.
 The drain flag has its own ADF input and no scalar argument. The runtime
 writes `rtp.txt` in the order the simulator entry point reads host arguments.
 `ArgSource::Literal` supplies the converted bits in the generated wrapper.

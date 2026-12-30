@@ -210,6 +210,15 @@ fake_api! {
     run_wait: run_state,
 }
 
+unsafe extern "C" fn fail_sync(_: Handle, _: c_int, _: usize, _: usize) -> c_int {
+    -1
+}
+
+pub(super) static SYNC_FAILURE: Api = Api {
+    bo_sync: fail_sync,
+    ..API
+};
+
 fake_api! {
     GMIO: GmioApi {
         sync_bo_nb(

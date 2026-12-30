@@ -459,7 +459,7 @@ impl Device for XrtDevice {
                 "XRT requires a top-level frame ring for stream argument {index}"
             )));
         };
-        self.rings[slot as usize].pump.frames.bind(shm_path);
+        self.rings[slot as usize].bind(shm_path);
         Ok(())
     }
 
@@ -511,10 +511,9 @@ impl Device for XrtDevice {
                     let rc = self.kernel.bind_scalar(&self.run, index, bytes);
                     check(rc, format_args!("set scalar argument {index}"))?;
                 }
-                Port::Stream => {}
+                Port::Stream | Port::Ring(_) => {}
                 Port::Buffer(slot) if self.bindings.buffers[slot as usize].is_some() => {}
-                Port::Ring(slot) if self.rings[slot as usize].pump.frames.is_bound() => {}
-                Port::Buffer(_) | Port::Ring(_) => {
+                Port::Buffer(_) => {
                     return Err(FrtError::MetadataParse(format!(
                         "missing mmap arg binding for id {id}"
                     )))

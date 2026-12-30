@@ -598,7 +598,7 @@ impl Device for CosimDevice {
         let mut rings = Vec::with_capacity(self.rings.len());
         if let Some(control) = &self.ctx.control {
             for ring in &self.rings {
-                rings.push(ring.open(&self.ctx, control)?);
+                rings.push(ring.open(&self.ctx, control));
             }
             RunningRing::activate(&rings, self.ctx.stream_roles()?)?;
             control.reopen();

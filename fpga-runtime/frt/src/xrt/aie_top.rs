@@ -185,6 +185,7 @@ impl XrtAieTopDevice {
             }
         }
         FrameQueue::activate(
+            FrtError::Xrt,
             StreamRoles::default(),
             self.pumps.iter().map(|p| (&p.frames, p.index, p.input)),
         )?;
@@ -485,7 +486,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
 mod tests {
     use super::*;
     use crate::xrt::api::Handle;
-    use crate::xrt::fake::{Fake, API, GMIO};
+    use crate::xrt::fake::{Fake, API, GMIO, SYNC_FAILURE};
     use frt_shm::SharedMemoryQueue;
 
     /// A top on the AI Engine with the given GMIOs, over `fake`.
@@ -582,6 +583,14 @@ mod tests {
         assert!(top.threads.is_empty(), "input pumps could steal a frame");
         top.set_scalar_arg(2, &[1]).unwrap();
 
+        // A slot needs room for the end flag as well as a whole element.
+        let narrow = SharedMemoryQueue::create(4, 4).unwrap();
+        top.set_stream_arg(1, &narrow.path().to_string_lossy())
+            .unwrap();
+        let err = top.exec().expect_err("no end flag").to_string();
+        assert!(err.contains("too narrow"), "{err}");
+        assert!(top.threads.is_empty(), "input pumps could steal a frame");
+
         // Reproduce the state left if spawning the second thread failed.
         let pending = top.pumps.pop().unwrap();
         top.start_pumps().expect("start first");
@@ -637,9 +646,9 @@ mod tests {
             ..GMIO
         };
         let fake = Fake::leak();
-        let mut top = device(&API, fake, vec![port(false)]);
+        let mut top = device(&SYNC_FAILURE, fake, vec![port(false)]);
         top.gmio = &ONE_FRAME;
-        let queue = SharedMemoryQueue::create(4, 1).expect("queue");
+        let queue = SharedMemoryQueue::create(4, 5).expect("queue");
         top.set_stream_arg(0, &queue.path().to_string_lossy())
             .expect("bind");
         top.exec().expect("exec");
@@ -652,7 +661,7 @@ mod tests {
             std::thread::sleep(POLL);
         }
         let error = top.is_finished().expect_err("failed transfer").to_string();
-        assert!(error.contains("too narrow"), "{error}");
+        assert!(error.contains("sync the buffer"), "{error}");
         assert_eq!(fake.count("graph_reset"), 1);
         assert!(top.is_finished().expect("stopped"));
         top.exec().expect_err("the pump was cancelled");

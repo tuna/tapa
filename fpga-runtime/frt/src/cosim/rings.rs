@@ -79,13 +79,7 @@ impl CosimRing {
     }
 
     /// Bind the pump to the segment and queue of this simulation.
-    pub(super) fn open(&self, ctx: &CosimContext, control: &Arc<Control>) -> Result<RunningRing> {
-        let path = self.path.as_deref().ok_or_else(|| {
-            FrtError::MetadataParse(format!(
-                "the stream argument {} (`{}`) was never bound",
-                self.layout.index, self.name
-            ))
-        })?;
+    pub(super) fn open(&self, ctx: &CosimContext, control: &Arc<Control>) -> RunningRing {
         let segment = &ctx.buffers[&self.name].segment;
         let access = Access {
             control: Arc::clone(control),
@@ -95,8 +89,10 @@ impl CosimRing {
         // SAFETY: the simulation owns the segment until the pump joins.
         // Control-register handoffs grant one slot at a time.
         let ring = unsafe { Ring::new(self.layout.clone(), self.name.clone(), 0, access, memory) };
-        ring.bind(path);
-        Ok(ring)
+        if let Some(path) = &self.path {
+            ring.bind(path);
+        }
+        ring
     }
 }
 

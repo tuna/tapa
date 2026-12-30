@@ -435,6 +435,9 @@ void Pipeline(tapa::istream<int>& src, tapa::ostream<int>& dst, int n) {
   only what it reads. After a successful run, the runtime waits for the
   transfer threads to release their buffers before closing the graph.
 - On an XRT device with GMIO, change stream bindings only between runs.
+  Each queue slot must hold an element and its end flag. If a slot is too
+  narrow, FRT rejects the launch before any new queue transfers data.
+  Replace the binding and retry.
   A cancellation before the transfer threads start permits a fresh run.
   Cancelling after startup or losing a transfer thread stops the queues.
   If the XRT launch or wait call for an ordinary run fails, the graph

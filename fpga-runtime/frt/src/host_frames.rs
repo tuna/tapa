@@ -23,7 +23,7 @@ pub const POLL: Duration = Duration::from_micros(100);
 enum Binding {
     Unbound,
     Pending(String),
-    // The first transfer initializes the end flag. A rebind always resets it.
+    // The first input transfer initializes the end flag after each binding.
     Open(SharedMemoryQueue, QueueId, Option<bool>),
 }
 
@@ -53,8 +53,9 @@ impl FrameQueue {
     }
 
     /// A failed check leaves each path pending. No worker can consume a
-    /// new queue before all its roles have been checked.
+    /// new queue before all widths and roles have been checked.
     pub fn activate<'a>(
+        error: fn(String) -> FrtError,
         mut roles: StreamRoles<'a>,
         ports: impl Clone + IntoIterator<Item = (&'a Self, u32, bool)>,
     ) -> Result<()> {
@@ -74,26 +75,30 @@ impl FrameQueue {
             let bound = port.bound.lock().expect("bound queue");
             match &*bound {
                 Binding::Pending(path) => {
-                    let queue = roles.open(&port.name, dir, path)?;
-                    pending.push((bound, queue));
+                    let (queue, id) = roles.open(&port.name, dir, path)?;
+                    if queue.width() <= port.element_bytes {
+                        return Err(error(format!(
+                            "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
+                            port.name,
+                            queue.width(),
+                            port.element_bytes
+                        )));
+                    }
+                    pending.push((bound, queue, id));
                 }
                 Binding::Open(_, id, _) => roles.check(&port.name, dir, *id)?,
                 Binding::Unbound => {
-                    return Err(FrtError::Xrt(format!(
+                    return Err(error(format!(
                         "the stream argument {index} (`{}`) was never bound",
                         port.name
                     )))
                 }
             }
         }
-        for (mut slot, (queue, id)) in pending {
+        for (mut slot, queue, id) in pending {
             *slot = Binding::Open(queue, id, None);
         }
         Ok(())
-    }
-
-    pub fn is_bound(&self) -> bool {
-        !matches!(*self.bound.lock().expect("bound queue"), Binding::Unbound)
     }
 
     /// Stops the thread moving this argument's frames.
@@ -131,35 +136,25 @@ impl FrameQueue {
     /// Release the lock before waiting so the next run can rebind the port.
     fn transfer(
         &self,
-        mut step: impl FnMut(&SharedMemoryQueue, &mut bool, bool) -> bool,
+        mut step: impl FnMut(&SharedMemoryQueue, &mut Option<bool>) -> bool,
     ) -> Result<bool> {
         self.until(|| {
-            let mut bound = self.bound.lock().expect("bound queue");
-            let Binding::Open(queue, _, closed) = &mut *bound else {
-                return Ok(false);
-            };
-            let fresh = closed.is_none();
-            if fresh && queue.width() <= self.element_bytes {
-                return Err(FrtError::Xrt(format!(
-                    "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
-                    self.name,
-                    queue.width(),
-                    self.element_bytes
-                )));
-            }
-            Ok(step(queue, closed.get_or_insert(false), fresh))
+            Ok(match &mut *self.bound.lock().expect("bound queue") {
+                Binding::Open(queue, _, closed) => step(queue, closed),
+                Binding::Unbound | Binding::Pending(_) => false,
+            })
         })
     }
 
     /// Zero-pad the last frame if the host closes the stream part way.
     pub fn fill(&self, frame: &mut [u8]) -> Result<bool> {
         let mut filled = 0;
-        self.transfer(|queue, closed, fresh| {
-            // A persistent pump may be waiting partway through a frame.
-            // Never complete it with elements from a new transmission.
-            if fresh {
+        self.transfer(|queue, state| {
+            // A new binding discards any partial input from its predecessor.
+            let closed = state.get_or_insert_with(|| {
                 filled = 0;
-            }
+                false
+            });
             while filled < frame.len() && !*closed {
                 let next = filled + self.element_bytes;
                 match queue.pop_element(&mut frame[filled..next]) {
@@ -179,7 +174,7 @@ impl FrameQueue {
     /// Output slots have a clear flag and padding.
     pub fn drain(&self, frame: &[u8]) -> Result<bool> {
         let mut left = frame;
-        self.transfer(|queue, _, _| {
+        self.transfer(|queue, _| {
             while !left.is_empty() {
                 let (value, rest) = left.split_at(self.element_bytes);
                 if queue.push_prefix(value).is_err() {
@@ -199,7 +194,8 @@ mod tests {
     fn bound(queue: &SharedMemoryQueue) -> FrameQueue {
         let frames = FrameQueue::new("g".into(), 8);
         frames.bind(&queue.path().to_string_lossy());
-        FrameQueue::activate(StreamRoles::default(), [(&frames, 0, true)]).expect("activate");
+        FrameQueue::activate(FrtError::Xrt, StreamRoles::default(), [(&frames, 0, true)])
+            .expect("activate");
         frames
     }
 
@@ -237,7 +233,8 @@ mod tests {
 
         // The next invocation can bind the same host stream again.
         frames.bind(&queue.path().to_string_lossy());
-        FrameQueue::activate(StreamRoles::default(), [(&frames, 0, true)]).expect("activate");
+        FrameQueue::activate(FrtError::Xrt, StreamRoles::default(), [(&frames, 0, true)])
+            .expect("activate");
         queue.try_push(&slot([7, 8], false)).expect("push");
         queue.try_push(&slot([9, 10], false)).expect("push");
         let (send, recv) = std::sync::mpsc::channel();

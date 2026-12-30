@@ -230,7 +230,7 @@ pub(super) fn run_status(
 mod tests {
     use super::*;
     use crate::fixtures::{mmap, scalar};
-    use crate::xrt::fake::{Fake, API};
+    use crate::xrt::fake::{Fake, API, SYNC_FAILURE};
     use frt_shm::config::StreamRoles;
     use frt_shm::SharedMemoryQueue;
 
@@ -300,10 +300,9 @@ mod tests {
         // A blocked kernel cannot finish after its consumer has failed.
         let fake = Fake::leak();
         fake.set_run_state(7); // SUBMITTED
-        let mut ring = fake.output_ring(&API).expect("open");
-        // The kernel wrote a frame, which the host stream is too narrow for.
+        let mut ring = fake.output_ring(&SYNC_FAILURE).expect("open");
         fake.set_register(ring.pump.layout.kernel_frames, 1);
-        let queue = SharedMemoryQueue::create(4, 1).expect("queue");
+        let queue = SharedMemoryQueue::create(4, 2).expect("queue");
         ring.bind(&queue.path().to_string_lossy());
         XrtRing::activate(std::slice::from_ref(&ring), StreamRoles::default()).expect("activate");
         ring.start().expect("start");
@@ -320,7 +319,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("delivery must end once the pump has failed");
         let error = first.expect_err("the pump failed").to_string();
-        assert!(error.contains("too narrow"), "{error}");
+        assert!(error.contains("read a frame from its ring"), "{error}");
         retry.expect_err("the kernel still needs the failed pump");
         completed.expect_err("the output still needs the failed pump");
     }
