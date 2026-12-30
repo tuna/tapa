@@ -14,7 +14,7 @@ use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
-use crate::instance::{Arg, ArgSource, WireValue};
+use crate::instance::{ArgSource, WireValue};
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
@@ -913,48 +913,67 @@ impl<'g> PortDeclarations<'g> {
                     .map(|port| (&port.name, (Some(owner), port))),
             );
         }
-        task.check_streams(owner, |raw, fifo| {
-            let binding = self.binding(owner, raw);
+        let arguments = task.invocations().map(|(.., call)| call.args.len()).sum();
+        let mut streams = HashMap::with_capacity(task.fifos.len().min(arguments));
+        let mut missing = None;
+        for binding in self.bindings(owner, task) {
             let child = binding.invocation.0;
             let name = binding.port_name;
             let key = binding.argument.name();
             if binding.port.is_none() && key.is_some() {
                 require(child)?;
             }
-            let depth = fifo.and_then(|f| f.depth);
-            let strict = source.is_some()
-                || self.is_array(child, name, binding.port)
-                || key.is_some_and(|key| {
-                    self.is_array(owner, key, binding.parent_port)
-                        && (binding.parent_port.is_some() || depth.is_none())
-                });
+            let fifo = key.and_then(|key| task.fifos.get(key));
             // A declared relay still carries its leaf's frame size.
             let end = forwarded.origin(binding);
-            binding.validate(owner, fifo, self, strict, end.map(|(_, p)| p))?;
-            let (ArgSource::Name(stream), Some((origin, port))) = (&binding.argument.arg, end)
-            else {
-                return Ok(None);
+            let port = end.map(|(_, p)| p);
+            binding.validate(owner, fifo, self, source.is_some(), port)?;
+            let ArgSource::Name(stream) = &binding.argument.arg else {
+                continue;
             };
-            if let Some(depth) = depth {
-                if let Some(frame) = port.frame.filter(|&n| depth < n) {
-                    return Err(ParseError::FrameDepth {
-                        task: owner.to_owned(),
-                        stream: stream.to_owned(),
-                        depth,
-                        port: format!("{child}.{name}"),
-                        frame,
+            if let Some((origin, port)) = end {
+                if let Some(depth) = fifo.and_then(|f| f.depth) {
+                    if let Some(frame) = port.frame.filter(|&n| depth < n) {
+                        return Err(ParseError::FrameDepth {
+                            task: owner.to_owned(),
+                            stream: stream.to_owned(),
+                            depth,
+                            port: format!("{child}.{name}"),
+                            frame,
+                        });
+                    }
+                } else if binding.argument.cat.is_stream()
+                    && (binding.parent_port.is_none() || port.frame.is_some())
+                {
+                    rows.push((
+                        stream,
+                        (origin.filter(|_| binding.parent_port.is_some()), port),
+                    ));
+                }
+            }
+            binding.check_endpoint(owner, stream, fifo, port, &mut streams, &mut missing)?;
+        }
+        if let Some(error) = missing {
+            return Err(error);
+        }
+        for (name, fifo) in &task.fifos {
+            let (producer, consumer, _) = streams.get(name).copied().unwrap_or_default();
+            for (field, end, present) in [
+                ("produced_by", &fifo.produced_by, producer),
+                ("consumed_by", &fifo.consumed_by, consumer),
+            ] {
+                if let Some(end) = end.as_ref().filter(|_| !present) {
+                    return Err(ParseError::Schema {
+                        path: format!("tasks.{owner}.fifos.{name}.{field}"),
+                        message: format!(
+                            "stream `{name}` names `{}[{}]` as `{field}` but has no matching port binding",
+                            end.0, end.1
+                        ),
                     });
                 }
-            } else if binding.argument.cat.is_stream()
-                && (binding.parent_port.is_none() || port.frame.is_some())
-            {
-                rows.push((
-                    stream,
-                    (origin.filter(|_| binding.parent_port.is_some()), port),
-                ));
             }
-            Ok(Some((port.width, port.frame)))
-        })?;
+        }
+        drop(streams);
         if !rows.is_empty() || forwarded.source.is_some() {
             rows.sort_unstable_by_key(|&(key, _)| key);
             forwarded.rows.insert(owner, rows.into_boxed_slice());
@@ -1017,6 +1036,81 @@ impl Port {
 }
 
 impl<'g> PortBinding<'g> {
+    /// Claim a stream end once, check its peer, and match the FIFO's own reference.
+    fn check_endpoint(
+        self,
+        owner: &str,
+        stream: &'g String,
+        fifo: Option<&InterconnectDefinition>,
+        port: Option<&'g Port>,
+        streams: &mut HashMap<&'g String, (bool, bool, Option<&'g Port>)>,
+        missing: &mut Option<ParseError>,
+    ) -> Result<(), ParseError> {
+        let Some((_, role)) = self.argument.stream_endpoint() else {
+            return Ok(());
+        };
+        // A missing declaration still occupies its endpoint. Keep the
+        // first resolved port to compare shapes when the peer arrives.
+        let (producer, consumer, peer) = streams.entry(stream).or_default();
+        if std::mem::replace(role.select(producer, consumer), true) {
+            let action = role.select("produced", "consumed");
+            return Err(ParseError::Schema {
+                path: arg_path(owner, self.invocation, self.port_name),
+                message: format!("stream `{stream}` of task `{owner}` is {action} more than once"),
+            });
+        }
+        if let Some((earlier, current)) = std::mem::replace(peer, port).zip(port) {
+            let (first, second) = (earlier.width, current.width);
+            if first != second && fifo.is_some_and(|f| f.depth.is_some()) {
+                return Err(ParseError::Schema {
+                    path: format!("tasks.{owner}.fifos.{stream}"),
+                    message: format!(
+                        "stream `{stream}` of task `{owner}` binds both {first}-bit and \
+                         {second}-bit child ports; every endpoint of a stream has one element width"
+                    ),
+                });
+            }
+            if let Some((a, b)) = earlier.frame.zip(current.frame).filter(|(a, b)| a != b) {
+                let (written, read) = role.select((b, a), (a, b));
+                return Err(ParseError::FrameChannel {
+                    task: owner.to_owned(),
+                    stream: stream.to_owned(),
+                    problem: format!(
+                        "its producer moves frames of {written} elements and its consumer frames of {read}"
+                    ),
+                });
+            }
+        }
+        let Some(fifo) = fifo else { return Ok(()) };
+        let (child, index, _) = self.invocation;
+        let name = self.port_name;
+        let field = role.select("produced_by", "consumed_by");
+        let error = |message| ParseError::Schema {
+            path: format!("tasks.{owner}.fifos.{stream}.{field}"),
+            message,
+        };
+        match fifo.endpoint(role) {
+            Some(end) if !end.matches(child, index) => {
+                return Err(error(format!(
+                    "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
+                     to `{child}[{index}].{name}`",
+                    end.0, end.1
+                )))
+            }
+            None if fifo.depth.is_some() => {
+                // A missing reference cannot hide a disagreement between actual frames.
+                missing.get_or_insert_with(|| {
+                    error(format!(
+                        "internal stream `{stream}` is bound to `{child}[{index}].{name}` \
+                         but lacks `{field}`"
+                    ))
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Check both ends of a binding. Only a partial RTL graph can omit
     /// declarations. An inferred data port supplies an element width.
     /// Only the immediate declaration constrains the formal name and kind.
@@ -1033,17 +1127,19 @@ impl<'g> PortBinding<'g> {
             path: arg_path(owner, self.invocation, name),
             message,
         };
+        let strict = source_graph || ports.is_array(child, name, self.port);
         let bound = match &arg.arg {
             ArgSource::Name(name) => name,
-            ArgSource::Literal(value) => {
-                return self.constant_port(value, source_graph).map_err(schema)
-            }
+            ArgSource::Literal(value) => return self.constant_port(value, strict).map_err(schema),
         };
+        let strict = strict
+            || ((self.parent_port.is_some() || fifo.is_none_or(|f| f.depth.is_none()))
+                && ports.is_array(owner, bound, self.parent_port));
         let error = |problem| schema(format!("`{bound}` is bound to `{name}`, but {problem}"));
         let kind = arg.cat.as_str();
         let shape = |p: &Port| (p.width, p.chan_count, p.chan_size);
         let problem = match (self.port, self.parent_port, fifo) {
-            (None, ..) if source_graph => format!("`{child}` declares no port `{name}`"),
+            (None, ..) if strict => format!("`{child}` declares no port `{name}`"),
             (Some(port), ..) if port.stream_channels().is_some() && port.name == name => {
                 format!("stream array `{child}.{name}` requires an explicit lane index")
             }
@@ -1066,7 +1162,7 @@ impl<'g> PortBinding<'g> {
             // Source bindings preserve the scalar's bits. The lower-level
             // RTL API also models controllers with different register widths.
             (Some(port), Some(parent), _) if port.cat.is_scalar() => {
-                if !source_graph || port.width == parent.width {
+                if !strict || port.width == parent.width {
                     return Ok(());
                 }
                 format!(
@@ -1101,7 +1197,7 @@ impl<'g> PortBinding<'g> {
                     port.width, parent.width
                 )
             }
-            (_, None, None) if source_graph => {
+            (_, None, None) if strict => {
                 format!("`{owner}` declares no port or FIFO `{bound}`")
             }
             (_, None, Some(_)) if !arg.cat.is_stream() => {
@@ -1126,7 +1222,7 @@ impl<'g> PortBinding<'g> {
     }
 
     // A constant always names a scalar declaration exactly.
-    fn constant_port(self, value: &WireValue, source_graph: bool) -> Result<(), String> {
+    fn constant_port(self, value: &WireValue, strict: bool) -> Result<(), String> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let kind = arg.cat.as_str();
         let problem = match self.port.filter(|p| p.name == name) {
@@ -1136,7 +1232,7 @@ impl<'g> PortBinding<'g> {
             _ if !arg.cat.is_scalar() => format!(
                 "constant {value} bound to a `{kind}` port; only scalar ports take constants"
             ),
-            None if !source_graph && self.port.is_none() => return Ok(()),
+            None if !strict && self.port.is_none() => return Ok(()),
             None => format!("constant {value} has no declared child port `{child}.{name}`"),
             Some(port) if !port.cat.is_scalar() => format!(
                 "constant {value} bound to a declared `{}` port; only scalar \
@@ -1173,109 +1269,6 @@ impl Task {
     fn forwarded_arguments(&self) -> impl Iterator<Item = Forwarding<'_>> {
         self.named_arguments()
             .filter(|(name, cat, ..)| !cat.is_stream() || self.forwards_stream(name))
-    }
-
-    fn check_streams<'g>(
-        &'g self,
-        task: &str,
-        mut inspect: impl FnMut(
-            (Invocation<'g>, &'g str, &'g Arg),
-            Option<&'g InterconnectDefinition>,
-        ) -> Result<Option<(u32, Option<u32>)>, ParseError>,
-    ) -> Result<(), ParseError> {
-        if self.tasks.is_empty() && self.fifos.is_empty() {
-            return Ok(());
-        }
-        let arguments = self.invocations().map(|(.., call)| call.args.len()).sum();
-        let mut streams = HashMap::with_capacity(self.fifos.len().min(arguments));
-        let mut missing = None;
-        for raw @ ((child, index, _), name, argument) in self.arguments() {
-            let fifo = argument.name().and_then(|key| self.fifos.get(key));
-            let shape = inspect(raw, fifo)?;
-            let Some((stream, role)) = argument.stream_endpoint() else {
-                continue;
-            };
-            // A missing declaration still occupies its endpoint. Only
-            // the first shape is needed when the other endpoint arrives.
-            let (producer, consumer, peer) = streams.entry(stream).or_default();
-            if std::mem::replace(role.select(producer, consumer), true) {
-                let action = role.select("produced", "consumed");
-                return Err(ParseError::Schema {
-                    path: arg_path(task, raw.0, name),
-                    message: format!(
-                        "stream `{stream}` of task `{task}` is {action} more than once"
-                    ),
-                });
-            }
-            let previous = std::mem::replace(peer, shape);
-            if let Some(((first, earlier), (second, current))) = previous.zip(shape) {
-                if first != second && fifo.is_some_and(|f| f.depth.is_some()) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task}.fifos.{stream}"),
-                        message: format!(
-                            "stream `{stream}` of task `{task}` binds both {first}-bit and \
-                             {second}-bit child ports; every endpoint of a stream has one element width"
-                        ),
-                    });
-                }
-                if let Some((a, b)) = earlier.zip(current).filter(|(a, b)| a != b) {
-                    let (written, read) = role.select((b, a), (a, b));
-                    return Err(ParseError::FrameChannel {
-                        task: task.to_owned(),
-                        stream: stream.to_owned(),
-                        problem: format!(
-                            "its producer moves frames of {written} elements and its consumer frames of {read}"
-                        ),
-                    });
-                }
-            }
-            let Some(fifo) = fifo else { continue };
-            let field = role.select("produced_by", "consumed_by");
-            let error = |message| ParseError::Schema {
-                path: format!("tasks.{task}.fifos.{stream}.{field}"),
-                message,
-            };
-            match fifo.endpoint(role) {
-                Some(end) if !end.matches(child, index) => {
-                    return Err(error(format!(
-                        "stream `{stream}` names `{}[{}]` as its endpoint, but is bound \
-                     to `{child}[{index}].{name}`",
-                        end.0, end.1
-                    )))
-                }
-                None if fifo.depth.is_some() => {
-                    // A missing reference cannot hide a disagreement between actual frames.
-                    missing.get_or_insert_with(|| {
-                        error(format!(
-                            "internal stream `{stream}` is bound to `{child}[{index}].{name}` \
-                         but lacks `{field}`"
-                        ))
-                    });
-                }
-                _ => {}
-            }
-        }
-        if let Some(error) = missing {
-            return Err(error);
-        }
-        for (name, fifo) in &self.fifos {
-            let (producer, consumer, _) = streams.get(name.as_str()).copied().unwrap_or_default();
-            for (field, end, present) in [
-                ("produced_by", &fifo.produced_by, producer),
-                ("consumed_by", &fifo.consumed_by, consumer),
-            ] {
-                if let Some(end) = end.as_ref().filter(|_| !present) {
-                    return Err(ParseError::Schema {
-                        path: format!("tasks.{task}.fifos.{name}.{field}"),
-                        message: format!(
-                            "stream `{name}` names `{}[{}]` as `{field}` but has no matching port binding",
-                            end.0, end.1
-                        ),
-                    });
-                }
-            }
-        }
-        Ok(())
     }
 }
 
