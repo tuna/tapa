@@ -191,6 +191,9 @@ impl CosimDevice {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        if error.is_some() {
+            self.bindings.schedule_readback(false);
+        }
         self.complete_simulation(error);
         Ok(true)
     }
@@ -632,6 +635,9 @@ impl Device for CosimDevice {
     }
 
     fn kill(&mut self) -> Result<()> {
+        if self.simulation_state.active() {
+            self.bindings.schedule_readback(false);
+        }
         match &mut self.simulation_state {
             SimulationState::Running(run) => {
                 let result = crate::terminate_simulator(&mut run.simulation.child, libc::SIGINT);
@@ -830,6 +836,8 @@ mod tests {
         assert!(dev.is_finished().expect("timeout poll completes"));
         let err = dev.finish().expect_err("timeout must fail finish");
         assert!(matches!(err, FrtError::CosimTimeout { timeout_secs: 1 }));
+        dev.finish().expect("the timeout was already reported");
+        assert_eq!(host_word, 10, "no readback from the failed run");
         let output = worker.wait_with_output().expect("wait for worker");
         assert_eq!(output.stdout, b"w", "the worker had time to flush");
         assert_eq!(output.status.signal(), Some(libc::SIGKILL));
@@ -918,6 +926,7 @@ mod tests {
         let binding = || unsafe { word_buffer(word) };
         dev.set_buffer_arg(0, binding()).expect("set buffer");
         dev.exec().expect("spawn simulation");
+        dev.read_from_device().expect("schedule readback");
         let SimulationState::Running(run) = &dev.simulation_state else {
             panic!("missing simulation");
         };
@@ -937,6 +946,8 @@ mod tests {
             assert!(!file.exists(), "{} outlived the kill", file.display());
         }
         write_buf0(&mut dev, 42);
+        dev.finish().unwrap();
+        assert_eq!(host_word, 10, "no pending read from a cancelled run");
         dev.read_from_device().expect("read back");
         assert_eq!(host_word, 42);
 

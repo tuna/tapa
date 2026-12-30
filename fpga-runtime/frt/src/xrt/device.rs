@@ -251,12 +251,14 @@ impl XrtDevice {
     }
 
     fn end_run(&mut self, elapsed: u64, completed: bool) -> Result<()> {
-        if !completed && matches!(self.execution_state, ExecutionState::Running(_)) {
-            self.unconfirmed = true;
+        let active = matches!(self.execution_state, ExecutionState::Running(_));
+        self.execution_state = ExecutionState::Finished(elapsed);
+        let result = self.stop_graph(completed);
+        if active && (!completed || result.is_err()) {
+            self.unconfirmed = !completed;
             self.bindings.schedule_readback(false);
         }
-        self.execution_state = ExecutionState::Finished(elapsed);
-        self.stop_graph(completed)
+        result
     }
 
     /// Observe the PL and host transfers together. Retire the graph and
@@ -482,14 +484,14 @@ impl Device for XrtDevice {
     }
 
     fn read_from_device(&mut self) -> Result<()> {
-        if matches!(self.execution_state, ExecutionState::Running(_)) {
-            // The host's stream tasks run alongside the kernel until it is
-            // done; `finish` copies back then.
-            self.bindings.schedule_readback(true);
-            return Ok(());
+        let running = matches!(self.execution_state, ExecutionState::Running(_));
+        if !running {
+            self.check_reuse("download buffers")?;
+            self.copy_back(false)?;
         }
-        self.check_reuse("download buffers")?;
-        self.copy_back(false)
+        // A successful immediate download satisfies any earlier request too.
+        self.bindings.schedule_readback(running);
+        Ok(())
     }
 
     fn exec(&mut self) -> Result<()> {
@@ -745,6 +747,14 @@ mod tests {
         device.exec().expect("relaunch without readback");
         device.finish().expect("finish without readback");
         assert_eq!(fake.count("bo_sync"), 0, "{:?}", fake.calls());
+
+        // A second copy at finish could overwrite a newer aliased output.
+        device.exec().unwrap();
+        device.read_from_device().unwrap();
+        assert!(device.is_finished().unwrap());
+        device.read_from_device().expect("download after polling");
+        device.finish().unwrap();
+        assert_eq!(fake.count("bo_sync"), 1, "{:?}", fake.calls());
     }
 
     #[test]

@@ -1989,15 +1989,18 @@ for each bound output buffer.
 Polling leaves these requests pending. Replacing a buffer after polling
 cancels only its own copy. The replacement receives no data from the
 pending request, and `finish` still copies the other outputs.
-Each new run needs its own readback request, even when the previous run
-failed. A launch rejected before startup leaves existing requests in place.
+A successful explicit download after polling satisfies the pending
+requests too. Otherwise `finish` retires them even if a transfer fails.
+Killing an active run or failing to complete it cancels its requests.
+Each new run needs its own readback request. A launch rejected before
+startup leaves existing requests in place.
 
-A killed or failed XRT PL run cancels pending readback. Killing it stops
-the AI Engine graph without waiting for the PL kernel. The XRT C
-interface cannot cancel the PL command. Before reusing the instance,
-the runtime checks that the driver has retired the command and the
-output pumps have delivered the final frames. Until then it rejects a
-new launch, transfers and changes to buffer or ring bindings.
+Killing an XRT PL run stops the AI Engine graph without waiting for
+the PL kernel. The XRT C interface cannot cancel the PL command.
+Before reusing the instance, the runtime checks that the driver has
+retired the command and the output pumps have delivered the final
+frames. Until then it rejects a new launch, transfers and changes to
+buffer or ring bindings.
 
 #### Shared memory buses
 
