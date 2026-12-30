@@ -2,7 +2,7 @@
 //! A top on the AI Engine has no PL kernel and archives its graph directly.
 
 use camino::Utf8PathBuf;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use tapa_ir::vbin::ShellType;
 use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, Target, WorkState};
@@ -350,7 +350,8 @@ fn project_rtl_ports(
         .filter(|p| p.ring.is_none() && p.cat.is_stream())
         .flat_map(|p| controls.kernel_arg_names(p, design.target));
     let bases = master_widths(&module, rtl_path, streams)?;
-    let ports = build_kernel_xml_ports(design.target, ports, controls, &bases);
+    let ports = build_kernel_xml_ports(design.target, ports, controls, &bases)
+        .map_err(|e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display())))?;
     Ok((module, ports))
 }
 
@@ -383,7 +384,7 @@ fn master_widths<'a>(
     module: &'a VerilogModule,
     rtl_path: &Path,
     streams: impl IntoIterator<Item = String>,
-) -> Result<BTreeMap<&'a str, Option<u32>>> {
+) -> Result<HashMap<&'a str, Option<u32>>> {
     // AXIS names can also start with m_axi_. Consult declarations only
     // when such a pin could be mistaken for an unknown master suffix.
     let streams = std::cell::LazyCell::new(|| streams.into_iter().collect::<BTreeSet<_>>());
@@ -416,9 +417,13 @@ fn master_widths<'a>(
                 .map_err(invalid)?;
         }
     }
-    out.into_iter()
-        .map(|(base, bus)| Ok((base, bus.data_width().map_err(invalid)?)))
-        .collect()
+    // Check final widths in name order. Projection looks up each master
+    // in argument order, including every numbered hmap channel.
+    let mut masters = HashMap::with_capacity(out.len());
+    for (base, bus) in out {
+        masters.insert(base, bus.data_width().map_err(invalid)?);
+    }
+    Ok(masters)
 }
 
 /// Collect HLS reports for the `.xo` under `report/`: the work-dir-level
@@ -851,8 +856,8 @@ mod tests {
         .unwrap();
         let bases = master_widths(&module, &path, ["m_axi_b".into(), "m_axi_B".into()]).unwrap();
         assert_eq!(
-            bases.into_keys().collect::<Vec<_>>(),
-            ["A", "A_tapa", "a", "b"]
+            bases.into_keys().collect::<BTreeSet<_>>(),
+            ["A", "A_tapa", "a", "b"].into()
         );
         let aliased = aliased_top(&module, &mut ports).unwrap().unwrap();
         let staged = stage_top(dir.path(), "Top", &aliased).unwrap();

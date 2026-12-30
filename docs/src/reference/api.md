@@ -581,6 +581,10 @@ For example, if `a` and `a_0` each have two channels, the ports in argument
 order are `a_0`, `a_1`, `a_0_0` and `a_0_1`. The next argument keeps the
 same index in `kernel.xml` and the AI Engine graph.
 
+For Vitis and SLASH, `tapa pack` checks that every numbered master appears
+in the top RTL. For a single-channel `hmap` named `a`, custom RTL may use
+`m_axi_a` if `m_axi_a_0` is absent. When both appear, `m_axi_a_0` wins.
+
 #### Channel size limits
 
 Both dimensions must be positive. The host and `tapa analyze` reject a

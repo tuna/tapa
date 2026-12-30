@@ -4,32 +4,22 @@
 //! Projects task ports into kernel XML, expands channel arrays, and
 //! emits bus parameters for every `m_axi` port.
 
-use std::collections::BTreeMap;
-use tapa_ir::port::{channel_index, ControlNames};
+use std::collections::HashMap;
+use tapa_ir::port::ControlNames;
 use tapa_ir::{ArgCategory, Port, Target};
+use tapa_protocol::M_AXI_PREFIX;
 use tapa_xilinx::{KernelXmlPort, PortCategory};
 
-/// An RTL master and its optional data width.
-type Bus<'a> = (&'a str, Option<u32>);
-
-/// Project the top interface into the `KernelXmlPort` shape
-/// `tapa_xilinx::emit_kernel_xml` expects, including the channel fan-out
-/// unrolling for hmap ports.
-///
-/// `m_axi_bases` names the M-AXI ports the generated RTL actually declares,
-/// each with its data width, which an M-AXI port states over the element's;
-/// an empty map means "take the ports at their declared fan-out".
+/// Keep host argument order, including every channel of an hmap. The
+/// physical master supplies the data width, which can exceed one element.
 pub(super) fn build_kernel_xml_ports(
     target: Target,
     ports: &[Port],
     controls: &ControlNames<'_>,
-    m_axi_bases: &BTreeMap<&str, Option<u32>>,
-) -> Vec<KernelXmlPort> {
-    let (buses, overrides) = hmap_buses(ports, controls, m_axi_bases);
-    // Count live lanes only. A sparse hmap can declare u32::MAX channels.
-    let live = overrides.iter().map(|r| r.len().max(1)).sum::<usize>();
-    let mut out = Vec::with_capacity(live.max(ports.len()));
-    for (index, port) in ports.iter().enumerate() {
+    m_axi_bases: &HashMap<&str, Option<u32>>,
+) -> Result<Vec<KernelXmlPort>, String> {
+    let mut out = Vec::with_capacity(ports.len().max(m_axi_bases.len()));
+    for port in ports {
         use ArgCategory as Arg;
         // Rings are memory arguments. Frame views stay inside the graph.
         let category = match port.cat {
@@ -39,7 +29,25 @@ pub(super) fn build_kernel_xml_ports(
             Arg::Istream | Arg::Istreams | Arg::Iframes => PortCategory::IStream,
             Arg::Ostream | Arg::Ostreams | Arg::Oframes => PortCategory::OStream,
         };
-        let mut emit = |name: String, width: Option<u32>| {
+        for (lane, mut name) in controls.kernel_arg_names(port, target).enumerate() {
+            let width = if category == PortCategory::MAxi {
+                let mut bus = m_axi_bases.get(name.as_str());
+                if let (None, Arg::Mmap, Some(count)) = (bus, port.cat, port.chan_count) {
+                    // A single-channel custom master can be unnumbered.
+                    let base = controls.memory(&port.name);
+                    bus = m_axi_bases.get(base.as_ref());
+                    if count != 1 || bus.is_none() {
+                        return Err(format!(
+                            "hmap `{}` channel {lane} requires M-AXI master `{M_AXI_PREFIX}{name}`",
+                            port.name
+                        ));
+                    }
+                    name = base.into_owned();
+                }
+                bus.copied().flatten()
+            } else {
+                port.plio_axis_width()
+            };
             out.push(KernelXmlPort {
                 name,
                 category,
@@ -53,83 +61,9 @@ pub(super) fn build_kernel_xml_ports(
                     (None, _) => port.ctype.clone(),
                 },
             });
-        };
-        if let Some(range) = overrides.get(index).filter(|r| !r.is_empty()) {
-            for &(name, width) in &buses[range.clone()] {
-                emit(name.to_owned(), width);
-            }
-        } else {
-            for name in controls.kernel_arg_names(port, target) {
-                let width = if category == PortCategory::MAxi {
-                    m_axi_bases.get(name.as_str()).copied().flatten()
-                } else {
-                    port.plio_axis_width()
-                };
-                emit(name, width);
-            }
         }
     }
-    out
-}
-
-/// Resolve RTL overrides in name order, then emit in declaration order.
-/// A bus named `a_0` can be channel zero of `a` or an unnumbered override
-/// of another hmap `a_0`. Resolve the shorter base first. An ordinary
-/// mmap such as `a[0]` also owns its exact bus before an hmap can claim it.
-fn hmap_buses<'a>(
-    ports: &[Port],
-    controls: &ControlNames<'_>,
-    m_axi_bases: &BTreeMap<&'a str, Option<u32>>,
-) -> (Vec<Bus<'a>>, Vec<std::ops::Range<usize>>) {
-    // Only canonical decimal suffixes are channel indices. Sorting by
-    // this key keeps the live lanes of a sparse hmap in one numeric range
-    // and still gives every exact bus name a unique position.
-    fn lane(name: &str) -> (&str, Option<u32>) {
-        name.rsplit_once('_')
-            .and_then(|(base, digits)| channel_index(digits).map(|i| (base, Some(i))))
-            .unwrap_or((name, None))
-    }
-    let channels = |p: &Port| p.chan_count.filter(|&n| n > 0 && p.cat.is_mmap_like());
-    if m_axi_bases.is_empty() || !ports.iter().any(|p| channels(p).is_some()) {
-        return Default::default();
-    }
-    let mut buses: Vec<_> = m_axi_bases
-        .iter()
-        .map(|(&name, &width)| (lane(name), (name, width)))
-        .collect();
-    buses.sort_unstable();
-    let mut claimed = vec![false; buses.len()];
-    let mut overrides = vec![0..0; ports.len()];
-    let direct = |base: &str| buses.binary_search_by_key(&lane(base), |p| p.0);
-    let mut hmaps = Vec::new();
-    for (index, port) in ports.iter().enumerate() {
-        if port.has_base_address() {
-            let base = controls.memory(&port.name);
-            if let Some(count) = channels(port) {
-                hmaps.push((base, count, index));
-            } else if let Ok(i) = direct(&base) {
-                claimed[i] = true;
-            }
-        }
-    }
-    hmaps.sort_unstable();
-    for (base, count, index) in hmaps {
-        // A free direct bus wins. A shared one is the fallback when
-        // no numbered lane is live.
-        if let Ok(i) = direct(&base) {
-            overrides[index] = i..i + 1;
-            if !claimed[i] {
-                continue;
-            }
-        }
-        let [start, end] =
-            [0, count].map(|limit| buses.partition_point(|p| p.0 < (base.as_ref(), Some(limit))));
-        if start != end {
-            claimed[start..end].fill(true);
-            overrides[index] = start..end;
-        }
-    }
-    (buses.into_iter().map(|(_, bus)| bus).collect(), overrides)
+    Ok(out)
 }
 
 /// The registers of the top's rings, after every argument, at the offsets
@@ -200,9 +134,10 @@ mod tests {
     fn project(
         target: Target,
         ports: &[Port],
-        bases: &BTreeMap<&str, Option<u32>>,
+        bases: &HashMap<&str, Option<u32>>,
     ) -> Vec<KernelXmlPort> {
         build_kernel_xml_ports(target, ports, &ControlNames::of_ports(ports, target), bases)
+            .unwrap()
     }
 
     #[test]
@@ -228,7 +163,7 @@ mod tests {
             frame: 8,
             slots: 4,
         };
-        let args = project(Target::XilinxVitis, &ports, &BTreeMap::new());
+        let args = project(Target::XilinxVitis, &ports, &HashMap::new());
         assert_eq!(args.last().unwrap().ctype, "tapa::stream<int>");
         let slave = "module Child;
             localparam ADDR_Q_HOST_FRAMES_R_DATA_0 = 6'h30;
@@ -298,7 +233,7 @@ mod tests {
             port("q_0_kernel_frames", ArgCategory::Scalar, "int", 32),
             port("q_0_ring_shape", ArgCategory::Scalar, "uint64_t", 64),
         ];
-        let project = |target| project(target, &ports, &BTreeMap::new());
+        let project = |target| project(target, &ports, &HashMap::new());
         assert_eq!(project(Target::XilinxVitis)[0].ctype, "int*");
         assert_eq!(project(Target::XilinxSlash)[0].ctype, "int*");
     }
@@ -310,7 +245,7 @@ mod tests {
             port("gmem", ArgCategory::Mmap, "int*", 512),
             port("i0", ArgCategory::Istream, "tapa::istream<int>", 32),
         ];
-        let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
+        let out = project(Target::XilinxVitis, &ports, &HashMap::new());
         assert_eq!(out.len(), 3);
         assert!(matches!(out[0].category, PortCategory::Scalar));
         assert!(matches!(out[1].category, PortCategory::MAxi));
@@ -336,7 +271,10 @@ mod tests {
             port("q_0", ArgCategory::Mmap, "int*", 64),
             port("q_0_tapa", ArgCategory::Scalar, "int", 32),
         ];
-        let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
+        let masters = ["gmem_0", "gmem_1", "gmem_2"]
+            .map(|name| (name, None))
+            .into();
+        let out = project(Target::XilinxVitis, &ports, &masters);
         assert_eq!(
             out.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             [
@@ -354,7 +292,7 @@ mod tests {
     #[test]
     fn build_kernel_xml_ports_sanitizes_indexed_names() {
         let ports = vec![port("chan[0]", ArgCategory::Mmap, "int*", 64)];
-        let out = project(Target::XilinxVitis, &ports, &BTreeMap::new());
+        let out = project(Target::XilinxVitis, &ports, &HashMap::new());
         assert_eq!(out[0].name, "chan_0");
     }
 
@@ -362,6 +300,7 @@ mod tests {
     fn a_channel_named_like_another_hmap_preserves_following_argument_ids() {
         let hmap = |name, count| Port {
             chan_count: Some(count),
+            chan_size: Some(1024),
             ..port(name, ArgCategory::Mmap, "int*", 32)
         };
         let mut ports = [
@@ -402,25 +341,50 @@ mod tests {
     }
 
     #[test]
-    fn rtl_m_axi_bases_override_chan_count_unrolling() {
-        let ports = vec![Port {
-            chan_count: Some(12),
-            ..port("mat_a", ArgCategory::Mmap, "int*", 512)
-        }];
-        let mut m_axi_bases = ["mat_a", "mat_a_11", "mat_a_2", "mat_a_01", "mat_a_12"]
-            .map(|name| (name, None))
-            .into();
-
-        let xml_ports = project(Target::XilinxVitis, &ports, &m_axi_bases);
-        assert_eq!(xml_ports.len(), 1);
-        assert_eq!(xml_ports[0].name, "mat_a");
-
-        // Without a collapsed bus, keep live channels in argument order.
-        m_axi_bases.remove("mat_a");
-        let sparse = project(Target::XilinxVitis, &ports, &m_axi_bases);
-        assert_eq!(sparse.len(), 2);
-        assert_eq!(sparse[0].name, "mat_a_2");
-        assert_eq!(sparse[1].name, "mat_a_11");
+    fn hmap_masters_cannot_shift_the_next_argument() {
+        let project = |channels, bases: &HashMap<&str, Option<u32>>| {
+            let target = Target::XilinxVitis;
+            let ports = [
+                Port {
+                    chan_count: Some(channels),
+                    chan_size: Some(1024),
+                    ..port("dst", ArgCategory::Mmap, "float*", 32)
+                },
+                port("n", ArgCategory::Scalar, "int", 32),
+            ];
+            build_kernel_xml_ports(
+                target,
+                &ports,
+                &ControlNames::of_ports(&ports, target),
+                bases,
+            )
+        };
+        let mut masters = [
+            ("dst", Some(128)),
+            ("dst_1", None),
+            ("dst_0", Some(64)),
+            ("dst_02", None),
+            ("dst_3", None),
+        ]
+        .into();
+        let args = project(2, &masters).unwrap();
+        assert_eq!(
+            args.iter()
+                .map(|p| (p.name.as_str(), p.width))
+                .collect::<Vec<_>>(),
+            [("dst_0", 64), ("dst_1", 32), ("n", 32)]
+        );
+        for count in [3, u32::MAX] {
+            let error = project(count, &masters).unwrap_err();
+            assert!(
+                error.contains("channel 2") && error.contains("m_axi_dst_2"),
+                "{error}"
+            );
+        }
+        masters.remove("dst_0");
+        assert!(project(2, &masters).unwrap_err().contains("m_axi_dst_0"));
+        let single = project(1, &masters).unwrap();
+        assert_eq!((single[0].name.as_str(), single[0].width), ("dst", 128));
     }
 
     /// kernel.xml states an M-AXI port's bus as the RTL declares it: HLS

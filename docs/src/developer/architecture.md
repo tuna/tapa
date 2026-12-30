@@ -1621,6 +1621,13 @@ have a name such as `m_axi_queue`.
 Its `TDATA`, `TVALID`, `TREADY`, `TKEEP` and `TLAST` pins stay on that
 stream, including when the packer renames a memory master.
 
+For each `hmap` channel, project the master named by
+`ControlNames::kernel_arg_names` in host argument order. A single-channel
+`hmap` can use an unnumbered master if its numbered master is absent.
+Every required master needs at least one recognized M-AXI pin. Report
+a missing channel before installing custom RTL so that later arguments
+keep their host indices and register addresses.
+
 For XO and SLASH packaging, `AxiParameters::Tapa` sets `HAS_BURST`
 and `SUPPORTS_NARROW_BURST` to zero once per physical M-AXI master.
 The Rust `PackageXoInputs` builder leaves attributes unchanged by default.
