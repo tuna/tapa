@@ -868,6 +868,10 @@ and register schemes, and the simulator in an AI Engine manifest.
 For example, write `"synth": "hls"`. A one-key object such as
 `{"hls": null}` is invalid.
 
+An argument's JSON path includes its index within the child group. For example,
+`tasks.Top.tasks.Add[1].args.x` identifies port `x` of the second `Add`.
+The same path in a work state starts with `graph.`.
+
 Every `istreams` and `ostreams` declaration carries `chan_count` in
 the graph, including an array of one channel. That channel keeps its
 index in both graph bindings and kernel argument names. An empty

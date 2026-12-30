@@ -760,7 +760,7 @@ impl TaskGraph {
                         None => "has no incoming binding".into(),
                     };
                     Some(ParseError::Schema {
-                        path: format!("tasks.{owner}.tasks.{child}[{i}].args.{port}"),
+                        path: arg_path(owner, (child, i, call), port),
                         message: format!(
                             "`{port}` bound to `{target}.{dest}` in `{child}` {problem}"
                         ),
@@ -851,6 +851,10 @@ impl TaskGraph {
             path.push((name, task, edges(task)));
         }
     }
+}
+
+fn arg_path(task: &str, (child, index, _): Invocation<'_>, port: &str) -> String {
+    format!("tasks.{task}.tasks.{child}[{index}].args.{port}")
 }
 
 type Forwarding<'g> = (&'g str, ArgCategory, &'g String, &'g String);
@@ -1000,7 +1004,7 @@ impl<'g> PortBinding<'g> {
     ) -> Result<(), ParseError> {
         let (child, name, arg) = (self.invocation.0, self.port_name, self.argument);
         let schema = |message| ParseError::Schema {
-            path: format!("tasks.{owner}.tasks.{child}.args.{name}"),
+            path: arg_path(owner, self.invocation, name),
             message,
         };
         let bound = match &arg.arg {
@@ -1168,7 +1172,7 @@ impl Task {
             if std::mem::replace(role.select(producer, consumer), true) {
                 let action = role.select("produced", "consumed");
                 return Err(ParseError::Schema {
-                    path: format!("tasks.{task}.tasks.{child}[{index}].args.{name}"),
+                    path: arg_path(task, raw.0, name),
                     message: format!(
                         "stream `{stream}` of task `{task}` is {action} more than once"
                     ),
@@ -1330,10 +1334,13 @@ mod tests {
 
     #[test]
     fn invalid_invoke_constant_is_rejected_at_the_boundary() {
-        let mut graph = constant_graph("uint8_t", 8, 300);
-        reject(&graph, "tasks.T.tasks.A.args.n", "invalid constant");
-        graph["tasks"]["T"]["tasks"]["A"][0]["args"]["n"]["arg"]["width"] = json!(-1);
-        reject(&graph, "tasks.T.tasks.A[0].args.n.arg.width", "u32");
+        let mut graph = constant_graph("uint8_t", 8, 1);
+        let calls = graph["tasks"]["T"]["tasks"]["A"].as_array_mut().unwrap();
+        calls.push(calls[0].clone());
+        calls[1]["args"]["n"]["arg"]["value"] = json!(300);
+        reject(&graph, "tasks.T.tasks.A[1].args.n", "invalid constant");
+        graph["tasks"]["T"]["tasks"]["A"][1]["args"]["n"]["arg"]["width"] = json!(-1);
+        reject(&graph, "tasks.T.tasks.A[1].args.n.arg.width", "u32");
     }
 
     #[test]
@@ -1349,7 +1356,7 @@ mod tests {
             });
             reject(
                 &graph,
-                "tasks.T.tasks.A.args.n",
+                "tasks.T.tasks.A[0].args.n",
                 &format!("parent scalar port `T.x` is {width} bits wide"),
             );
         }
@@ -1367,7 +1374,7 @@ mod tests {
             "an actual scalar constant must survive archived-state parsing",
         );
 
-        let path = "tasks.T.tasks.A.args.n";
+        let path = "tasks.T.tasks.A[0].args.n";
         for category in ["istream", "ostream", "mmap", "async_mmap"] {
             let mut wrong_type = valid.clone();
             wrong_type["tasks"]["A"]["ports"][0]["cat"] = json!(category);
@@ -1396,7 +1403,7 @@ mod tests {
             *args = json!({(name): args["n"]});
             reject(
                 &indexed,
-                &format!("tasks.T.tasks.A.args.{name}"),
+                &format!("tasks.T.tasks.A[0].args.{name}"),
                 "no declared child port",
             );
         }
@@ -1604,7 +1611,7 @@ mod tests {
         let invalid = |port: &str, bound: &str, cat: &str, problem: &str| {
             reject(
                 &graph(port, bound, cat, Some(2)),
-                &format!("tasks.T.tasks.Child.args.{port}"),
+                &format!("tasks.T.tasks.Child[0].args.{port}"),
                 problem,
             );
         };
@@ -1703,14 +1710,14 @@ mod tests {
         alias["tasks"]["Top"]["tasks"]["Sink"][0]["args"]["in"]["arg"] = json!("arrays[00]");
         reject(
             &alias,
-            "tasks.Top.tasks.Sink.args.in",
+            "tasks.Top.tasks.Sink[0].args.in",
             "declares no port or FIFO `arrays[00]`",
         );
         // A depthless FIFO forwards a declaration. It cannot add a lane.
         alias["tasks"]["Top"]["fifos"]["arrays[00]"] = json!({"consumed_by": ["Sink", 0]});
         reject(
             &alias,
-            "tasks.Top.tasks.Sink.args.in",
+            "tasks.Top.tasks.Sink[0].args.in",
             "declares no stream lane `arrays[00]`",
         );
 
@@ -1718,7 +1725,7 @@ mod tests {
         frame["tasks"]["FrameSink"]["ports"][0]["width"] = json!(64);
         reject(
             &frame,
-            "tasks.Top.tasks.FrameSink.args.in",
+            "tasks.Top.tasks.FrameSink[0].args.in",
             "`FrameSink.in` has 64-bit elements",
         );
 
@@ -1779,7 +1786,7 @@ mod tests {
             mismatch["tasks"]["T"]["tasks"]["Mid"][0]["args"]["m[0]"]["cat"] = json!(cat);
             reject(
                 &mismatch,
-                "tasks.T.tasks.Mid.args.m[0]",
+                "tasks.T.tasks.Mid[0].args.m[0]",
                 "parent memory port `T.a[0]` has 64-bit elements",
             );
         }
@@ -1788,7 +1795,7 @@ mod tests {
                 .expect_err(bound)
                 .to_string();
             assert!(
-                message.contains("tasks.T.tasks.Mid.args.g")
+                message.contains("tasks.T.tasks.Mid[0].args.g")
                     && message.contains(&format!(
                         "the hmap port `Mid.g` takes an hmap of its own shape, which `T.{bound}` \
                          is not"
