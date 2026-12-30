@@ -354,6 +354,11 @@ mod tests {
         assert!(tcl.contains("-part xcu250-figd2104-2L-e"));
         assert!(tcl.contains("-busif m_axi_gmem0 -clock ap_clk"));
         assert!(!tcl.contains("add_bus_parameter"));
+        // The order of these lists feeds both the IP manifest and XO content ID.
+        let sorted = "[lsort [glob -nocomplain -directory $hdl_dir";
+        assert!(tcl.contains(&format!("add_files {sorted} * ")));
+        let (_, nested) = tcl.split_once(&format!("{sorted} *.tcl]]")).unwrap();
+        assert!(nested.contains(&format!("{sorted} */*.tcl]]")));
         // Nothing left unsubstituted.
         assert!(!tcl.contains("{top_name}"));
         assert!(!tcl.contains("{bus_ifaces}"));

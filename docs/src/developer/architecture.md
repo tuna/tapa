@@ -1505,6 +1505,11 @@ workspaces. It does not depend on compiler engines or the CLI.
 
 ### Package memory and stream interfaces
 
+The Vivado packer treats the HDL directory as a literal path and adds
+source paths in lexical order. It runs Tcl scripts from the root first,
+then scripts one directory below it, sorting each group by path. The
+order affects the IP manifest and the XO content ID.
+
 The packer identifies an M-AXI pin by its Verilog identifier, including
 both the prefix and the channel suffix. Escape markers belong to the
 source spelling and are ignored for lookup. A declared AXI stream can
