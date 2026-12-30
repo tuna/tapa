@@ -326,29 +326,6 @@ bool ProgramBuilder::Fail(std::string message) {
   return false;
 }
 
-void ProgramBuilder::ApplyTaskAnnotations() {
-  for (auto& [key, spec] : functions_) {
-    // A specialization may inherit attributes from just one redeclaration.
-    // Bind the primary's merged annotations, including in a different TU.
-    for (unsigned i = 0; spec.primary && i < spec.ports.size(); ++i) {
-      for (auto* attrs : {&frame_sizes_, &ring_slots_}) {
-        const auto attr =
-            attrs->find({*spec.primary, spec.ports[i].primary_index});
-        // Only the primary owns a source annotation to replay.
-        if (attr != attrs->end())
-          attrs->try_emplace(
-              ParameterKey{spec, i},
-              Annotation<int>{attr->second.value, true, attr->second.loc});
-      }
-    }
-    const auto target = targets_.find(spec.Written());
-    if (!spec.target_owner && target != targets_.end())
-      spec.SetTarget(target->second.value);
-    // An ignored task's body serves only as its software model.
-    if (spec.target == SynthTarget::Ignore) spec.invokes.clear();
-  }
-}
-
 bool ProgramBuilder::PropagateAie(Function& top) {
   // A task with an explicit target keeps it and passes it down. The top
   // can set a default even if it needs the PL control interface itself.
@@ -399,10 +376,23 @@ bool ProgramBuilder::PropagateAie(Function& top) {
 }
 
 bool ProgramBuilder::ResolveHierarchy(Function& top) {
-  for (const auto& [id, frame] : frame_sizes_) {
-    const auto& [model, index] = id;
-    if (!model.selected) continue;
-    auto& param = model.ports.at(index);
+  // A specialization may inherit annotations from a primary declaration
+  // in another TU. Only written annotations participate in source replay.
+  const auto apply = [&](const auto& attrs, auto bind) {
+    if (attrs.empty()) return true;
+    for (Function& task : tasks_) {
+      for (unsigned i = 0; i < task.ports.size(); ++i) {
+        auto& port = task.ports[i];
+        auto attr = attrs.find({task, i});
+        if (attr == attrs.end() && task.primary)
+          attr = attrs.find({*task.primary, port.primary_index});
+        if (attr != attrs.end() && !bind(task, port, attr->second))
+          return false;
+      }
+    }
+    return true;
+  };
+  const auto set_frame = [&](Function& model, Port& param, const auto& frame) {
     if (model.level != TaskLevel::kLower || !IsSingleStreamPort(param.kind) ||
         frame.value <= 0)
       return Fail(frame.loc +
@@ -410,7 +400,9 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
                   "tapa::istream or tapa::ostream parameter of a leaf task ('" +
                   param.name + "' of task '" + model.name + "')");
     param.frame = frame.value;
-  }
+    return true;
+  };
+  if (!apply(frame_sizes_, set_frame)) return false;
 
   // A leaf declares frames. An upper can only forward them. Record
   // those ports once their children have completed, in postorder.
@@ -478,10 +470,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
            (IsSingleStreamPort(port.kind) ||
             (top.target == SynthTarget::Aie && IsStreamArrayPort(port.kind)));
   };
-  for (const auto& [id, ring] : ring_slots_) {
-    const auto& [model, index] = id;
-    if (!model.selected) continue;
-    auto& param = model.ports.at(index);
+  const auto set_ring = [&](Function& model, Port& param, const auto& ring) {
     if (&model != &top || !ring_port(param))
       return Fail(
           "[[tapa::ring]] at " + ring.loc + " is on '" + param.name + "' of '" +
@@ -501,7 +490,9 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
           "stay in step when the 32-bit frame count wraps" +
           (vitis ? ". Vitis encodes the slot count in 31 bits" : ""));
     if (vitis) param.ring = slots;
-  }
+    return true;
+  };
+  if (!apply(ring_slots_, set_ring)) return false;
 
   // Check the complete argument span before expanding any channel names.
   // An AI Engine top needs a PL kernel only for frame rings.
@@ -541,7 +532,10 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
     if (!def.internal && targets.count(name)) mapped[name].insert(&def);
   };
   for (auto& [key, def] : functions_) {
-    if (!def.tu || def.internal) continue;
+    if (!def.tu) continue;
+    if (const auto attr = targets_.find(def.Written()); attr != targets_.end())
+      def.SetTarget(attr->second.value);
+    if (def.internal) continue;
     if (def.is_template_spec) def.name = generated(def.name);
     if (targets.empty()) continue;
     bind(def, def.name);
@@ -561,7 +555,6 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
                   ScannedTus() + ")");
     for (auto* def : matches) def->SetTarget(target);
   }
-  ApplyTaskAnnotations();
 
   // Only the effective target can exempt a software model from agreeing
   // on the level and calls. Its name and signature must still match.
@@ -609,6 +602,8 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
           "function (static, anonymous namespace, or a member function), "
           "so it can never be a task; give it external linkage");
     }
+    // An ignored task's body serves only as its software model.
+    if (def.target == SynthTarget::Ignore) def.invokes.clear();
     if (def.is_template_spec || def.pattern) {
       if (def.plain_name == top_ && !template_top) template_top = &def;
     } else {

@@ -246,7 +246,6 @@ class ProgramBuilder {
   void FillAieTask(Function& task, const clang::FunctionDecl* def);
   TranslationUnit& UnitFor(const clang::ASTContext& ctx, bool index);
   bool Fail(std::string message);
-  void ApplyTaskAnnotations();
   bool CheckAieEot();
   std::string EmitJson() const;
   bool PropagateAie(Function& top);
