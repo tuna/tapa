@@ -143,6 +143,29 @@ static const clang::Expr* UpdateOperand(const clang::CallExpr* call,
   return call->getArg(0);
 }
 
+// Evaluate in the ordinary call context. A constexpr function can still
+// modify a binding when std::is_constant_evaluated() is false.
+static bool RunsAtRuntime(const clang::Stmt* stmt,
+                          const clang::ASTContext& ctx) {
+  const auto* expr = llvm::dyn_cast<clang::Expr>(stmt);
+  if (!expr) return true;
+  clang::Expr::EvalResult result;
+  return expr->isValueDependent() || !expr->EvaluateAsRValue(result, ctx) ||
+         result.HasSideEffects;
+}
+
+// Default arguments and member initializers have no children in Clang's
+// call-site AST. Check them where the closure or aggregate uses them.
+static bool UsesRuntimeDefault(const clang::Stmt* node,
+                               const clang::ASTContext& ctx) {
+  return llvm::any_of(node->children(), [&](const auto* child) {
+    return llvm::isa_and_nonnull<clang::CXXDefaultArgExpr,
+                                 clang::CXXDefaultInitExpr>(child) &&
+           llvm::cast<clang::Expr>(child)->HasSideEffects(ctx) &&
+           RunsAtRuntime(child, ctx);
+  });
+}
+
 // Return the destination of an update or the statement hardware drops.
 // A debug predicate may call software but cannot change a binding.
 static const clang::Stmt* ComputationSite(const clang::Stmt* node,
@@ -164,7 +187,8 @@ static const clang::Stmt* ComputationSite(const clang::Stmt* node,
   }
   const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
   if (!ctor && !llvm::isa<clang::InitListExpr>(expr)) return nullptr;
-  if ((!ctor || ctor->getConstructor()->isTrivial()) &&
+  if ((ctor ? ctor->getConstructor()->isTrivial()
+            : !UsesRuntimeDefault(node, ctx)) &&
       !expr->getType().isDestructedType())
     return nullptr;
   return IsAssertion(expr, ctx) || IsBindingOperation(expr, ctx) ? nullptr
@@ -205,17 +229,6 @@ static bool IsBinding(const clang::Stmt* site, const clang::FunctionDecl* owner,
             cap.getCapturedVar() == decl)
           return false;
   return true;
-}
-
-// Evaluate in the ordinary call context. A constexpr function can still
-// modify a binding when std::is_constant_evaluated() is false.
-static bool RunsAtRuntime(const clang::Stmt* stmt,
-                          const clang::ASTContext& ctx) {
-  const auto* expr = llvm::dyn_cast<clang::Expr>(stmt);
-  if (!expr) return true;
-  clang::Expr::EvalResult result;
-  return expr->isValueDependent() || !expr->EvaluateAsRValue(result, ctx) ||
-         result.HasSideEffects;
 }
 
 // Each lambda contributes its invokes when called. Collect the executable
@@ -323,9 +336,13 @@ static clang::SourceLocation CheckFlow(SourceFunction& source,
           if (scope != source.decl && llvm::isa<clang::ReturnStmt>(node))
             continue;
           Scope closure = lambdas.lookup(node);
-          if (Site nested = scopes.lookup(closure).effect;
-              nested && RunsAtRuntime(node, ctx))
-            flow.effect = nested;
+          if (closure) {
+            if (UsesRuntimeDefault(node, ctx) && !IsAssertion(node, ctx))
+              flow.effect = node;
+            if (Site nested = scopes.lookup(closure).effect;
+                nested && RunsAtRuntime(node, ctx))
+              flow.effect = nested;
+          }
           auto part = pending.find(closure ? closure->getBody() : node);
           if (part == pending.end()) {
             if (closure || (flow.local && TapaInvoke(node))) continue;

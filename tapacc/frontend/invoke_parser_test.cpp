@@ -890,6 +890,13 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       tapa::seq unchanged{step(n, false)};
       tapa::seq changed{step(n, true)};
       tapa::seq nested{launch(n)};
+      struct Defaults {
+        int value = (throw 5, 0);
+      };
+      constexpr auto read = [](int value = (throw 6, 0)) { return value; };
+      tapa::seq explicit_values{read(Defaults{2}.value)};
+      tapa::seq missing_argument{read()};
+      tapa::seq missing_member{read(Defaults{}.value)};
       tapa::seq before{(Enter(n), 0)};
       tapa::seq after{(Leave{n}, 0)};
       tapa::seq skipped{({
@@ -909,7 +916,7 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(16));
+  ASSERT_THAT(run.diags, SizeIs(18));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
   EXPECT_THAT(run.diags,

@@ -119,8 +119,9 @@ definitions.
   control flow can skip or repeat, including calls in the arms of `?:` or
   the right operand of `&&` or `||`. An initializer must not return from
   the upper task or throw an exception. A lambda can return to its caller,
-  but it must not throw to bypass the chain. Put runtime choices in a leaf
-  task.
+  but it must not throw to bypass the chain. These rules also apply to
+  default arguments and default member initializers when used. Put runtime
+  choices in a leaf task.
   An invoke in an unevaluated operand, such as
   `sizeof(t.invoke(A))` or `noexcept(t.invoke(A))`, or in the body of a
   discarded lambda never runs, so the analyzer rejects it too. A comma
