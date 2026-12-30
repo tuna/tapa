@@ -125,25 +125,25 @@ pub(crate) fn visit_instances<I: Iterator, S, E>(
     root: S,
     mut visit: impl FnMut(&mut S, I::Item) -> Result<Option<(I, S)>, E>,
 ) -> Result<(), E> {
-    // Only an owner with a later sibling needs a stack slot. In particular,
-    // a deep chain of single calls keeps no enclosing argument maps alive.
-    let mut root = (calls.peekable(), root);
-    let mut stack = Vec::new();
+    // A single path needs no saved scopes. Keep the nearest pending
+    // sibling here and allocate only for branches within branches.
+    let mut pending = Vec::new();
+    let mut parent = None;
+    let mut frame = (calls.peekable(), root);
     loop {
-        let frame = stack.last_mut().unwrap_or(&mut root);
-        let (children, scope) = frame;
-        if let Some(call) = children.next() {
-            if let Some((calls, scope)) = visit(scope, call)? {
-                let next = (calls.peekable(), scope);
-                if children.peek().is_some() {
-                    stack.push(next);
-                } else {
-                    *frame = next;
+        while let Some(call) = frame.0.next() {
+            if let Some((calls, scope)) = visit(&mut frame.1, call)? {
+                if frame.0.peek().is_some() {
+                    pending.extend(parent.replace(frame));
                 }
+                frame = (calls.peekable(), scope);
             }
-        } else if stack.pop().is_none() {
-            return Ok(());
         }
+        let Some(previous) = parent else {
+            return Ok(());
+        };
+        frame = previous;
+        parent = pending.pop();
     }
 }
 

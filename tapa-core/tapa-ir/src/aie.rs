@@ -1401,20 +1401,20 @@ impl Expansion<'_> {
     /// Only retained AI Engine groups have live kernels. Filter by
     /// definition before walking replicas, including those of a PL top.
     fn calls<'g>(&'g self, name: &str, def: &'g Task) -> impl Iterator<Item = Invocation<'g>> {
-        let order = self.order.get(name);
-        let groups = order
-            .is_none()
-            .then(|| def.call_groups())
-            .into_iter()
-            .flatten()
-            .filter(|(child, _)| self.live[child.as_str()].aie)
-            .map(|(child, calls)| (child.as_str(), 0..calls.len()));
-        groups
-            .chain(order.into_iter().flatten().cloned())
-            .flat_map(|(child, range)| {
-                let calls = &def.tasks[child];
-                range.map(move |index| (child, index, &calls[index]))
-            })
+        let mut order = self.order.get(name).map(|order| order.iter());
+        let mut groups = def
+            .call_groups()
+            .filter(|(name, _)| self.live[name.as_str()].aie);
+        std::iter::from_fn(move || {
+            if let Some(order) = &mut order {
+                let (child, range) = order.next()?;
+                Some((*child, &def.tasks[*child], range.clone()))
+            } else {
+                let (child, calls) = groups.next()?;
+                Some((child.as_str(), calls, 0..calls.len()))
+            }
+        })
+        .flat_map(|(child, calls, range)| range.map(move |i| (child, i, &calls[i])))
     }
 }
 
@@ -1941,62 +1941,52 @@ impl<'g> Builder<'g> {
 
     /// Select the AI Engine definitions before visiting their replicas.
     fn visit(&mut self) -> Result<(), AieError> {
-        let mut root = Scope {
+        let root = Scope {
             task: &self.graph.top,
             prefix: IdentifierPrefix::default(),
             source_end: 0,
             bindings: BTreeMap::new(),
         };
-        for call in self.expanded.calls(&self.graph.top, self.top) {
-            if let Some((calls, scope)) = self.invoke(&mut root, call)? {
-                visit_instances(calls, scope, |s, call| self.invoke(s, call))?;
+        let calls = self.expanded.calls(&self.graph.top, self.top);
+        visit_instances(calls, root, |parent, (child, index, instance)| {
+            let step = instance.step;
+            if step > 0 {
+                return Err(AieError(format!(
+                    "the AI Engine task `{child}` is invoked sequentially (step {step}); \
+                     AI Engine kernels run concurrently, so invoke it joined or detached"
+                )));
             }
-        }
-        Ok(())
-    }
-
-    fn invoke(
-        &mut self,
-        parent: &mut Scope<'g>,
-        (child, index, instance): Invocation<'g>,
-    ) -> Result<Option<(impl Iterator<Item = Invocation<'g>>, Scope<'g>)>, AieError> {
-        let step = instance.step;
-        if step > 0 {
-            return Err(AieError(format!(
-                "the AI Engine task `{child}` is invoked sequentially (step {step}); \
-                 AI Engine kernels run concurrently, so invoke it joined or detached"
-            )));
-        }
-        self.source.truncate(parent.source_end);
-        let mut bindings = BTreeMap::new();
-        for (port, arg) in &instance.args {
-            bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
-        }
-        let def = self.expanded.body(self.graph, child)?;
-        if def.level == TaskLevel::Upper && self.expanded.live[child].body != Body::Active {
-            return Ok(None);
-        }
-        let name = instance.canonical_name(child, index);
-        let prefix = parent.prefix.append(&mut self.path, &name);
-        if !self.source.is_empty() {
-            self.source.push('/');
-        }
-        self.source.push_str(&name);
-        let mut scope = Scope {
-            task: child,
-            prefix,
-            source_end: self.source.len(),
-            bindings,
-        };
-        if def.level == TaskLevel::Lower {
-            let kernel = self.kernel(def, scope)?;
-            let source = (self.source != kernel.name).then(|| self.source.clone());
-            self.kernels.push((kernel, source));
-            Ok(None)
-        } else {
-            self.bind_nets(def, &mut scope)?;
-            Ok(Some((self.expanded.calls(child, def), scope)))
-        }
+            self.source.truncate(parent.source_end);
+            let mut bindings = BTreeMap::new();
+            for (port, arg) in &instance.args {
+                bindings.insert(port.as_str(), self.binding(parent, child, port, arg)?);
+            }
+            let def = self.expanded.body(self.graph, child)?;
+            if def.level == TaskLevel::Upper && self.expanded.live[child].body != Body::Active {
+                return Ok(None);
+            }
+            let name = instance.canonical_name(child, index);
+            let prefix = parent.prefix.append(&mut self.path, &name);
+            if !self.source.is_empty() {
+                self.source.push('/');
+            }
+            self.source.push_str(&name);
+            let mut scope = Scope {
+                task: child,
+                prefix,
+                source_end: self.source.len(),
+                bindings,
+            };
+            if def.level == TaskLevel::Lower {
+                let kernel = self.kernel(def, scope)?;
+                let source = (self.source != kernel.name).then(|| self.source.clone());
+                self.kernels.push((kernel, source));
+                Ok(None)
+            } else {
+                self.bind_nets(def, &mut scope)?;
+                Ok(Some((self.expanded.calls(child, def), scope)))
+            }
+        })
     }
 
     /// A declared FIFO shadows a forwarded port. A depthless endpoint
