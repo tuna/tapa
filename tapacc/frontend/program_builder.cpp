@@ -13,6 +13,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -526,9 +527,26 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
       for (const auto& [key, def] : functions_)
         if (def.tu) guards.try_emplace(TaskGuardDefine(def.plain_name));
     }
-    while (!guards.try_emplace(TaskGuardDefine(name)).second)
-      name.insert(0, "tapa_");
-    return name;
+    // HLS changes repeated and final underscores. Each scheduled top
+    // also needs a report that fits in a 255-byte file name. Base a
+    // short alias on the entry itself so adding an unrelated task cannot
+    // redirect a target or tile pin. _h cannot claim an Itanium _Z name.
+    constexpr size_t kMaxEntryLength =
+        255 - std::string_view(".verbose.sched.rpt.xml").size();
+    for (;;) {
+      auto guard = TaskGuardDefine(name);
+      if (name.size() > kMaxEntryLength || name.back() == '_' ||
+          name.find("__") != std::string::npos ||
+          !llvm::StringRef(guard).ends_with(name)) {
+        name = WithSuffix(kMangledPrefix,
+                          "_h" + llvm::utohexstr(llvm::xxh3_64bits(name),
+                                                 /*LowerCase=*/true));
+      } else if (guards.try_emplace(std::move(guard)).second) {
+        return name;
+      } else {
+        name.insert(0, "tapa_");
+      }
+    }
   };
   std::map<std::string_view, llvm::SmallPtrSet<Function*, 2>> mapped;
   // Keep every requested spelling, even when a later TU disagrees.

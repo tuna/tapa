@@ -871,7 +871,7 @@ TEST(Merge, SingleTuTemplateSpecialization) {
 }
 
 // The two movers have the same flattened task/port spelling. Both that
-// spelling and Foo<int>'s ordinary wrapper name are also user task names.
+// spelling and the compact wrapper name for Foo<int> are user task names.
 TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
   const test_support::VirtualTu a{
       "/proj/a.cpp",
@@ -883,7 +883,7 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
         }
         void X_Y(tapa::async_mmap<float>&);
         void tapa_mover_X_Y_src_reads(int n) {}
-        void tapa_mangled_Z3FooIiEvT_(int y) {}
+        void tapa_mangled_h51fb9dbba34fee95(int y) {}
         void Foo(int) {}
         void Foo(long) {}
         template <class T>
@@ -893,7 +893,7 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
               .invoke(X, a)
               .invoke(X_Y, b)
               .invoke(tapa_mover_X_Y_src_reads, 1)
-              .invoke(tapa_mangled_Z3FooIiEvT_, VALUE)
+              .invoke(tapa_mangled_h51fb9dbba34fee95, VALUE)
               .invoke(Foo<int>, 3);
         }
       )cpp",
@@ -912,9 +912,10 @@ TEST(Merge, GeneratedTasksKeepDistinctBindingsAndGuards) {
   const auto tasks = run.GraphTasks();
   const auto& calls = tasks.at("Top").at("tasks");
   EXPECT_EQ(calls.size(), 5u);
-  EXPECT_TRUE(calls.at("tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("y"));
   EXPECT_TRUE(
-      calls.at("tapa_tapa_mangled_Z3FooIiEvT_")[0]["args"].contains("x"));
+      calls.at("tapa_mangled_h51fb9dbba34fee95")[0]["args"].contains("y"));
+  EXPECT_TRUE(
+      calls.at("tapa_tapa_mangled_h51fb9dbba34fee95")[0]["args"].contains("x"));
   EXPECT_EQ(tasks.at("tapa_mover_X_Y_src_reads")["ports"][0]["name"], "n");
   const auto mover = [&](const std::string& name) {
     return tasks.at(name)["ports"][0]["aie_movers"]["reads"].get<std::string>();

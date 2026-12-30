@@ -171,8 +171,17 @@ path in another, analysis rejects the conflicting definitions.
   template. Write an explicit specialization for each upper task.
 - `tapa analyze` generates names for template wrappers and AI Engine memory
   movers. It reserves a read and write name for each memory port and emits
-  only the directions the kernel uses. If a generated name would share a
-  definition guard, the compiler prefixes it with `tapa_` until it is unique.
+  only the directions the kernel uses.
+- TAPA shortens a generated name if it exceeds the 233 bytes available
+  in an HLS report file name, has repeated or trailing underscores, or
+  contains characters outside ASCII letters, digits and underscores.
+  A short name uses `tapa_mangled_h` and a hexadecimal hash of the name,
+  so adding unrelated tasks keeps target selections and tile pins stable.
+  The prefix distinguishes it from regular wrappers (`tapa_mangled_Z`)
+  and movers (`tapa_mover_`).
+- TAPA reserves ordinary source names first. If a generated name would
+  share a definition guard, TAPA adds `tapa_` prefixes until the guard
+  is unique. Ordinary task names stay unchanged.
 - A task's RTL module takes the task's name, so a task cannot share a name
   with a Verilog module TAPA ships with the generated RTL (for example
   `fifo`, `arbiter`, `async_mmap`, `relay_station`, `tapa_axi_crossbar_path`,
