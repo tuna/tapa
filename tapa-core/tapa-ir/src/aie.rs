@@ -443,7 +443,6 @@ impl AiePartition {
             top_frames,
             path: String::new(),
             source: String::new(),
-            private_plios: Vec::new(),
             kernels,
             streams: Vec::new(),
         };
@@ -463,33 +462,58 @@ impl AiePartition {
         }
         builder.visit()?;
         drop((builder.path, builder.source));
-        let private = &mut builder.private_plios;
-        let mut partition = Self {
-            kernels: unique("kernel", builder.kernels, |k| (&k.name, &k.name), private)?,
-            streams: unique("stream", builder.streams, |s| (&s.name, &s.fifo), private)?,
-            run_forever: expanded.run_forever,
-            pl_less: top.synth == SynthTarget::Aie,
-        };
-        // Reserve all source and ADF names before renaming any PLIO.
-        if !builder.private_plios.is_empty() {
+        let (kernels, mut streams) = (builder.kernels, builder.streams);
+        let names = kernels
+            .iter()
+            .map(|(k, path)| (&k.name, path.as_ref().unwrap_or(&k.name)));
+        reserve("kernel", names)?;
+        let kernels = kernels.into_iter().map(|(k, _)| k).collect();
+        let declared = streams.iter().filter_map(|(s, label)| match label {
+            StreamLabel::Nested(path) => Some((&s.name, path)),
+            StreamLabel::Top => Some((&s.name, &s.fifo)),
+            StreamLabel::Mover => None,
+        });
+        let mut used = reserve("stream", declared)?;
+        let mut private = Vec::new();
+        for (i, (s, label)) in streams.iter().enumerate() {
+            let name = &s.name;
+            let claimed = matches!(label, StreamLabel::Mover)
+                && (top.fifos.contains_key(name)
+                    || builder.declarations.exact(&source.top, name).is_some()
+                    || used.insert(name, name).is_some());
+            if s.ring.is_none()
+                && matches!(s.kind, AieStreamKind::Plio { .. })
+                && (claimed || name.contains("__"))
+            {
+                private.push(i);
+            }
+        }
+        drop(used);
+        if !private.is_empty() {
             let reserved = top
                 .fifos
                 .keys()
                 .chain(top.ports.iter().map(|port| &port.name))
-                .chain(partition.streams.iter().map(|s| &s.name))
+                .chain(streams.iter().map(|(s, _)| &s.name))
                 .map(|name| rtl_identifier(name));
             // Letter padding avoids both Vivado's forbidden double underscore
             // and the numbered lane of a public array called `tapa_mover`.
             let prefix = private_prefix_with("tapa_mover_s", 'x', reserved);
-            for (index, mover) in builder.private_plios {
-                let stream = &mut partition.streams[index];
+            for index in private {
+                let (stream, label) = &mut streams[index];
                 stream.name = format!("{prefix}{index}");
                 // Ordinary crossings retain their source FIFO until projection.
-                if mover {
+                if matches!(label, StreamLabel::Mover) {
                     stream.fifo.clone_from(&stream.name);
                 }
             }
         }
+        let mut partition = Self {
+            kernels,
+            streams: streams.into_iter().map(|(s, _)| s).collect(),
+            run_forever: expanded.run_forever,
+            pl_less: top.synth == SynthTarget::Aie,
+        };
         partition.assign_locations(source)?;
         if check_widths {
             partition.assign_plio_widths(source, &expanded, &builder.declarations)?;
@@ -1744,43 +1768,28 @@ enum Binding<'g> {
     Memory(&'g str),
 }
 
-enum Label {
-    Source(Option<String>),
-    Mover { reserved: bool },
+enum StreamLabel {
+    Nested(String),
+    Top,
+    Mover,
 }
 
 /// ADF declares one kernel member and source file per kernel name, and
 /// one connection per stream name. Their prefixes are distinct.
 /// Only keep a separate diagnostic path when the item lacks its source spelling.
-fn unique<T>(
+fn reserve<'a>(
     kind: &str,
-    items: Vec<(T, Label)>,
-    names: impl Fn(&T) -> (&String, &String),
-    private: &mut Vec<(usize, bool)>,
-) -> Result<Vec<T>, AieError> {
-    let mut used = HashMap::with_capacity(items.len());
-    for (item, source) in &items {
-        let Label::Source(source) = source else {
-            continue;
-        };
-        let (name, original) = names(item);
-        let source = source.as_ref().unwrap_or(original);
+    names: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Result<HashMap<&'a String, &'a String>, AieError> {
+    let mut used = HashMap::with_capacity(names.size_hint().1.unwrap_or(0));
+    for (name, source) in names {
         if let Some(previous) = used.insert(name, source) {
             return Err(AieError(format!(
                 "AI Engine {kind}s `{previous}` and `{source}` both produce identifier `{name}`"
             )));
         }
     }
-    // Reserve source labels before claiming generated memory channels.
-    for (i, (item, label)) in items.iter().enumerate() {
-        if let Label::Mover { reserved } = label {
-            let (name, _) = names(item);
-            if *reserved || used.insert(name, name).is_some() {
-                private.push((i, true));
-            }
-        }
-    }
-    Ok(items.into_iter().map(|(item, _)| item).collect())
+    Ok(used)
 }
 
 #[derive(Default)]
@@ -1810,10 +1819,8 @@ struct Builder<'g> {
     // prefix ends, so even a deep hierarchy needs one copy of its names.
     path: String,
     source: String,
-    // (PLIO index, generated mover) for channels needing a private pin.
-    private_plios: Vec<(usize, bool)>,
-    kernels: Vec<(AieKernel, Label)>,
-    streams: Vec<(AieStream, Label)>,
+    kernels: Vec<(AieKernel, Option<String>)>,
+    streams: Vec<(AieStream, StreamLabel)>,
 }
 
 impl<'g> Builder<'g> {
@@ -1901,10 +1908,7 @@ impl<'g> Builder<'g> {
             }
         };
         let pin = sanitize_identifier_name(name);
-        if matches!(kind, AieStreamKind::Plio { .. }) && pin.contains("__") {
-            self.private_plios.push((self.streams.len(), false));
-        }
-        let id = self.push_stream(pin, name, words, frame, kind, Label::Source(None));
+        let id = self.push_stream(pin, name, words, frame, kind, StreamLabel::Top);
         Ok(Binding::Stream(id, None))
     }
 
@@ -1953,11 +1957,7 @@ impl<'g> Builder<'g> {
             let name = [self.path.as_str(), "_", channel].concat();
             let words = pl.width / u32::BITS;
             let kind = AieStreamKind::plio(pl.cat.is_output_stream(), words);
-            let reserved = name.contains("__")
-                || self.top.fifos.contains_key(&name)
-                || self.declarations.exact(&graph.top, &name).is_some();
-            let source = Label::Mover { reserved };
-            self.push_stream(name.clone(), name, words, None, kind, source);
+            self.push_stream(name.clone(), name, words, None, kind, StreamLabel::Mover);
         }
         Ok(memory)
     }
@@ -1969,7 +1969,7 @@ impl<'g> Builder<'g> {
         words: u32,
         frame: Option<u32>,
         kind: AieStreamKind,
-        source: Label,
+        source: StreamLabel,
     ) -> usize {
         let fifo = fifo.into();
         let stream = AieStream {
@@ -1994,7 +1994,7 @@ impl<'g> Builder<'g> {
     ) -> Binding<'g> {
         let mut push = |plio, words, frame, role| {
             let kind = AieStreamKind::plio(input, words);
-            let index = self.push_stream(plio, name, words, frame, kind, Label::Source(None));
+            let index = self.push_stream(plio, name, words, frame, kind, StreamLabel::Top);
             self.streams[index].0.ring = Some(role);
             index
         };
@@ -2043,7 +2043,7 @@ impl<'g> Builder<'g> {
             if def.level == TaskLevel::Lower {
                 let kernel = self.kernel(def, &scope)?;
                 let source = (self.source != kernel.name).then(|| self.source.clone());
-                self.kernels.push((kernel, Label::Source(source)));
+                self.kernels.push((kernel, source));
                 Ok(None)
             } else {
                 self.bind_nets(def, &mut scope)?;
@@ -2077,7 +2077,7 @@ impl<'g> Builder<'g> {
                 words,
                 frame,
                 AieStreamKind::net(fifo_name, fifo.stream_depth(), words)?,
-                Label::Source(Some([self.source.as_str(), "/", fifo_name].concat())),
+                StreamLabel::Nested([self.source.as_str(), "/", fifo_name].concat()),
             );
             scope.local.insert(fifo_name, Binding::Stream(stream, None));
         }
