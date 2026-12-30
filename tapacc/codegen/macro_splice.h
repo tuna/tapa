@@ -33,8 +33,6 @@ struct ExpansionPragma {
   std::optional<std::string> text;
 };
 
-class ExpansionSplice;
-
 // One completed parse. Source edits and scratch variants borrow this
 // recording while the TU and its source manager are alive. A multimap
 // retains the encounter order within each outermost invocation.
@@ -49,10 +47,6 @@ struct TokenRecording {
     const auto* first = tokens.spelledTokenContaining(begin);
     return first ? tokens.expansionStartingAt(first) : std::nullopt;
   }
-
-  // Start a fresh splice of the outermost invocation containing loc.
-  std::optional<ExpansionSplice> SpliceFor(clang::SourceLocation loc,
-                                           std::string* why) const;
 };
 
 // Token order belongs to a translation unit, including in macro expansions.
@@ -76,12 +70,11 @@ enum class SpliceEdit { kBefore, kAfter, kReplace };
 // function of the recorded spellings and the edit list.
 class ExpansionSplice {
  public:
-  ExpansionSplice(const clang::SourceManager& sm,
-                  clang::CharSourceRange invocation,
-                  llvm::ArrayRef<clang::syntax::Token> tokens)
-      : invocation_(invocation),
-        tokens_{tokens, sm},
-        replaced_(tokens.size()) {}
+  // Start at the outermost invocation and restore its original pragmas
+  // before adding edits into the same slots.
+  static std::optional<ExpansionSplice> Create(const TokenRecording& source,
+                                               clang::SourceLocation loc,
+                                               std::string* why);
 
   const clang::CharSourceRange& invocation() const { return invocation_; }
   bool has_edits() const { return edited_; }
@@ -95,20 +88,18 @@ class ExpansionSplice {
 
   std::string Render() const;
 
-  // Puts `_Pragma("<text>")` back before the first token at or after
-  // `loc`, where the expansion carried it; part of the expansion, not an
-  // edit.
-  void KeepPragma(clang::SourceLocation loc, llvm::StringRef text);
-
  private:
+  ExpansionSplice(const clang::SourceManager& sm,
+                  clang::CharSourceRange invocation,
+                  llvm::ArrayRef<clang::syntax::Token> tokens)
+      : invocation_(invocation),
+        tokens_{tokens, sm},
+        replaced_(tokens.size()) {}
+
+  std::string& Slot(size_t index);
   clang::CharSourceRange invocation_;
   TokenView tokens_;
-  // Most expansions need only a few edits, even for a large body.
-  struct Slot {
-    std::string pragmas;
-    std::string piece;
-  };
-  std::map<size_t, Slot> slots_;
+  std::map<size_t, std::string> slots_;
   llvm::BitVector replaced_;
   bool edited_ = false;
 };

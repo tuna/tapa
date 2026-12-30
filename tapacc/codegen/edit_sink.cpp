@@ -258,7 +258,7 @@ ExpansionSplice* EditSink::MacroSide(clang::SourceLocation loc) {
   const auto it = splices_.lower_bound(key);
   if (it != splices_.end() && it->first == key) return &it->second;
   std::string why;
-  auto splice = recording_.SpliceFor(key, &why);
+  auto splice = ExpansionSplice::Create(recording_, key, &why);
   if (!splice) {
     ReportSpliceReject(loc, why);
     return nullptr;

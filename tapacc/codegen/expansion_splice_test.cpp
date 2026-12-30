@@ -112,7 +112,8 @@ TEST(ExpansionSplice, OutermostInvocationOfNestedMacroIsTheUserOne) {
   const bool parsed =
       RunLoop([](const auto& task, const auto& loop, const auto& recording) {
         std::string why;
-        auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+        auto splice =
+            ExpansionSplice::Create(recording, loop.getBeginLoc(), &why);
         ASSERT_TRUE(splice) << why;
         EXPECT_TRUE(splice->invocation().getBegin().isFileID());
         EXPECT_EQ(Spelling(task, *splice), "FOR_EACH(fifo)");
@@ -129,7 +130,7 @@ TEST(ExpansionSplice, TokenSlotEditsRenderDeterministically) {
         ASSERT_NE(loop.getBody(), nullptr);
         const auto body = loop.getBody()->getBeginLoc();
         std::string why;
-        auto splice = recording.SpliceFor(body, &why);
+        auto splice = ExpansionSplice::Create(recording, body, &why);
         ASSERT_TRUE(splice) << why;
         ASSERT_TRUE(
             splice->Apply(SpliceEdit::kBefore, body, "_Pragma(\"one\")", &why))
@@ -181,7 +182,8 @@ TEST(ExpansionSplice, AnchorsOutsideTheInvocationAreRejected) {
       [](const auto& task, const auto& loop, const auto& recording) {
         // The enclosing function begins and ends outside the invocation.
         std::string why;
-        auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+        auto splice =
+            ExpansionSplice::Create(recording, loop.getBeginLoc(), &why);
         ASSERT_TRUE(splice) << why;
         EXPECT_FALSE(
             splice->Apply(SpliceEdit::kBefore, task.getBeginLoc(), "x", &why));
@@ -223,7 +225,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
         const auto callee = invoke->getExprLoc();
         ASSERT_TRUE(callee.isMacroID());
         std::string why;
-        auto splice = recording.SpliceFor(callee, &why);
+        auto splice = ExpansionSplice::Create(recording, callee, &why);
         ASSERT_TRUE(splice) << why;
         EXPECT_EQ(Spelling(task, *splice), "INVOKE_CONSUME(q, c, n)");
         ASSERT_TRUE(
@@ -243,7 +245,7 @@ void Top(tapa::mmap<const float> a, tapa::mmap<float> c,
 TEST(ExpansionSplice, RenderIsIdenticalAcrossParsesOfOneHeader) {
   const auto check = [](const auto&, const auto& loop, const auto& recording) {
     std::string why;
-    auto splice = recording.SpliceFor(loop.getBeginLoc(), &why);
+    auto splice = ExpansionSplice::Create(recording, loop.getBeginLoc(), &why);
     ASSERT_TRUE(splice) << why;
     EXPECT_EQ(splice->Render(), kForEachExpansion);
   };

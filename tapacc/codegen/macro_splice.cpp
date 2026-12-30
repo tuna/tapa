@@ -44,21 +44,15 @@ bool ExpansionSplice::Apply(SpliceEdit edit, clang::SourceRange range,
     return false;
   }
   replaced_.set(*first, *end);
-  auto& piece = slots_[*first].piece;
-  if (!piece.empty() && piece.back() != '\n') piece += ' ';
-  piece += text;
+  if (!text.empty()) Slot(*first) += text;
   edited_ = true;
   return true;
 }
 
-void ExpansionSplice::KeepPragma(clang::SourceLocation loc,
-                                 llvm::StringRef text) {
-  std::string literal;
-  for (const char c : text) {
-    if (c == '"' || c == '\\') literal += '\\';
-    literal += c;
-  }
-  slots_[tokens_.SlotAt(loc)].pragmas += "_Pragma(\"" + literal + "\") ";
+std::string& ExpansionSplice::Slot(size_t index) {
+  auto& piece = slots_[index];
+  if (!piece.empty() && piece.back() != '\n') piece += ' ';
+  return piece;
 }
 
 std::string ExpansionSplice::Render() const {
@@ -66,11 +60,9 @@ std::string ExpansionSplice::Render() const {
   auto slot = slots_.begin();
   for (size_t i = 0; i <= tokens_.size(); ++i) {
     if (slot != slots_.end() && slot->first == i) {
-      const auto& [pragmas, piece] = (slot++)->second;
-      out += pragmas;
+      const auto& piece = (slot++)->second;
       out += piece;
-      if (!piece.empty() && piece.back() != ' ' && piece.back() != '\n')
-        out += ' ';
+      if (piece.back() != ' ' && piece.back() != '\n') out += ' ';
     }
     if (i == tokens_.size() || replaced_[i]) continue;
     out += tokens_[i].text(tokens_.sm);
@@ -82,11 +74,11 @@ std::string ExpansionSplice::Render() const {
 
 // ── The TU's splices ──────────────────────────────────────────────────────
 
-std::optional<ExpansionSplice> TokenRecording::SpliceFor(
-    clang::SourceLocation loc, std::string* why) const {
-  const auto& sm = tokens.sourceManager();
+std::optional<ExpansionSplice> ExpansionSplice::Create(
+    const TokenRecording& source, clang::SourceLocation loc, std::string* why) {
+  const auto& sm = source.tokens.sourceManager();
   const auto key = sm.getExpansionLoc(loc);
-  const auto expansion = ExpansionAt(key);
+  const auto expansion = source.ExpansionAt(key);
   if (!expansion || expansion->Expanded.empty()) {
     *why = "the token stream records no expansion for its invocation";
     return std::nullopt;
@@ -95,14 +87,20 @@ std::optional<ExpansionSplice> TokenRecording::SpliceFor(
       key, expansion->Spelled.back().location());
   ExpansionSplice splice(sm, invocation, expansion->Expanded);
   for (const auto& [site, pragma] :
-       llvm::make_range(pragmas.equal_range(key))) {
+       llvm::make_range(source.pragmas.equal_range(key))) {
     if (!pragma.text) {
       *why =
           "its expansion carries a _Pragma that a rendered expansion "
           "cannot reproduce";
       return std::nullopt;
     }
-    splice.KeepPragma(pragma.loc, *pragma.text);
+    auto& piece = splice.Slot(splice.tokens_.SlotAt(pragma.loc));
+    piece += "_Pragma(\"";
+    for (const char c : *pragma.text) {
+      if (c == '"' || c == '\\') piece += '\\';
+      piece += c;
+    }
+    piece += "\")";
   }
   return splice;
 }
