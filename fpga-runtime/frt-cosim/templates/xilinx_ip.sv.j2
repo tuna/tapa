@@ -1,20 +1,29 @@
-{%- macro pipeline(data, result, valid) -%}
-integer i;
+{%- macro pipeline(output, data, result, valid) -%}
+{% if latency == 0 -%}
+assign m_axis_{{ output }}_tdata = {{ result }};
+assign m_axis_{{ output }}_tvalid = {{ valid }};
+{%- else -%}
+reg [{{ width - 1 }}:0] {{ data }} [0:{{ latency - 1 }}];
+reg [{{ latency - 1 }}:0] valid_pipe{% if let IpKind::UnsignedDivider { .. } = kind %} = '0{% endif %};
 
-always @(posedge aclk) begin
-    if (aclken) begin
-        {{ data }}[0] <= {{ result }};
-        valid_pipe[0] <= {{ valid }};
-        for (i = 1; i < {{ latency }}; i = i + 1) begin
-            {{ data }}[i] <= {{ data }}[i-1];
-            valid_pipe[i] <= valid_pipe[i-1];
-        end
+always @(posedge aclk) if (aclken) begin
+    {{ data }}[0] <= {{ result }};
+    valid_pipe[0] <= {{ valid }};
+    for (int i = 1; i < {{ latency }}; ++i) begin
+        {{ data }}[i] <= {{ data }}[i-1];
+        valid_pipe[i] <= valid_pipe[i-1];
     end
 end
+
+assign m_axis_{{ output }}_tdata = {{ data }}[{{ latency - 1 }}];
+assign m_axis_{{ output }}_tvalid = valid_pipe[{{ latency - 1 }}];
+{%- endif %}
 {%- endmacro -%}
 `timescale 1ns/1ps
 
 module {{ module }} (
+    input  wire aclk,
+    input  wire aclken,
 {%- match kind %}
 {%- when IpKind::FloatingPoint with (op) %}
 {%- let (suffix, bits, inputs) = op.signature(*width) -%}
@@ -29,8 +38,6 @@ module {{ module }} (
 {%- let valid -%}
     {% for pin in inputs %}s_axis_{{ pin }}_tvalid{% if !loop.last %} & {% endif %}{% endfor %}{% if both %} & s_axis_operation_tvalid{% endif %}
 {%- endlet %}
-    input  wire        aclk,
-    input  wire        aclken,
 {%- for pin in inputs %}
     input  wire        s_axis_{{ pin }}_tvalid,
     input  wire [{{ bits - 1 }}:0] s_axis_{{ pin }}_tdata,
@@ -49,24 +56,11 @@ import "DPI-C" function {{ ty }} fp{{ width }}_{{ suffix }}({% for pin in inputs
 import "DPI-C" function {{ ty }} fp{{ width }}_sub(input {{ ty }} a, input {{ ty }} b);
 {%- endif %}
 
-{% if latency == 0 -%}
-assign m_axis_result_tdata = {{ result }};
-assign m_axis_result_tvalid = {{ valid }};
-{%- else -%}
-reg [{{ width - 1 }}:0] pipe [0:{{ latency - 1 }}];
-reg [{{ latency - 1 }}:0]  valid_pipe;
-
-{{ pipeline("pipe", result, valid) }}
-
-assign m_axis_result_tdata  = pipe[{{ latency - 1 }}];
-assign m_axis_result_tvalid = valid_pipe[{{ latency - 1 }}];
-{%- endif %}
+{{ pipeline("result", "pipe", result, valid) }}
 {%- when IpKind::UnsignedDivider {quotient, divisor} %}
 {%- let q = quotient.next_multiple_of(8) %}
 {%- let r = divisor.next_multiple_of(8) %}
 {%- let calc = q.max(*r) %}
-    input  wire                    aclk,
-    input  wire                    aclken,
     input  wire                    s_axis_dividend_tvalid,
     input  wire [{{ q - 1 }}:0] s_axis_dividend_tdata,
     input  wire                    s_axis_divisor_tvalid,
@@ -81,12 +75,7 @@ wire [{{ calc - 1 }}:0] divisor = {{ calc }}'(s_axis_divisor_tdata[{{ divisor - 
 wire [{{ q - 1 }}:0] quotient = {{ q }}'(dividend / divisor);
 wire [{{ r - 1 }}:0] remainder = {{ r }}'(dividend % divisor);
 wire [DATA_WIDTH-1:0] result = {quotient, remainder};
-reg [DATA_WIDTH-1:0] data_pipe [0:{{ latency - 1 }}];
-reg [{{ latency - 1 }}:0] valid_pipe = '0;
-{{ pipeline("data_pipe", "result", "s_axis_dividend_tvalid & s_axis_divisor_tvalid") }}
-
-assign m_axis_dout_tdata = data_pipe[{{ latency - 1 }}];
-assign m_axis_dout_tvalid = valid_pipe[{{ latency - 1 }}];
+{{ pipeline("dout", "data_pipe", "result", "s_axis_dividend_tvalid & s_axis_divisor_tvalid") }}
 {%- endmatch %}
 
 endmodule{{ "\n" }}
