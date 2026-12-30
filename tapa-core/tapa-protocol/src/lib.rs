@@ -650,8 +650,7 @@ struct InputNames<'a> {
 
 impl InputNames<'_> {
     fn candidate(&mut self, name: &str, count: usize) -> &mut String {
-        self.spelling.clear();
-        self.spelling.push_str(name);
+        name.clone_into(&mut self.spelling);
         self.spelling.extend(std::iter::repeat_n("_r", count));
         &mut self.spelling
     }
@@ -949,11 +948,15 @@ impl<'a> HlsPins<'a> {
         // Each occupied slot points to its next candidate. Advance it on
         // each visit because that candidate is now taken or will be claimed.
         let mut taken = HashMap::with_capacity(self.scalars.len() + 2 * self.memories.len());
-        let mut claim = |name: &str| {
-            let mut stem = name.to_ascii_lowercase();
-            stem.truncate(stem.trim_end_matches("_r").len());
+        let mut claim = |name: &'a str| {
+            let mut stem = Cow::Borrowed(name.trim_end_matches("_r"));
+            if stem.bytes().any(|b| b.is_ascii_uppercase()) {
+                let key = stem.to_mut();
+                key.make_ascii_lowercase();
+                key.truncate(key.trim_end_matches("_r").len());
+            }
             let start = (name.len() - stem.len()) / 2;
-            let mut key = (stem.into_boxed_str(), start);
+            let mut key = (stem, start);
             while let Some(next) = taken.get_mut(&key) {
                 key.1 = *next;
                 *next += 1;
