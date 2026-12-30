@@ -293,6 +293,7 @@ TEST(Merge, HeaderTaskSightedByBothTusMerges) {
   EXPECT_EQ(m.GraphTasks().size(), 2u);
   ASSERT_EQ(m.files.count("shared.h"), 1u);
   EXPECT_THAT(m.files.at("shared.h"), HasSubstr("out.write(in.read())"));
+  EXPECT_THAT(m.files.at("shared.h"), HasSubstr("defined(TAPA_TASK_OWNER_H)"));
 
   // Identical source text can expand to a different port. The HLS body
   // must refer to the same parameter in every translation unit.
@@ -725,16 +726,20 @@ TEST(Merge, TopNotFoundListsEveryTu) {
 }
 
 TEST(Merge, HeaderTopSightedBySeveralTusIsOneDefinition) {
-  // The top defined in a header both TUs include: one definition site, one
-  // merged task (the header dedupe case applied to the top).
-  const std::string header =
-      "void Leaf(tapa::istream<float>& in, tapa::ostream<float>& out) {}\n" +
-      ForwardStreams("Leaf");
+  // HLS links both sources. The top and the wrapper emitted after it
+  // each need a single definition even though both see the same header.
+  const auto header =
+      std::string(kPassTemplate) + "inline " + ForwardStreams("Pass<float>");
   const std::string tu = "#include \"shared.h\"\n";
-  const TreePipelineRun m = RunTwoTus(tu, tu, "Top", header);
-  EXPECT_TRUE(m.ok);
-  EXPECT_TRUE(m.builder.errors().empty());
+  const auto m = RunTwoTus(tu, tu, "Top", header);
+  ASSERT_TRUE(m.ok);
   EXPECT_EQ(m.GraphTasks().size(), 2u);
+  constexpr char owner[] = "TAPA_TASK_OWNER_Top";
+  EXPECT_THAT(m.files.at("a.cpp"), HasSubstr(owner));
+  EXPECT_THAT(m.files.at("b.cpp"), Not(HasSubstr(owner)));
+  const auto& shared = m.files.at("shared.h");
+  EXPECT_NE(shared.find(owner), shared.rfind(owner));
+  EXPECT_THAT(shared, Not(HasSubstr("inline void Top")));
 }
 
 TEST(Merge, DistinctTopDefinitionsAreAnError) {

@@ -111,9 +111,11 @@ headers normally and list only the translation units.
 
 ### How the two synthesis paths find definitions
 
-HLS compiles the rewritten sources together. When several sources include
-the same generated AI Engine memory mover, HLS builds the mover from just
-the first of those sources. This gives its top function a single definition.
+HLS compiles the rewritten sources together so that helpers can live in
+separate files. Only the first source containing a shared PL task or
+generated entry wrapper provides its definition. When several sources
+include the same generated AI Engine memory mover, HLS builds the mover
+from just the first of those sources.
 
 Each AI Engine kernel includes one translation unit. For a task or explicit
 specialization (`template <>`), it includes the first source that defines

@@ -336,7 +336,6 @@ bool Backend::RewriteTaskFunc(EditSink& edits) const {
     sink.Append("}\n");
     edits.ReplaceText(body->getSourceRange(), sink.Str());
   }
-  if (task_.target == SynthTarget::HLS) RemoveInline(func, edits);
   return keep;
 }
 

@@ -1,4 +1,5 @@
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -505,10 +506,13 @@ constexpr char kExternOpen[] = "extern \"C\" {\n\n";
 constexpr char kExternClose[] = "\n\n}  // extern \"C\"\n";
 
 std::string GuardOpening(llvm::ArrayRef<std::string> defines,
-                         bool first = true) {
-  if (first && defines.size() == 1) return "#ifdef " + defines.front() + "\n";
-  return (first ? "#if defined(" : "#elif defined(") +
-         llvm::join(defines, ") || defined(") + ")\n";
+                         const std::string& owner = {}, bool first = true) {
+  if (first && owner.empty() && defines.size() == 1)
+    return "#ifdef " + defines.front() + "\n";
+  auto condition = "defined(" + llvm::join(defines, ") || defined(") + ")";
+  if (!owner.empty())
+    condition = "defined(" + owner + ") && (" + condition + ")";
+  return (first ? "#if " : "#elif ") + condition + "\n";
 }
 
 std::string GuardClosing(const std::string& fallback) {
@@ -518,7 +522,8 @@ std::string GuardClosing(const std::string& fallback) {
 template <typename Variants, typename Rewrite>
 void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
                    clang::SourceRange definition, const Variants& variants,
-                   const Rewrite& rewrite, const TaskDecl* task = nullptr) {
+                   const Rewrite& rewrite, const TaskDecl* task = nullptr,
+                   const std::string& owner = {}) {
   // Rewrite the entire spelled range once, including a macro spelling the
   // body. Each variant and the stub compose their own edits independently.
   const auto source = edits.SpelledRange(definition);
@@ -539,7 +544,7 @@ void GuardVariants(EditSink& edits, llvm::ArrayRef<EditSink::Replacement> attrs,
       fallback = std::move(text);
       continue;
     }
-    guarded += GuardOpening(defines, guarded.empty());
+    guarded += GuardOpening(defines, owner, guarded.empty());
     guarded += text + "\n";
   }
   guarded += GuardClosing(fallback);
@@ -582,7 +587,21 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
   // Close each declaration before anything inserted at the next token,
   // even when hardware names place adjacent functions in reverse order.
   std::map<clang::SourceLocation, std::string> tails;
-  const auto guard_task = [&](const TaskDecl& model, const auto& variants) {
+  // HLS links every source to keep out-of-line helpers visible. A
+  // shared task or wrapper nevertheless needs one physical definition.
+  std::set<std::string> owners;
+  const auto owner_guard = [&](const Function& task) {
+    if (!task.shared || task.pattern) return std::string();
+    auto guard = GuardDefine("TAPA_TASK_OWNER_", task.name);
+    if (task.tu == &tu.unit) owners.insert(guard);
+    return guard;
+  };
+  const auto guard_task = [&](const TaskDecl& model, const auto& variants,
+                              const Function& task) {
+    const auto owner =
+        task.target == SynthTarget::HLS || task.HasPlKernelVariant()
+            ? owner_guard(task)
+            : std::string();
     const auto& name = model.signature.name;
     const auto definition = DeclarationRange(model.def, edits);
     // A macro may spell the body, but a macro spelling the whole definition
@@ -608,11 +627,13 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
         sink.Describe("signature of task '" + name + "'");
       else
         CleanSignature(task.def, sink, &task);
+      // A wrapper can call the fallback declaration from another source.
+      if (target == SynthTarget::HLS) RemoveInline(task.def, sink);
       backend.RewriteSignature(sink, definition.getBegin());
       if (single) {
         const auto stub = CaptureStub(task, definition.getBegin(), sink);
         sink.Describe("definition of task '" + name + "'");
-        auto open = GuardOpening(variants.begin()->second);
+        auto open = GuardOpening(variants.begin()->second, owner);
         auto close = GuardClosing(stub);
         // Keep C linkage on the definition and on its fallback declaration.
         if (task.signature.host_kernel) {
@@ -632,7 +653,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       LowerBody(task.def, target, sink, keep, mixed);
     };
     if (single) return rewrite(model.target, edits);
-    GuardVariants(edits, attrs, definition, variants, rewrite, &model);
+    GuardVariants(edits, attrs, definition, variants, rewrite, &model, owner);
   };
 
   // Own the whole redeclaration chain once, including in a TU that
@@ -676,7 +697,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     // An AI Engine top with frame rings also has a host-facing PL kernel.
     if (model.signature.HasPlKernelVariant())
       variants.emplace_back(SynthTarget::HLS, PlKernelGuardDefine(name));
-    guard_task(model, variants);
+    guard_task(model, variants, source->task);
   }
 
   // A helper and a task can share an unqualified name. Only the
@@ -693,7 +714,7 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
                            variants ? task->target : SynthTarget::HLS};
       const bool defined = func->isThisDeclarationADefinition();
       if (variants && defined && task->level == TaskLevel::kLower) {
-        guard_task(model, *variants);
+        guard_task(model, *variants, *task);
         continue;
       }
       // An upper specialization keeps its portable signature. Its
@@ -739,10 +760,10 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
 
   // A wrapper shares its invoker's end. Keep it outside that guard.
   const auto emit_after = [&](const clang::FunctionDecl* after,
-                              const std::string& name,
-                              const std::string& code) {
+                              const std::string& name, const std::string& code,
+                              const std::string& owner = {}) {
     tails[after->getEndLoc()] +=
-        "\n#ifdef " + TaskGuardDefine(name) + "\n" + code + "#endif\n";
+        "\n" + GuardOpening(TaskGuardDefine(name), owner) + code + "#endif\n";
   };
   for (const auto* source : tu.outputs) {
     const auto& task = source->task;
@@ -753,13 +774,20 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     if (const auto* invoker = tu.Definition(*task.invoker))
       emit_after(
           invoker->decl, task.name,
-          Backend({task, source->decl, invoker->decl}).GenerateWrapper());
+          Backend({task, source->decl, invoker->decl}).GenerateWrapper(),
+          task.target == SynthTarget::HLS ? owner_guard(*task.invoker) : "");
   }
   for (const auto& site : tu.mover_sites)
     for (bool writes : {false, true})
       if (const auto* mover = site.formal.UsedMover(writes))
         emit_after(site.after, mover->name,
                    GenerateMover(*mover, writes, site));
+  if (!owners.empty()) {
+    const auto& sm = edits.getSourceMgr();
+    edits.InsertTextBefore(
+        sm.getLocForStartOfFile(sm.getMainFileID()),
+        "#define " + llvm::join(owners, "\n#define ") + "\n");
+  }
   for (const auto& [loc, text] : tails) {
     if (loc.isMacroID()) {
       edits.InsertTextAfterToken(loc, text);
