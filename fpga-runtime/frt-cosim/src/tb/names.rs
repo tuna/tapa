@@ -10,13 +10,7 @@ pub(super) fn testbench(spec: &KernelSpec, native: bool) -> String {
         top = top.trim_start_matches('_');
     }
     let mut name = format!("tb_{top}");
-    for path in &spec.verilog_files {
-        if !crate::has_ext(path, &["v", "sv", "vh", "svh"], true) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
+    for text in super::sources(spec) {
         if text.contains(&name) {
             let names =
                 tapa_protocol::verilog::words(&text).map(|(word, _)| word.trim_start_matches('\\'));

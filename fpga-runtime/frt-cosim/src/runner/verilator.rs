@@ -272,7 +272,7 @@ fn num_cpus_str() -> String {
 }
 
 fn protected(source: &Path) -> bool {
-    std::fs::read_to_string(source).is_ok_and(|src| {
+    crate::read_rtl(source).is_ok_and(|src| {
         let mut tokens = declaration_words(&src).peekable();
         while let Some(word) = tokens.next() {
             if word == "`pragma" && tokens.peek() == Some(&"protect") {

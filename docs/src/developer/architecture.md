@@ -1681,6 +1681,10 @@ generated C++ when a module or include is missing. FRT builds and runs
 in a fresh directory with its own testbench so neither Verilator nor
 Make can use files left by another design. Both backends pass the RTL
 files in archive order so macros and packages can precede their users.
+Both inspect HDL declarations even when comments contain non-UTF-8 bytes.
+ROM data files are separate from those declarations. XSim setup restores
+the implicit wire default between sources unless a file starts with
+`default_nettype`. It keeps the source bytes after the directive.
 
 Use `SimRunner::prepare` for setup only. To run a simulation, call
 `SimRunner::spawn` directly with the work directory. It builds the

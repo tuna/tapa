@@ -78,6 +78,13 @@ impl Pin<'_> {
     }
 }
 
+fn sources(spec: &KernelSpec) -> impl Iterator<Item = String> + '_ {
+    spec.verilog_files
+        .iter()
+        .filter(|path| !crate::has_ext(path, &["dat"], true))
+        .filter_map(|path| crate::read_rtl(path).ok())
+}
+
 /// Inspect only the DUT, once, for both simulation backends. HLS writes
 /// both ANSI headers and old-style direction declarations after the header.
 #[derive(Default)]
@@ -90,12 +97,7 @@ struct Dut<'src> {
 
 impl<'src> Dut<'src> {
     fn read(spec: &KernelSpec) -> String {
-        Self::find(
-            spec.verilog_files
-                .iter()
-                .filter_map(|path| std::fs::read_to_string(path).ok()),
-            &spec.top_name,
-        )
+        Self::find(sources(spec), &spec.top_name)
     }
 
     fn find(files: impl IntoIterator<Item = String>, top: &str) -> String {
@@ -313,7 +315,7 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     let files = spec.verilog_files.iter().filter_map(|path| {
         let name = std::path::Path::new(tapa_protocol::control_file(path)?);
         Some(
-            std::fs::read_to_string(path)
+            crate::read_rtl(path)
                 .map(|text| (name, text))
                 .map_err(CosimError::from),
         )
@@ -974,7 +976,7 @@ mod tests {
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             rtl.path(),
-            "module Top(output m_axi_gmem_ARADDR, input [31:0] rx_TDATA, RX_TDATA,
+            b"// caf\xe9\nmodule Top(output m_axi_gmem_ARADDR, input [31:0] rx_TDATA, RX_TDATA,
                         left_TDATA, right_TDATA, output [31:0] sink_TDATA); endmodule",
         )
         .unwrap();

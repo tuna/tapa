@@ -3,7 +3,7 @@ use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::xsim::{self, XsimOptions};
-use std::io::Read as _;
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use which::which;
 
@@ -20,7 +20,11 @@ impl SimRunner for XsimRunner {
             .as_deref()
             .or(spec.part_num.as_deref())
             .unwrap_or("xc7a100tcsg324-1");
-        apply_default_nettype_wire(spec)?;
+        for file in &spec.verilog_files {
+            if crate::has_ext(file, &["v", "sv"], false) {
+                reset_nettype(file)?;
+            }
+        }
         std::fs::write(xsim::tb_path(spec, tb_dir), xsim::render_tb(spec, ctx)?)?;
         std::fs::write(
             tb_dir.join("run_cosim.tcl"),
@@ -47,23 +51,28 @@ impl SimRunner for XsimRunner {
     }
 }
 
-fn apply_default_nettype_wire(spec: &KernelSpec) -> Result<()> {
-    const PREFIX: &[u8] = b"`default_nettype";
-    for file in &spec.verilog_files {
-        if !crate::has_ext(file, &["v", "sv"], false) {
-            continue;
-        }
-        // Read only enough bytes to check for the prefix, avoiding a full
-        // read_to_string when the directive is already present.
-        {
-            let mut f = std::fs::File::open(file)?;
-            let mut buf = [0u8; PREFIX.len()];
-            if f.read(&mut buf)? == PREFIX.len() && buf == *PREFIX {
-                continue;
-            }
-        }
-        let content = std::fs::read_to_string(file)?;
-        std::fs::write(file, format!("`default_nettype wire\n{content}"))?;
+// xvlog carries default_nettype across files in a group. Keep the
+// original bytes, including comments outside UTF-8.
+fn reset_nettype(file: &Path) -> Result<()> {
+    let mut source = BufReader::new(std::fs::File::open(file)?);
+    if !source.fill_buf()?.starts_with(b"`default_nettype") {
+        let mut bytes = b"`default_nettype wire\n".to_vec();
+        source.read_to_end(&mut bytes)?;
+        std::fs::write(file, bytes)?;
     }
     Ok(())
+}
+
+#[test]
+fn setup_preserves_source_bytes_and_resets_implicit_nets_once() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let rtl = b"// caf\xe9\nmodule extra; endmodule\n";
+    std::fs::write(file.path(), rtl).unwrap();
+    reset_nettype(file.path()).unwrap();
+    reset_nettype(file.path()).unwrap();
+    let bytes = std::fs::read(file.path()).unwrap();
+    assert_eq!(
+        bytes.strip_prefix(b"`default_nettype wire\n"),
+        Some(rtl.as_slice())
+    );
 }
