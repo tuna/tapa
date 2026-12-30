@@ -176,6 +176,11 @@ order. `LpSolution::value` returns `Some` for a reported value, including
 zero. An incumbent must supply every model column exactly once. Unknown
 columns fail even when the solver reports no incumbent.
 
+Placement reads one region per vertex in graph order. A multilevel run
+keeps the selected rows to constrain refinement. The final pass records
+each selected slot and sums resources for placed instances. Co-located
+instances share a vertex and therefore a slot.
+
 Floorplanning borrows the checkpoint graph or the PL part of a mixed
 design and shares one flat projection and one set of parsed HLS modules
 across candidates. For implementation, `dse::implementation_candidates`

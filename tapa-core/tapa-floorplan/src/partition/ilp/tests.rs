@@ -6,7 +6,7 @@ use crate::device::model::{test_grid, DeviceAnchor, DEFAULT_USAGE_LIMIT};
 use crate::device::select_device;
 use crate::graph::fixtures::{design, logic_area, stream_graph, stream_nets, vadd_graph};
 use crate::partition::cut::find_cuts_for_regions;
-use crate::solver::fixtures::{solution, uniform};
+use crate::solver::fixtures::{solution, uniform, Answer};
 use crate::solver::model::ConstraintDef;
 use crate::solver::{LpSolution, SolveOpts, VarKind};
 use crate::ExactInt;
@@ -532,23 +532,17 @@ fn multilevel_infeasible_refinement_reuses_the_flat_atomic_formulation() {
 fn readback_rejects_missing_and_fractional_assignments() {
     let graph = vadd_floor_graph();
     let device = select_device("u280", None).expect("u280");
-    let regions = [Coor::slot(0, 0), Coor::slot(1, 0)];
-    let mut budgets = region_capacities(device, &regions).expect("budgets");
-    derate(&mut budgets, DEFAULT_USAGE_LIMIT, None);
-    let model = FloorplanModel::build(&graph, device, &mut budgets, None, &[]).expect("model");
-
-    let fractional = model.x.iter().flat_map(|row| row.vars()).map(|_| 0.5);
-    for invalid in [
-        solution(LpStatus::Optimal, 0.0, []),
-        solution(LpStatus::Optimal, 0.0, fractional),
-    ] {
-        assert!(
-            matches!(
-                model.read_back(&graph, &budgets, &invalid),
-                Err(IlpError::InvalidSolution(_))
-            ),
-            "accepted {invalid:?}"
-        );
+    for strategy in [Flat, MultiLevel] {
+        for (invalid, detail) in [
+            (Answer::Empty(LpStatus::Optimal), "omitted"),
+            (Answer::Uniform(0.5), "not binary"),
+        ] {
+            let result = place(&graph, device, strategy, ORDINARY, &invalid);
+            assert!(
+                matches!(&result, Err(IlpError::InvalidSolution(error)) if error.contains(detail)),
+                "{result:?}"
+            );
+        }
     }
 }
 

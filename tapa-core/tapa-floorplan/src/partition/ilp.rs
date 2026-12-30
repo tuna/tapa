@@ -30,9 +30,7 @@ use crate::partition::cut::{self, Cut};
 use crate::plan::PreparedPlan;
 use crate::route::paths::Cell;
 use crate::solver::assign::ChoiceRow;
-use crate::solver::{
-    Comparison, LinExpr, LpModel, LpSolution, LpStatus, LpVar, Solver, SolverError,
-};
+use crate::solver::{Comparison, LinExpr, LpModel, LpStatus, LpVar, Solver, SolverError};
 use crate::{ExactDseResourceCaps, ExactInt};
 
 /// The retry envelope for partitioning.
@@ -287,7 +285,11 @@ impl PreparedPlan<'_> {
         let rows = if multilevel {
             let (parents, first) = run(&row_regions(self.device), None, limits)?;
             limits = &limits[first..];
-            Some(parents)
+            let mut rows = Vec::with_capacity(self.graph.vertices.len());
+            for region in parents {
+                rows.push(region?);
+            }
+            Some(rows)
         } else {
             None
         };
@@ -297,10 +299,27 @@ impl PreparedPlan<'_> {
             Err(error) if rows.is_some() && error.rejects_placement() => run(&slots, None, limits)?,
             result => result?,
         };
-        complete_assignment(&self.graph, &assignment)
+        let mut regions = Vec::with_capacity(self.graph.vertices.len());
+        let mut slot_usage = BTreeMap::<Cell, Area>::new();
+        for (vertex, slot) in self.graph.vertices.iter().zip(assignment) {
+            let slot = slot?;
+            let cell = slot.atomic_slot().expect("atomic placement candidate");
+            regions.push(cell);
+            if vertex.materialize {
+                let entry = slot_usage.entry(cell).or_default();
+                *entry = entry.checked_add(vertex.area).ok_or_else(|| {
+                    IlpError::InvalidSolution(format!("resource accounting overflows in `{slot}`"))
+                })?;
+            }
+        }
+        Ok(Assignment {
+            regions,
+            slot_usage,
+        })
     }
 
-    /// Return the refined placement and the first feasible rung.
+    /// Read one choice per vertex in order. Only the row pass needs to
+    /// retain the selected regions for the next iteration.
     fn iteration(
         &self,
         regions: &[Coor],
@@ -308,7 +327,7 @@ impl PreparedPlan<'_> {
         ladder: &[f64],
         block_limit: Option<f64>,
         solver: &dyn Solver,
-    ) -> Result<(Vec<Coor>, usize), IlpError> {
+    ) -> Result<(impl Iterator<Item = Result<Coor, IlpError>> + '_, usize), IlpError> {
         let cuts = cut::find_cuts(&self.borders, regions);
         let mut budgets = region_capacities(self.device, regions)?;
         let probe = |usage_limit| {
@@ -341,7 +360,18 @@ impl PreparedPlan<'_> {
             primary,
             &model.x,
         )?;
-        Ok((model.read_back(&self.graph, &budgets, &solution)?, high))
+        let assignments = self
+            .graph
+            .vertices
+            .iter()
+            .enumerate()
+            .map(move |(vi, vertex)| {
+                let selected = model.x[vi].read(&solution).map_err(|error| {
+                    IlpError::InvalidSolution(format!("{error} for vertex `{}`", vertex.name))
+                })?;
+                Ok(budgets[model.domains[vi][selected]].region)
+            });
+        Ok((assignments, high))
     }
 }
 
@@ -483,35 +513,6 @@ fn derate(budgets: &mut [RegionBudget], logic: f64, block: Option<f64>) {
     }
 }
 
-fn complete_assignment(graph: &FloorGraph, placements: &[Coor]) -> Result<Assignment, IlpError> {
-    debug_assert_eq!(
-        graph.vertices.len(),
-        placements.len(),
-        "readback assigns every graph vertex"
-    );
-    let mut regions = Vec::with_capacity(placements.len());
-    let mut slot_usage: BTreeMap<Cell, Area> = BTreeMap::new();
-    for (vertex, slot) in graph.vertices.iter().zip(placements) {
-        let Some(cell) = slot.atomic_slot() else {
-            return Err(IlpError::InvalidSolution(format!(
-                "vertex `{}` remained in non-atomic region `{slot}`",
-                vertex.name
-            )));
-        };
-        regions.push(cell);
-        if vertex.materialize {
-            let entry = slot_usage.entry(cell).or_default();
-            *entry = entry.checked_add(vertex.area).ok_or_else(|| {
-                IlpError::InvalidSolution(format!("resource accounting overflows in `{slot}`"))
-            })?;
-        }
-    }
-    Ok(Assignment {
-        regions,
-        slot_usage,
-    })
-}
-
 /// A built iteration's LP plus sparse assignment-variable handles.
 struct FloorplanModel {
     lp: LpModel,
@@ -601,24 +602,6 @@ impl FloorplanModel {
         }
         emit_capacity_rows(&mut lp, budgets, wires);
         Ok(Self { lp, x, domains })
-    }
-
-    fn read_back(
-        &self,
-        graph: &FloorGraph,
-        budgets: &[RegionBudget],
-        solution: &LpSolution,
-    ) -> Result<Vec<Coor>, IlpError> {
-        let mut assignments = Vec::with_capacity(graph.vertices.len());
-
-        for (vi, vertex) in graph.vertices.iter().enumerate() {
-            let selected = self.x[vi].read(solution).map_err(|error| {
-                IlpError::InvalidSolution(format!("{error} for vertex `{}`", vertex.name))
-            })?;
-            assignments.push(budgets[self.domains[vi][selected]].region);
-        }
-
-        Ok(assignments)
     }
 }
 

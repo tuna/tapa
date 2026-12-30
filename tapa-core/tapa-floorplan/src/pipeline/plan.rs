@@ -161,12 +161,6 @@ pub(crate) fn route_assignment(
 ) -> Result<Vec<PipelineRoute>, PipelineError> {
     let regions = &assignment.regions;
     let usage = &mut assignment.slot_usage;
-    if regions.len() != graph.vertices.len() {
-        return Err(accounting_error(
-            "placement",
-            "every graph vertex needs exactly one slot",
-        ));
-    }
     let bodies = |path: &[Cell]| pipeline_reg_cells(path, scheme);
     let (crossings, paths) = {
         let (nets, crossings) = cross_slot_nets(graph, regions);
