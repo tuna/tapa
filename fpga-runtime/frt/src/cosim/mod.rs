@@ -85,8 +85,7 @@ impl CosimDevice {
         let (ctx, rings, runner) = if env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM) {
             (resume_context(&spec, &tb_dir)?, Vec::new(), None)
         } else {
-            let rings = CosimRing::of(&spec, registers)?;
-            let ctx = CosimContext::new(&spec)?;
+            let (ctx, rings) = CosimRing::prepare(&spec, registers)?;
             let runner: Box<dyn SimRunner + Send> = match sim {
                 Simulator::Verilator => Box::new(VerilatorRunner {
                     dpi_lib: dpi_lib_path("verilator")?,
@@ -528,7 +527,7 @@ impl Device for CosimDevice {
             Some((pos, Port::Ring(slot)))
                 if self.runner.is_some() && self.spec.args[pos].is_ring() =>
             {
-                self.rings[slot as usize].bind(shm_path);
+                self.rings[slot as usize].path = Some(shm_path.to_owned());
                 return Ok(());
             }
             Some((pos, Port::Stream)) => {
@@ -585,9 +584,6 @@ impl Device for CosimDevice {
             self.record_launch(SimulationState::Resuming);
             return Ok(());
         };
-        for ring in &self.rings {
-            ring.size(&mut self.ctx)?;
-        }
         self.ctx.prepare_buffers(&self.spec)?;
         if self.setup_only {
             runner.prepare(&self.spec, &self.ctx, &self.tb_dir)?;
@@ -595,12 +591,11 @@ impl Device for CosimDevice {
             self.record_launch(SimulationState::SetupOnly);
             return Ok(());
         }
-        let mut rings = self
-            .rings
-            .iter()
-            .map(|ring| ring.open(&self.ctx))
-            .collect::<Result<Vec<_>>>()?;
+        let mut rings = Vec::with_capacity(self.rings.len());
         if let Some(control) = &self.ctx.control {
+            for ring in &self.rings {
+                rings.push(ring.open(&self.ctx, control)?);
+            }
             RunningRing::activate(&rings, self.ctx.stream_roles()?)?;
             control.reopen();
         }
@@ -722,10 +717,11 @@ mod tests {
     fn device(spec: KernelSpec, sleep_seconds: f32) -> CosimDevice {
         let (tb_dir, temp_tb) = make_tb_dir(None, false).expect("create temp dir");
         let (bindings, registers) = CosimDevice::bindings(&spec).expect("bindings");
+        let (ctx, rings) = CosimRing::prepare(&spec, registers).expect("cosim context");
         CosimDevice {
             bindings,
-            ctx: CosimContext::new(&spec).expect("create cosim context"),
-            rings: CosimRing::of(&spec, registers).expect("ring"),
+            rings,
+            ctx,
             spec,
             runner: Some(Box::new(SleepRunner { sleep_seconds })),
             tb_dir,
@@ -1102,6 +1098,7 @@ mod tests {
             arg.id += 7;
         }
         spec.args.insert(0, mmap(0, "buf0", 32));
+        spec.args[0].port = Some("m_axi_alias".into());
         let mut dev = device(spec, 0.01);
         dev.set_stream_arg(0, "q")
             .expect_err("alias is not the ring");
@@ -1115,6 +1112,15 @@ mod tests {
         }
         assert_eq!(dev.ctx.buffers["buf0"].segment.path(), path);
         assert!(dev.bindings.buffers.is_empty());
+
+        // The ring keeps its two four-word slots, even across launches.
+        dev.setup_only = true;
+        for _ in 0..2 {
+            dev.exec().expect("set up ring");
+            let segment = &dev.ctx.buffers["buf0"].segment;
+            assert_eq!(segment.byte_len(), 2 * 4 * 4);
+            assert_eq!(segment.path(), path);
+        }
     }
 
     #[test]

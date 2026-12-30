@@ -2081,8 +2081,10 @@ An invalid path or a conflict leaves the new queues untouched.
 If a pump fails, polls and waits report an error while the kernel is
 still running or the pump has undelivered output.
 
-Cosimulation owns its pumps for one run and closes the register queues
-before joining them. Only the pump samples the final kernel count in
+Cosimulation reserves the fixed-size ring segments when opening the
+device. Each launch uses those segments with fresh pumps, stream queue
+attachments and counters. The host closes the register queues before
+joining the pumps. Only the pump samples the final kernel count in
 cosimulation, so a pending register reply cannot block host polling.
 Before starting the next simulation, the host discards any pending ring
 register requests and replies from the previous run. This leaves the

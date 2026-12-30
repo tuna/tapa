@@ -48,60 +48,50 @@ pub(super) struct CosimRing {
     name: String,
     layout: RingLayout,
     /// The host queue bound to it.
-    path: Option<String>,
+    pub(super) path: Option<String>,
 }
 
 impl CosimRing {
-    /// The rings of `spec`, each at its memory argument, with its registers
-    /// at the offsets the control slave gives them.
-    pub(super) fn of(spec: &KernelSpec, registers: &[[ArgSpec; 3]]) -> Result<Vec<Self>> {
-        spec.ring_ports()
-            .zip(registers)
-            .map(|((arg, ring), [host, kernel, _])| {
-                let offset = |arg: &ArgSpec| {
-                    arg.decoded_offset()
-                        .ok_or_else(|| missing(&arg.name, "control register"))
-                };
-                Ok(Self {
-                    name: arg.name.clone(),
-                    layout: RingLayout::new(arg, ring, offset(host)?, offset(kernel)?)?,
-                    path: None,
-                })
+    /// Reserve each ring's fixed-size segment when binding its registers.
+    /// Later launches start fresh pumps and counters on the same storage.
+    pub(super) fn prepare(
+        spec: &KernelSpec,
+        registers: &[[ArgSpec; 3]],
+    ) -> Result<(CosimContext, Vec<Self>)> {
+        let offset = |arg: &ArgSpec| {
+            arg.decoded_offset().ok_or_else(|| {
+                FrtError::MetadataParse(format!("the ring `{}` has no control register", arg.name))
             })
-            .collect()
-    }
-
-    pub(super) fn bind(&mut self, path: &str) {
-        self.path = Some(path.to_owned());
-    }
-
-    /// Sizes the ring's segment, before the simulation opens it.
-    pub(super) fn size(&self, ctx: &mut CosimContext) -> Result<()> {
-        ctx.resize_buffer(&self.name, self.layout.ring_bytes())?;
-        Ok(())
+        };
+        let mut rings = Vec::with_capacity(spec.rings.len());
+        for ((arg, ring), [host, kernel, _]) in spec.ring_ports().zip(registers) {
+            rings.push(Self {
+                name: arg.name.clone(),
+                layout: RingLayout::new(arg, ring, offset(host)?, offset(kernel)?)?,
+                path: None,
+            });
+        }
+        let mut ctx = CosimContext::new(spec)?;
+        for ring in &rings {
+            ctx.resize_buffer(&ring.name, ring.layout.ring_bytes())?;
+        }
+        Ok((ctx, rings))
     }
 
     /// Bind the pump to the segment and queue of this simulation.
-    pub(super) fn open(&self, ctx: &CosimContext) -> Result<RunningRing> {
+    pub(super) fn open(&self, ctx: &CosimContext, control: &Arc<Control>) -> Result<RunningRing> {
         let path = self.path.as_deref().ok_or_else(|| {
             FrtError::MetadataParse(format!(
                 "the stream argument {} (`{}`) was never bound",
                 self.layout.index, self.name
             ))
         })?;
-        let control = ctx
-            .control
-            .clone()
-            .ok_or_else(|| missing(&self.name, "control queue"))?;
-        let buffer = ctx
-            .buffers
-            .get(&self.name)
-            .ok_or_else(|| missing(&self.name, "segment"))?;
+        let segment = &ctx.buffers[&self.name].segment;
         let access = Access {
-            control,
+            control: Arc::clone(control),
             final_count: OnceLock::new(),
         };
-        let memory = RingMapping::new(buffer.segment.shared_ptr(), buffer.segment.byte_len());
+        let memory = RingMapping::new(segment.shared_ptr(), segment.byte_len());
         // SAFETY: the simulation owns the segment until the pump joins.
         // Control-register handoffs grant one slot at a time.
         let ring = unsafe { Ring::new(self.layout.clone(), self.name.clone(), 0, access, memory) };
@@ -119,8 +109,4 @@ impl RunningRing {
         self.pump.layout.input
             || self.pump.access.final_count.get() == Some(&self.pump.host_frames())
     }
-}
-
-fn missing(name: &str, what: &str) -> FrtError {
-    FrtError::MetadataParse(format!("the ring `{name}` has no {what}"))
 }
