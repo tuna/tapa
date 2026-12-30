@@ -7,7 +7,7 @@
 //! - At the end of every invocation ([`finish`]) the cached result is
 //!   read; if it names a release newer than this binary, a warning is
 //!   printed as the last line of output.
-//! - When the cache is older than [`CHECK_INTERVAL_SECS`], [`finish`]
+//! - When the cache is older than `CHECK_INTERVAL_SECS`, [`finish`]
 //!   stamps it and spawns a detached `tapa update-check` child that
 //!   fetches the latest release tag and rewrites the cache. The parent
 //!   never waits for the child, so a check failure (offline, rate

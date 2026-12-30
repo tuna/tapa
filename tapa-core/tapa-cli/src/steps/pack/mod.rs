@@ -1,8 +1,8 @@
 //! `tapa pack` orchestration.
 //!
 //! Resumes the synthesis checkpoint, projects the top task's external
-//! ports into a [`PackageXoInputs`] block, and drives
-//! `tapa_xilinx::pack_xo` against `<work_dir>/rtl` to produce the
+//! ports into [`tapa_xilinx::PackageXoInputs`] and drives
+//! [`tapa_xilinx::pack_xo`] against `<work_dir>/rtl` to produce the
 //! `.xo`. One optional overlay is applied around the core pack:
 //! `--custom-rtl <PATH>` (may repeat) validates user-supplied Verilog
 //! files against the generated shells in `<work_dir>/template/` and copies them into

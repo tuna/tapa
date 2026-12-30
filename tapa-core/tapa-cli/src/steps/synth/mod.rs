@@ -112,7 +112,7 @@ pub struct SynthArgs {
     #[arg(long, requires = "skip_hls_based_on_mtime")]
     pub require_hls_cache: bool,
 
-    /// Use hand-authored test fixtures staged under hls/<task> instead of HLS.
+    /// Use hand-authored test fixtures staged under `hls/<task>` instead of HLS.
     /// Reports must match the requested part and clock. Clears prior cache settings.
     #[arg(long, conflicts_with = "skip_hls_based_on_mtime")]
     pub hls_fixtures: bool,
