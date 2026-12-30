@@ -877,6 +877,13 @@ values, arithmetic and bitwise operations with builtins, bit selection
 complements), conversions (`to_int64`, `to_uint64`, `to_float`, `to_double`,
 implicit `RetType`) and `reverse()`.
 
+Unscoped enums in integer and fixed-point arithmetic use the same
+integer overloads as Vitis. For example, an enum with underlying type
+`unsigned char` contributes eight unsigned bits and an ordinary enum
+whose values fit in `int` contributes an `int`. Character types without
+their own overload, such as `char16_t`, also undergo integral promotion.
+Use an explicit conversion for a scoped enum.
+
 In software simulation with the default rounding mode, `to_float()` and
 `to_double()` round all the declared bits directly to the requested
 precision, with ties to even. An implicit integer conversion through

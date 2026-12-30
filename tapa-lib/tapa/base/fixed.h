@@ -187,7 +187,7 @@ class fixed_base {
   fixed_base(internal::raw_tag, const raw_type& raw) : V(raw) {}
 
   template <typename T,
-            std::enable_if_t<internal::is_builtin_int<T>::value, int> = 0>
+            std::enable_if_t<internal::integer_input<T>::value, int> = 0>
   fixed_base(T x) {  // NOLINT(google-explicit-constructor)
     assign_raw(internal::integer_operand<T>(x));
   }
@@ -416,7 +416,7 @@ TAPA_FIXED_BINARY(*, auto, true) {
 // The quotient retains the dividend's fractional bits. A negative
 // fractional width in the divisor moves the binary point instead of
 // shifting the dividend right and losing low bits.
-TAPA_FIXED_BINARY(/, auto, !internal::is_builtin_int<T>::value) {
+TAPA_FIXED_BINARY(/, auto, !internal::integer_input<T>::value) {
   constexpr int f1 = W1 - I1;
   constexpr int f2 = W2 - I2;
   // HLS promotes the scaled raw dividend and the original divisor before
@@ -434,7 +434,7 @@ inline auto operator-(const fixed_base<W, I, S, Q, O, N>& x) {
 // were the divisor. The raw quotient converts to that type, so
 // `1 / fixed<12, 6>(0.25)` is a `fixed<13, 7>`, holding 4.
 template <int W, int I, bool S, q_mode Q, o_mode O, int N, typename T,
-          std::enable_if_t<internal::is_builtin_int<T>::value, int> = 0>
+          std::enable_if_t<internal::integer_input<T>::value, int> = 0>
 inline auto operator/(T lhs, const fixed_base<W, I, S, Q, O, N>& rhs) {
   const auto dividend = internal::as_fixed(lhs);
   return decltype(rhs / dividend)(dividend / rhs);

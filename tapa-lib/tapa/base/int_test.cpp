@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace {
 
@@ -55,6 +56,14 @@ TEST(IntTest, MixedSignednessWidens) {
   tapa::i<8> b = -1;
   auto c = a + b;  // i<10>
   EXPECT_EQ(c, 99);
+
+  enum Lane : unsigned char { kLane = 2 };
+  enum Offset { kOffset = 3 };
+  auto high = tapa::u<68>(1) << 66;
+  static_assert(std::is_same_v<decltype(kLane + high), tapa::u<69>>);
+  static_assert(std::is_same_v<decltype(high + kOffset), tapa::i<70>>);
+  static_assert(std::is_same_v<decltype(a + u'x'), tapa::i<33>>);
+  EXPECT_EQ((kLane + high) >> 66, 1);
 }
 
 TEST(IntTest, MinusIsAlwaysSigned) {

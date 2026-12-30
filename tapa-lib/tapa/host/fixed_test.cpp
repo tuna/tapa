@@ -278,6 +278,10 @@ TEST(FixedTest, TextIsTheVendors) {
 
 // Assignment applies the destination format and returns the destination.
 TEST(FixedTest, AssignsFromNativeValues) {
+  enum Mask : unsigned long long { kBits = (1ULL << 54) + 3 };
+  fixed<64, 64> mask = kBits;
+  EXPECT_EQ(mask.V.to_uint64(), (1ULL << 54) + 3);
+
   ufixed<16, 8> a = 1.5;
   a = 0;
   EXPECT_TRUE(a.is_zero());

@@ -270,11 +270,16 @@ template <typename T>
 using vendor_fixed =
     vendor_bits<decltype(std::declval<const T&>().to_ap_int_base())>;
 
-// __int128 is an extension type: is_integral is false for it, yet it must
-// mix like any builtin integer (native arithmetic would silently lose the
-// high limbs).
+// Arithmetic also accepts unscoped enums. Keep their own storage and
+// wire types separate from the integer operand chosen by Vitis.
 template <typename T>
-using enable_if_integral = std::enable_if_t<is_builtin_int<T>::value>;
+using integer_input =
+    std::conditional_t<std::is_enum<T>::value, std::is_convertible<T, int>,
+                       is_builtin_int<T>>;
+template <typename E>
+using fixed_enum = decltype(E{0});
+template <typename T>
+using enable_if_integral = std::enable_if_t<integer_input<T>::value>;
 template <typename T>
 using enable_if_floating =
     typename std::enable_if<std::is_floating_point<T>::value>::type;
@@ -286,12 +291,29 @@ template <typename T, typename = void>
 struct to_base {};
 template <typename T>
 struct to_base<T, enable_if_integral<T>> {
-  // In strict C++ mode some standard libraries omit both numeric_limits
-  // and the signedness traits for __int128. Use the compiler's own values.
+  // Older hosts promote even fixed enum bytes to int. C++17 direct
+  // list initialization identifies their declared type unambiguously.
+  using U =
+      typename std::conditional_t<std::is_enum<T>::value &&
+                                      supports<T, fixed_enum>,
+                                  std::underlying_type<T>, std::decay<T>>::type;
+  // Vitis overloads ordinary integers. Only these narrow types can
+  // win over their integral promotion.
+  using P = std::common_type_t<U, int>;
+  static P select(P);
+  static bool select(bool);
+  static char select(char);
+  static signed char select(signed char);
+  static unsigned char select(unsigned char);
+  static short select(short);
+  static unsigned short select(unsigned short);
+  using native = decltype(select(U{}));
+
+  // Strict C++ libraries can omit signedness traits for __int128.
   static constexpr int width =
-      std::is_same<T, bool>::value ? 1 : sizeof(T) * CHAR_BIT;
-  using type =
-      std::conditional_t<(static_cast<T>(-1) < T{}), i<width>, u<width>>;
+      std::is_same<native, bool>::value ? 1 : sizeof(native) * CHAR_BIT;
+  using type = std::conditional_t<(static_cast<native>(-1) < native{}),
+                                  i<width>, u<width>>;
   using declared = type;
 };
 template <int W, bool S>
@@ -362,10 +384,9 @@ class int_base {
   int_base() = default;
   int_base(const int_base&) = default;
 
-  template <typename T, typename = typename std::enable_if<
-                            std::is_integral<T>::value>::type>
+  template <typename T, typename = internal::enable_if_integral<T>>
   int_base(T x) {
-    set_int(x);
+    set_int(static_cast<typename internal::to_base<T>::native>(x));
   }
   int_base(float x) : int_base(static_cast<double>(x)) {}
   int_base(double x) {
@@ -1051,7 +1072,7 @@ struct mixed_result {
   // A native dividend gets the reverse operation's type. For example,
   // 1000 / i<8>(3) is an i<9> holding -179 after truncation.
   using dividend =
-      std::conditional_t<is_builtin_int<std::remove_cv_t<T>>::value, rhs, lhs>;
+      std::conditional_t<integer_input<std::remove_cv_t<T>>::value, rhs, lhs>;
 };
 
 }  // namespace internal
