@@ -6,6 +6,7 @@ use crate::context::CliContext;
 use crate::error::{CliError, Result};
 use clap::Parser;
 use std::path::{Path, PathBuf};
+use tapa_ir::vbin::ShellType;
 use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
@@ -238,7 +239,7 @@ pub(crate) enum PlBackend {
         versal: bool,
     },
     Slash {
-        platform: &'static tapa_xilinx::SlashPlatform,
+        platform: ShellType,
         slashkit: String,
         vivado: String,
     },
@@ -339,7 +340,7 @@ impl PlTarget {
                 slashkit,
                 vivado,
             } => Ok(LinkPlan::Slash(SlashLinkJob {
-                platform,
+                platform: *platform,
                 package,
                 config: config.ok_or_else(|| {
                     CliError::InvalidArg("SLASH link requires `--connectivity <config.cfg>`".into())
@@ -397,21 +398,22 @@ fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) ->
     ))
 }
 
-pub(crate) fn slash_platform(state: &WorkState) -> Result<&'static tapa_xilinx::SlashPlatform> {
+pub(crate) fn slash_platform(state: &WorkState) -> Result<ShellType> {
     let platform = state
         .flow
         .platform
         .as_deref()
-        .and_then(tapa_xilinx::find_slash_platform)
+        .and_then(ShellType::from_platform)
         .ok_or_else(|| {
             CliError::InvalidArg(
                 "SLASH requires a known shell platform; rerun `tapa synth --platform`".into(),
             )
         })?;
-    if state.flow.part_num.as_deref() != Some(platform.part_num) {
+    if state.flow.part_num.as_deref() != Some(ShellType::PART_NUM) {
         return Err(CliError::InvalidArg(format!(
             "SLASH platform {} requires part {}",
-            platform.name, platform.part_num
+            platform.platform_name(),
+            ShellType::PART_NUM
         )));
     }
     Ok(platform)
@@ -554,11 +556,12 @@ mod tests {
 
     #[test]
     fn slash_profiles_agree_with_floorplan_interfaces_and_reach_link_jobs() {
-        for platform in tapa_xilinx::SLASH_PLATFORMS {
-            let device =
-                tapa_floorplan::device::select_device(platform.part_num, Some(platform.shell))
-                    .expect("table");
-            for (kind, count) in [("HBM", platform.hbm_ports), ("DDR", platform.ddr_ports)] {
+        for platform in ShellType::ALL {
+            let name = platform.platform_name();
+            assert_eq!(ShellType::from_platform(name), Some(platform));
+            let device = tapa_floorplan::device::select_device(ShellType::PART_NUM, Some(platform))
+                .expect("table");
+            for (kind, count) in [("HBM", ShellType::HBM_PORTS), ("DDR", platform.ddr_ports())] {
                 for index in 0..count {
                     assert_eq!(
                         device.slots_with_tag(&format!("{kind}[{index}]")).count(),
@@ -571,7 +574,7 @@ mod tests {
                 );
             }
             let mut state = state(Target::XilinxSlash);
-            state.flow.platform = Some(platform.name.into());
+            state.flow.platform = Some(name.into());
             let plan = plan_link(&args("Top.zip", "Top.vbin"), Path::new("/work"), &state)
                 .expect("link plan");
             let LinkPlan::Slash(job) = plan else {

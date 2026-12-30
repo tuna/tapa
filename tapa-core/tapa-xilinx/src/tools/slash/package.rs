@@ -178,7 +178,7 @@ mod tests {
             config,
             &top,
             &ports,
-            crate::find_slash_platform("slash_v80_service").expect("service"),
+            tapa_ir::vbin::ShellType::Service,
             Some(300_000_000),
         )
         .expect("real config matches real typed ports");

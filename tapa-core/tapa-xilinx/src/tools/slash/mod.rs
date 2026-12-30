@@ -6,7 +6,7 @@ mod vbin;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::ser::{SerializeMap as _, Serializer as _};
-use tapa_ir::vbin::Platform;
+use tapa_ir::vbin::{Platform, ShellType};
 
 use super::{remove_stale_output, stage_file, validate_input, LinkFiles, LinkOutput, RoutedTiming};
 use crate::error::{Result, XilinxError};
@@ -44,7 +44,7 @@ impl SlashLinkMode {
 
 #[derive(Debug)]
 pub struct SlashLinkJob {
-    pub platform: &'static crate::SlashPlatform,
+    pub platform: ShellType,
     pub package: Utf8PathBuf,
     pub config: Utf8PathBuf,
     pub output: Utf8PathBuf,
@@ -228,11 +228,12 @@ fn validate_vbin(job: &SlashLinkJob, output: &Utf8Path) -> Result<u64> {
             job.mode.system_map_platform(),
         )));
     }
-    let shell = system_map.shell.as_ref();
-    if shell != job.platform.shell {
+    if system_map.shell != job.platform {
         return Err(slash_error(format!(
             "SLASH vbin has ShellType `{}`, expected `{}` for `{}`",
-            shell, job.platform.shell, job.platform.name,
+            system_map.shell.as_ref(),
+            job.platform.as_ref(),
+            job.platform.platform_name(),
         )));
     }
     Ok(system_map.clock_hz)
@@ -386,8 +387,8 @@ fn stage_metrics(
     let mut bytes = Vec::new();
     let mut writer = serde_json::Serializer::pretty(&mut bytes);
     let mut metrics = writer.serialize_map(None)?;
-    metrics.serialize_entry("platform", job.platform.name)?;
-    metrics.serialize_entry("shell_type", job.platform.shell)?;
+    metrics.serialize_entry("platform", job.platform.platform_name())?;
+    metrics.serialize_entry("shell_type", &job.platform)?;
     metrics.serialize_entry("requested_mhz", &job.target_mhz)?;
     metrics.serialize_entry("recorded_mhz", &recorded_mhz)?;
     if let Some((routed, fixed_wns_ns)) = timing {
@@ -449,13 +450,9 @@ mod tests {
         assert!(placement.ends_with(include_str!("control_replication.tcl")));
     }
 
-    fn service() -> &'static crate::SlashPlatform {
-        crate::find_slash_platform("slash_v80_service").expect("service")
-    }
-
     fn job(root: &Utf8Path, mode: SlashLinkMode) -> SlashLinkJob {
         SlashLinkJob {
-            platform: service(),
+            platform: ShellType::Service,
             package: fixture("vadd-package.zip"),
             config: fixture("vadd-config.cfg"),
             output: root.join(format!("vadd.{}.vbin", mode.slashkit_name())),

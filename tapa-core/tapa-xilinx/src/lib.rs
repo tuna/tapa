@@ -61,7 +61,6 @@ pub use platform::kernel_xml::{
     emit_kernel_xml, emit_slash_hls_data, render_slash_registers, AxiParameters, KernelXmlArgs,
     KernelXmlPort, PortCategory,
 };
-pub use platform::slash::{find_slash_platform, SlashPlatform, SLASH_PLATFORMS};
 pub use runtime::config::RemoteConfig;
 pub use runtime::process::{
     LocalToolRunner, MockToolRunner, ToolInvocation, ToolOutput, ToolRunner,

@@ -1,8 +1,9 @@
 //! SLASH system map shared by the linker and VRT.
 
-use serde::{de::Error as _, Deserialize, Deserializer};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use strum::{AsRefStr, EnumString};
 
 /// One SLASH kernel and its validated control-register layout.
 #[derive(Debug, Deserialize)]
@@ -17,15 +18,17 @@ pub struct SystemMap {
     pub kernel: Kernel,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::Display)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, EnumString, strum::Display)]
 pub enum Platform {
     Hardware,
     Simulation,
     Emulation,
 }
 
-/// Shell identity in the VBIN and the required-shell wire value in vrtd.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, strum::AsRefStr)]
+/// A built-in V80 shell, its VBIN identity and its required-shell byte in vrtd.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq, AsRefStr, EnumString,
+)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 #[repr(u8)]
@@ -33,6 +36,34 @@ pub enum ShellType {
     #[default]
     Service = 1,
     Compute = 2,
+}
+
+impl ShellType {
+    pub const ALL: [Self; 2] = [Self::Service, Self::Compute];
+    pub const PART_NUM: &'static str = "xcv80-lsva4737-2MHP-e-S";
+    pub const HBM_PORTS: u32 = 64;
+    /// 300 MHz, measured with `VecAdd` on V80 in Vivado 2025.2.
+    pub const DEFAULT_CLOCK_PERIOD: crate::ClockPeriod = crate::ClockPeriod::from_picoseconds(3330);
+
+    /// The built-in synthesis platform for this shell.
+    pub const fn platform_name(self) -> &'static str {
+        match self {
+            Self::Service => "slash_v80_service",
+            Self::Compute => "slash_v80_compute",
+        }
+    }
+
+    #[must_use]
+    pub fn from_platform(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.platform_name() == name)
+    }
+
+    pub const fn ddr_ports(self) -> u32 {
+        match self {
+            Self::Service => 4,
+            Self::Compute => 12,
+        }
+    }
 }
 
 fn platform<'de, D: Deserializer<'de>>(de: D) -> Result<Platform, D::Error> {

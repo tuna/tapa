@@ -3,9 +3,10 @@
 
 use camino::Utf8Path;
 
+use tapa_ir::vbin::ShellType;
 use tapa_ir::Target;
 use tapa_xilinx::platform::device::resolve_platform_dir;
-use tapa_xilinx::{find_slash_platform, parse_platform_info, DeviceInfo, SLASH_PLATFORMS};
+use tapa_xilinx::{parse_platform_info, DeviceInfo};
 
 use crate::error::{CliError, Result};
 
@@ -43,8 +44,8 @@ pub(super) fn resolve_device_info(
 ) -> Result<(DeviceInfo, Option<bool>)> {
     let part = args.part_num.as_deref();
     let platform = args.platform.as_deref();
-    if let Some(shell) = platform.and_then(find_slash_platform) {
-        let platform = shell.name;
+    if let Some(shell) = platform.and_then(ShellType::from_platform) {
+        let platform = shell.platform_name();
         if target != Target::XilinxSlash {
             return Err(CliError::InvalidArg(format!(
                 "`--platform {platform}` is a SLASH shell, but this work directory \
@@ -52,16 +53,16 @@ pub(super) fn resolve_device_info(
                 target.as_str(),
             )));
         }
-        if let Some(part) = part.filter(|&part| part != shell.part_num) {
+        if let Some(part) = part.filter(|&part| part != ShellType::PART_NUM) {
             return Err(CliError::InvalidArg(format!(
                 "`--part-num {part}` does not match `--platform {platform}`, \
                  which builds part `{}`",
-                shell.part_num,
+                ShellType::PART_NUM,
             )));
         }
         let device = DeviceInfo {
-            part_num: shell.part_num.to_string(),
-            clock_period: args.clock_period.unwrap_or(shell.default_clock_period),
+            part_num: ShellType::PART_NUM.to_string(),
+            clock_period: args.clock_period.unwrap_or(ShellType::DEFAULT_CLOCK_PERIOD),
         };
         return Ok((device, None));
     }
@@ -69,9 +70,9 @@ pub(super) fn resolve_device_info(
         let prefix = platform.map_or_else(String::new, |name| {
             format!("`--platform {name}` is not a SLASH shell; ")
         });
-        let shells = SLASH_PLATFORMS
+        let shells = ShellType::ALL
             .iter()
-            .map(|shell| format!("`--platform {}`", shell.name))
+            .map(|shell| format!("`--platform {}`", shell.platform_name()))
             .collect::<Vec<_>>()
             .join(" or ");
         return Err(CliError::InvalidArg(format!(

@@ -262,6 +262,10 @@ Other parts in these families can match by family. For an unknown
 family the planner reports `no floorplan device table matches ...`.
 A different platform on the same part still has a different shell, so
 TAPA rejects it with `platform ... does not match floorplan device platform ...`.
+The planner compares the platform directory name with the table entry,
+treating dots and colons as underscores. It uses the same spelling to
+select the V80 table. SLASH synthesis and linking still require the exact
+built-in platform name.
 This table limits floorplanning. Other stages support parts available
 to the corresponding synthesis tools.
 

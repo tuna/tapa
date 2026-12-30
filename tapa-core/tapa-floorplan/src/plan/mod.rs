@@ -211,17 +211,7 @@ pub fn prepare_plan(
     width: &crate::StreamDataWidth<'_>,
 ) -> Result<PreparedPlan<'static>, PlanError> {
     options.validate()?;
-    // Resolve a named SLASH shell. Other platforms keep the part-only
-    // default (service on V80).
-    let part = state.flow.part_num.as_deref().ok_or(PlanError::NoPartNum)?;
-    let shell = state
-        .flow
-        .platform
-        .as_deref()
-        .filter(|platform| platform.starts_with("slash_"))
-        .map(|platform| platform.strip_prefix("slash_v80_").unwrap_or(platform));
-    let device = select_device(part, shell)?;
-    validate_platform(state, device, !inputs.memory.is_empty())?;
+    let device = plan_device(state, !inputs.memory.is_empty())?;
     let mut banks = BTreeMap::new();
     for bank in inputs.memory.iter().map(|interface| interface.bank) {
         let Entry::Vacant(entry) = banks.entry(bank) else {
@@ -282,38 +272,34 @@ fn select_control_anchor(
     }
 }
 
-/// Check the recorded platform against the shell the device table was built
-/// from. Another shell is rejected whatever the design binds, since the
-/// table's slots and pblocks describe its own shell only. Without a recorded
-/// platform the plan stays part-only, unless the design binds memory, whose
-/// bank locations belong to the table's shell.
-fn validate_platform(
-    state: &WorkState,
-    device: &Device,
-    has_memory: bool,
-) -> Result<(), PlanError> {
+/// Select and check the same platform spelling. The slots and memory banks
+/// belong to one shell, even when two tables share a part number.
+fn plan_device(state: &WorkState, has_memory: bool) -> Result<&'static Device, PlanError> {
+    let part = state.flow.part_num.as_deref().ok_or(PlanError::NoPartNum)?;
+    let name = state.flow.platform.as_deref().map(|platform| {
+        Path::new(platform)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(platform)
+            .replace([':', '.'], "_")
+    });
+    let shell = name
+        .as_deref()
+        .and_then(tapa_ir::vbin::ShellType::from_platform);
+    let device = select_device(part, shell)?;
     let Some(expected) = device.platform_name.as_deref() else {
-        return Ok(());
+        return Ok(device);
     };
-    let Some(platform) = state.flow.platform.as_deref() else {
-        if has_memory {
-            return Err(PlanError::PlatformRequired {
-                expected: expected.to_string(),
-            });
-        }
-        return Ok(());
-    };
-    let basename = Path::new(platform)
-        .file_name()
-        .map_or(platform, |name| name.to_str().unwrap_or(platform));
-    let normalized = basename.replace([':', '.'], "_");
-    if normalized != expected {
-        return Err(PlanError::PlatformMismatch {
-            platform: platform.to_string(),
-            expected: expected.to_string(),
-        });
+    match state.flow.platform.as_deref() {
+        Some(platform) if name.as_deref() != Some(expected) => Err(PlanError::PlatformMismatch {
+            platform: platform.into(),
+            expected: expected.into(),
+        }),
+        None if has_memory => Err(PlanError::PlatformRequired {
+            expected: expected.into(),
+        }),
+        _ => Ok(device),
     }
-    Ok(())
 }
 
 /// Render a persisted floorplan, selecting the device from the result.
@@ -648,19 +634,20 @@ mod tests {
     fn a_plan_requires_the_table_platform_it_records() {
         let mut state = state_for(fixtures::design("T", &[]), Target::XilinxVitis);
         let device = select_device("u280", None).expect("u280");
+        state.flow.part_num = Some(device.part_num.clone());
 
         assert!(matches!(
-            validate_platform(&state, device, true),
+            plan_device(&state, true),
             Err(PlanError::PlatformRequired { .. })
         ));
-        validate_platform(&state, device, false).expect("without a platform, part-only");
+        plan_device(&state, false).expect("without a platform, part-only");
 
         // The table's slots belong to its shell, so another shell is
         // rejected even for a design that binds no memory.
         state.flow.platform = Some("/opt/xilinx/platforms/xilinx_u280_xdma_201920_3".to_string());
         for has_memory in [true, false] {
             assert!(matches!(
-                validate_platform(&state, device, has_memory),
+                plan_device(&state, has_memory),
                 Err(PlanError::PlatformMismatch { .. })
             ));
         }
@@ -669,8 +656,17 @@ mod tests {
             .platform_name
             .as_ref()
             .map(|name| format!("/opt/xilinx/platforms/{name}"));
-        validate_platform(&state, device, true).expect("matching platform");
-        validate_platform(&state, device, false).expect("matching platform");
+        plan_device(&state, true).expect("matching platform");
+        plan_device(&state, false).expect("matching platform");
+        state.flow.part_num = Some("v80".into());
+        for platform in [
+            "slash_v80_compute",
+            "/opt/slash_v80_compute",
+            "slash:v80:compute",
+        ] {
+            state.flow.platform = Some(platform.into());
+            assert_eq!(plan_device(&state, true).unwrap().key, "v80_compute");
+        }
     }
 
     #[test]

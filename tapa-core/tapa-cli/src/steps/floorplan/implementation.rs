@@ -70,7 +70,7 @@ pub(super) fn validate_target(state: &WorkState, args: &super::FloorplanArgs) ->
 
     let target = PlTarget::resolve(state, &args.programs, target_mhz, args.vivado_threads)?;
     let shell = match &target.backend {
-        PlBackend::Slash { platform, .. } => Some(platform.shell),
+        PlBackend::Slash { platform, .. } => Some(*platform),
         PlBackend::Vitis { .. } => None,
     };
     select_device(part_num, shell).map_err(|error| CliError::Floorplan(error.to_string()))?;
@@ -949,7 +949,7 @@ ap_clk              0.400        0.000
         ));
         let target = PlTarget {
             backend: PlBackend::Slash {
-                platform: tapa_xilinx::find_slash_platform("slash_v80_service").expect("SLASH"),
+                platform: tapa_ir::vbin::ShellType::Service,
                 slashkit: "slashkit".into(),
                 vivado: "vivado".into(),
             },
@@ -1138,12 +1138,12 @@ ap_clk              0.400        0.000
             panic!("expected SLASH")
         };
         assert_eq!((&*slashkit, &*vivado), ("slash-custom", "vivado-custom"));
-        assert_eq!(platform.name, "slash_v80_service");
+        assert_eq!(platform.platform_name(), "slash_v80_service");
         assert_eq!(target.target_mhz, 300);
         state.flow.platform = Some("slash_v80_compute".into());
         let target = validate_target(&state, &args).expect("compute DSE target");
         assert!(
-            matches!(target.backend, PlBackend::Slash{platform,..} if platform.name=="slash_v80_compute")
+            matches!(target.backend, PlBackend::Slash{platform,..} if platform.platform_name()=="slash_v80_compute")
         );
         assert_eq!(target.target_mhz, 300);
     }

@@ -209,6 +209,12 @@ Candidate workers and the final RTL render read the same helper modules,
 IP generators and data. The input table owns these copies until staging
 finishes.
 
+Use `tapa_ir::vbin::ShellType` for the V80 shell at synthesis, placement,
+link and runtime. The two variants share a part, default clock and HBM
+count. Each has its own platform name and DDR count. The floorplanner
+normalizes the recorded platform name once for both device selection and
+validation. The SLASH tools require the exact built-in platform name.
+
 A SLASH sweep stamps the cosimulation ports once. Each candidate borrows
 this checkpoint and its own placement to write the ZIP's `tapa.json`
 with the same serializer as the work directory.

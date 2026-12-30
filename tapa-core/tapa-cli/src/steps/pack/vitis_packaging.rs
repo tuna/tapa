@@ -4,6 +4,7 @@
 use camino::Utf8PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use tapa_ir::vbin::ShellType;
 use tapa_ir::{AiePartition, ClockPeriod, Design, FloorplanResult, Graph, Target, WorkState};
 use tapa_rtl::module::identifier;
 use tapa_rtl::VerilogModule;
@@ -157,7 +158,7 @@ fn with_package_inputs<T>(
 /// logical names, including array indices, for the planner.
 pub fn slash_bindings(
     text: &str,
-    platform: &tapa_xilinx::SlashPlatform,
+    platform: ShellType,
     work: &Path,
     design: &Design,
     interfaces: &[tapa_ir::AxiBus],

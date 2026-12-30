@@ -5,6 +5,7 @@
 //! a device is a new `*.json` plus one `TABLES` entry.
 
 use std::sync::OnceLock;
+use tapa_ir::vbin::ShellType;
 
 use crate::device::model::{Device, DeviceValidationError};
 
@@ -106,32 +107,36 @@ fn part_family(part: &str) -> &str {
 /// `compute` shell overrides the selection for V80 parts only.
 ///
 /// The result borrows a validated catalog entry. Clone it to customize a table.
-pub fn select_device(part_num: &str, shell: Option<&str>) -> Result<&'static Device, SelectError> {
+pub fn select_device(
+    part_num: &str,
+    shell: Option<ShellType>,
+) -> Result<&'static Device, SelectError> {
     let devices = all_devices()?;
-    let find = |name: &str| {
-        let query = name.trim();
-        devices
-            .iter()
-            .find(|d| matches_part(d, query))
-            .ok_or_else(|| SelectError::UnknownPart {
-                query: name.to_owned(),
-                known: devices
-                    .iter()
-                    .map(|d| d.key.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            })
+    let query = part_num.trim();
+    let device = devices
+        .iter()
+        .find(|d| matches_part(d, query))
+        .ok_or_else(|| SelectError::UnknownPart {
+            query: part_num.into(),
+            known: devices
+                .iter()
+                .map(|d| d.key.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        })?;
+    let Some(shell) = shell else {
+        return Ok(device);
     };
-    let device = find(part_num)?;
-    match (device.key.as_str(), shell) {
-        (_, None) => Ok(device),
-        ("v80_service" | "v80_compute", Some("service")) => find("v80_service"),
-        ("v80_service" | "v80_compute", Some("compute")) => find("v80_compute"),
-        (_, Some(shell)) => Err(SelectError::ShellMismatch {
-            shell: shell.to_owned(),
-            part_num: part_num.to_owned(),
-        }),
-    }
+    devices
+        .iter()
+        .find(|candidate| {
+            candidate.part_num == device.part_num
+                && candidate.platform_name.as_deref() == Some(shell.platform_name())
+        })
+        .ok_or_else(|| SelectError::ShellMismatch {
+            shell: shell.as_ref().into(),
+            part_num: part_num.into(),
+        })
 }
 
 #[cfg(test)]
@@ -187,8 +192,8 @@ mod tests {
     #[test]
     fn same_v80_part_selects_distinct_shells_and_preserves_result_keys() {
         let part = "xcv80-lsva4737-2MHP-e-S";
-        let service = select_device(part, Some("service")).expect("service");
-        let compute = select_device(part, Some("compute")).expect("compute");
+        let service = select_device(part, Some(ShellType::Service)).expect("service");
+        let compute = select_device(part, Some(ShellType::Compute)).expect("compute");
         assert_eq!(service.key, "v80_service");
         assert_eq!(compute.key, "v80_compute");
         for (query, expected) in [
@@ -205,7 +210,7 @@ mod tests {
             );
         }
         assert_eq!(
-            select_device("v80_compute", Some("service")).expect("explicit shell"),
+            select_device("v80_compute", Some(ShellType::Service)).expect("explicit shell"),
             service
         );
         assert_eq!(service.slot(0, 0).expect("SLR0").area.lut, 0);
@@ -214,13 +219,10 @@ mod tests {
             let tag = format!("DDR[{index}]");
             assert_tag(compute, &tag, (0, if index < 3 { 2 } else { 1 }));
         }
-        for (part, shell) in [
-            (part, "unknown"),
-            ("xcu280", "service"),
-            ("xcu280", "compute"),
-        ] {
+        "unknown".parse::<ShellType>().expect_err("invalid shell");
+        for shell in ShellType::ALL {
             assert!(matches!(
-                select_device(part, Some(shell)),
+                select_device("xcu280", Some(shell)),
                 Err(SelectError::ShellMismatch { .. })
             ));
         }

@@ -9,8 +9,8 @@ use tapa_floorplan::device::model::{
     default_resources, Device, DeviceAnchor, DirCaps, PlacementStyle, Slot, UNIT_DIST_X,
     UNIT_DIST_Y,
 };
+use tapa_ir::vbin::ShellType;
 use tapa_ir::Area;
-use tapa_xilinx::SlashPlatform;
 
 use crate::bd::{Bd, Interface, Pins};
 use crate::Result;
@@ -197,7 +197,7 @@ impl Census {
 
     pub fn device(
         &self,
-        platform: &SlashPlatform,
+        platform: ShellType,
         interfaces: &[Interface],
         pblock: &str,
     ) -> Result<Device> {
@@ -250,9 +250,9 @@ impl Census {
             });
         }
         Ok(Device {
-            key: format!("v80_{}", platform.shell),
+            key: format!("v80_{}", platform.as_ref()),
             part_num: self.part.clone(),
-            platform_name: Some(platform.name.to_owned()),
+            platform_name: Some(platform.platform_name().to_owned()),
             rows: u32::try_from(slots.len())?,
             cols: 1,
             placement: PlacementStyle::SlrAssignment,

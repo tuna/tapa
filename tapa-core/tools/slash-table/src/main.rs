@@ -11,18 +11,14 @@ use std::path::{Path, PathBuf};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::Parser;
 use serde::Serialize;
+use tapa_ir::vbin::ShellType;
 use tapa_xilinx::runtime::process::{LocalToolRunner, ToolInvocation, ToolRunner};
-use tapa_xilinx::{SlashPlatform, SLASH_PLATFORMS};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn shells() -> impl TypedValueParser<Value = &'static SlashPlatform> {
-    PossibleValuesParser::new(SLASH_PLATFORMS.iter().map(|p| p.shell)).map(|shell| {
-        SLASH_PLATFORMS
-            .iter()
-            .find(|p| p.shell == shell)
-            .expect("validated shell")
-    })
+fn shells() -> impl TypedValueParser<Value = ShellType> {
+    PossibleValuesParser::new(ShellType::ALL.iter().map(AsRef::as_ref))
+        .map(|name| name.parse().expect("validated shell"))
 }
 
 #[derive(Parser)]
@@ -35,7 +31,7 @@ struct Args {
     #[arg(long)]
     block_design: PathBuf,
     #[arg(long = "shell", value_name = "SHELL", value_parser = shells())]
-    platform: &'static SlashPlatform,
+    platform: ShellType,
     /// New output directory; existing results are never overwritten.
     #[arg(long)]
     output: PathBuf,
@@ -47,7 +43,7 @@ struct Args {
 
 #[derive(Serialize)]
 struct Manifest {
-    shell: &'static str,
+    shell: ShellType,
     checkpoint: PathBuf,
     block_design: PathBuf,
     part_num: String,
@@ -111,7 +107,7 @@ fn run(args: Args) -> Result<()> {
     let device = census.device(args.platform, &interfaces, &args.pblock)?;
     device.validate()?;
     let manifest = Manifest {
-        shell: args.platform.shell,
+        shell: args.platform,
         checkpoint,
         block_design,
         part_num: census.part,

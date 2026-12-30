@@ -8,7 +8,7 @@ use std::ops::Range;
 use tapa_ir::port::is_ascii_identifier;
 use tapa_ir::{MemoryBank, MemoryBindings, MemoryEndpoint};
 
-use crate::SlashPlatform;
+use tapa_ir::vbin::ShellType;
 
 /// Errors produced while extracting memory assignments from a connectivity
 /// configuration.
@@ -212,7 +212,7 @@ pub fn parse_slash_config<'a>(
     input: &'a str,
     top: &str,
     ports: &SlashPorts<'_>,
-    platform: &SlashPlatform,
+    platform: ShellType,
     requested_hz: Option<u64>,
 ) -> Result<(MemoryBindings, Cow<'a, str>), String> {
     let mut clocks = Vec::<Vec<_>>::new();
@@ -238,10 +238,11 @@ pub fn parse_slash_config<'a>(
             let value = value.trim();
             match key.trim() {
                 "shell" => {
-                    if has_shell || value != platform.shell {
+                    if has_shell || value != platform.as_ref() {
                         return Err(format!(
                             "expected at most one `shell={}` for `{}`",
-                            platform.shell, platform.name
+                            platform.as_ref(),
+                            platform.platform_name()
                         ));
                     }
                     has_shell = true;
@@ -281,7 +282,7 @@ pub fn parse_slash_config<'a>(
             .expect("write String");
     }
     if let Some(offset) = header_end.filter(|_| !has_shell) {
-        config.insert_str(offset, &format!("\nshell={}", platform.shell));
+        config.insert_str(offset, &format!("\nshell={}", platform.as_ref()));
     }
     Ok((bindings, Cow::Owned(config)))
 }
@@ -293,7 +294,7 @@ fn slash_bindings(
     instance: &str,
     top: &str,
     ports: &SlashPorts<'_>,
-    platform: &SlashPlatform,
+    platform: ShellType,
 ) -> Result<MemoryBindings, String> {
     let prefix = format!("{instance}.");
     let mut bindings = ParsedBindings::default();
@@ -324,14 +325,15 @@ fn slash_bindings(
     let bindings = MemoryBindings::from_index(bindings);
     for binding in bindings.iter() {
         let available = match binding.bank {
-            MemoryBank::Hbm { index } => index < platform.hbm_ports,
-            MemoryBank::Ddr { index: Some(index) } => index < platform.ddr_ports,
+            MemoryBank::Hbm { index } => index < ShellType::HBM_PORTS,
+            MemoryBank::Ddr { index: Some(index) } => index < platform.ddr_ports(),
             MemoryBank::Ddr { index: None } | MemoryBank::Lpddr {} => false,
         };
         if !available {
             return Err(format!(
                 "{} is not available on {}",
-                binding.bank, platform.name
+                binding.bank,
+                platform.platform_name()
             ));
         }
     }
@@ -431,14 +433,14 @@ mod tests {
         SlashPorts::from([("m_axi_a".into(), vec!["a".into()])])
     }
 
-    fn service() -> &'static SlashPlatform {
-        crate::find_slash_platform("slash_v80_service").expect("service")
-    }
-
     #[test]
     fn slash_shell_selection_and_memory_limits_are_checked_without_floorplanning() {
-        let compute = crate::find_slash_platform("slash_v80_compute").expect("compute");
-        for (platform, target) in [(service(), "DDR3"), (compute, "DDR11"), (compute, "HBM63")] {
+        let compute = ShellType::Compute;
+        for (platform, target) in [
+            (ShellType::Service, "DDR3"),
+            (compute, "DDR11"),
+            (compute, "HBM63"),
+        ] {
             let input = format!(
                 "[connectivity] # shell selection\nnk=Top:1:Top_0\nsp=Top_0.m_axi_a:{target}\n"
             );
@@ -450,7 +452,7 @@ mod tests {
             assert!(
                 prepared.starts_with(&format!(
                     "[connectivity] # shell selection\nshell={}\n",
-                    platform.shell
+                    platform.as_ref()
                 )),
                 "{prepared}"
             );
@@ -458,11 +460,11 @@ mod tests {
                 .expect("prepared config");
         }
         for (platform, entry) in [
-            (service(), "sp=Top_0.m_axi_a:DDR4"),
+            (ShellType::Service, "sp=Top_0.m_axi_a:DDR4"),
             (compute, "sp=Top_0.m_axi_a:DDR12"),
             (compute, "sp=Top_0.m_axi_a:HBM64"),
             (compute, "shell=service"),
-            (service(), "shell=compute"),
+            (ShellType::Service, "shell=compute"),
             (compute, "shell=compute\nshell=compute"),
             (compute, "shell=unknown"),
         ] {
@@ -479,15 +481,16 @@ mod tests {
             input,
             "VecAdd",
             &slash_ports(),
-            service(),
+            ShellType::Service,
             Some(300_000_000),
         )
         .expect("valid SLASH config");
         assert!(prepared.ends_with("[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n"));
         let mut ports = slash_ports();
         ports.get_mut("m_axi_a").unwrap().insert(0, "b".into());
-        let (bindings, _) = parse_slash_config(&prepared, "VecAdd", &ports, service(), None)
-            .expect("typed port resolves");
+        let (bindings, _) =
+            parse_slash_config(&prepared, "VecAdd", &ports, ShellType::Service, None)
+                .expect("typed port resolves");
         let bank = MemoryBank::Hbm { index: 0 };
         assert!(bindings
             .iter()
@@ -503,7 +506,7 @@ mod tests {
             input,
             "Top",
             &SlashPorts::from([("m_axi_arr_0".into(), vec!["arr[0]".into()])]),
-            service(),
+            ShellType::Service,
             None,
         )
         .unwrap_err();
@@ -515,8 +518,14 @@ mod tests {
     fn slash_config_accepts_matching_clock_and_rejects_drift() {
         let input = "[connectivity]\nshell=service\nnk=VecAdd:1:VecAdd_0\n\n[clock]\nkrnl=VecAdd_0\nfreqhz=300000000\n";
         let prepare = |config: &str, hz| {
-            parse_slash_config(config, "VecAdd", &slash_ports(), service(), Some(hz))
-                .map(|(_, text)| text.into_owned())
+            parse_slash_config(
+                config,
+                "VecAdd",
+                &slash_ports(),
+                ShellType::Service,
+                Some(hz),
+            )
+            .map(|(_, text)| text.into_owned())
         };
         assert_eq!(prepare(input, 300_000_000).unwrap(), input);
         prepare(input, 200_000_000).expect_err("different requested clock must fail");

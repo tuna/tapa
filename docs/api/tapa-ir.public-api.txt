@@ -3678,6 +3678,14 @@ pub fn tapa_ir::vbin::Platform::from(T) -> T
 #[repr(u8)] pub enum tapa_ir::vbin::ShellType
 pub tapa_ir::vbin::ShellType::Compute = 2
 pub tapa_ir::vbin::ShellType::Service = 1
+impl tapa_ir::vbin::ShellType
+pub const tapa_ir::vbin::ShellType::ALL: [Self; 2]
+pub const tapa_ir::vbin::ShellType::DEFAULT_CLOCK_PERIOD: tapa_ir::clock::ClockPeriod
+pub const tapa_ir::vbin::ShellType::HBM_PORTS: u32
+pub const tapa_ir::vbin::ShellType::PART_NUM: &'static str
+pub const fn tapa_ir::vbin::ShellType::ddr_ports(self) -> u32
+pub fn tapa_ir::vbin::ShellType::from_platform(&str) -> core::option::Option<Self>
+pub const fn tapa_ir::vbin::ShellType::platform_name(self) -> &'static str
 impl core::clone::Clone for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::clone(&self) -> tapa_ir::vbin::ShellType
 impl core::cmp::Eq for tapa_ir::vbin::ShellType
@@ -3685,12 +3693,20 @@ impl core::cmp::PartialEq for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::eq(&self, &tapa_ir::vbin::ShellType) -> bool
 impl core::convert::AsRef<str> for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::as_ref(&self) -> &str
+impl core::convert::TryFrom<&str> for tapa_ir::vbin::ShellType
+pub type tapa_ir::vbin::ShellType::Error = strum::ParseError
+pub fn tapa_ir::vbin::ShellType::try_from(&str) -> core::result::Result<tapa_ir::vbin::ShellType, <Self as core::convert::TryFrom<&str>>::Error>
 impl core::default::Default for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::default() -> tapa_ir::vbin::ShellType
 impl core::fmt::Debug for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for tapa_ir::vbin::ShellType
 impl core::marker::StructuralPartialEq for tapa_ir::vbin::ShellType
+impl core::str::traits::FromStr for tapa_ir::vbin::ShellType
+pub type tapa_ir::vbin::ShellType::Err = strum::ParseError
+pub fn tapa_ir::vbin::ShellType::from_str(&str) -> core::result::Result<tapa_ir::vbin::ShellType, <Self as core::str::traits::FromStr>::Err>
+impl serde_core::ser::Serialize for tapa_ir::vbin::ShellType
+pub fn tapa_ir::vbin::ShellType::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for tapa_ir::vbin::ShellType
 pub fn tapa_ir::vbin::ShellType::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for tapa_ir::vbin::ShellType
