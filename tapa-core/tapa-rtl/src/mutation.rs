@@ -29,7 +29,7 @@ struct Logic {
 pub struct MutableModule {
     /// Parsed declarations. Use `declarations` to check and append new ones.
     pub inner: VerilogModule,
-    /// Raw body text between port declarations and `endmodule`.
+    /// Editable body text. Storage declared here is checked on emission.
     pub body_text: String,
     preserve_syntax: bool,
     logic: Logic,
@@ -49,7 +49,7 @@ pub struct Declarations<'a> {
     widths: Widths<'a>,
     ports: &'a mut Vec<Port>,
     signals: &'a mut Vec<Signal>,
-    syntax: &'a mut BTreeMap<Box<str>, Option<SignalSyntax>>,
+    syntax: &'a mut BTreeMap<Box<str>, SignalSyntax>,
     logic: &'a mut Logic,
     names: HashMap<Box<str>, Positions>,
 }
@@ -365,10 +365,9 @@ impl MutableModule {
         attribute: Option<&str>,
     ) -> Result<String, BuilderError> {
         self.check_instances()?;
-        if let Some(error) = self.inner.body_conflict(&self.body_text) {
-            return Err(error);
-        }
-        let mut out = crate::emit::declarations(&self.inner, self.preserve_syntax).to_string();
+        let storage = self.inner.port_storage(&self.body_text)?;
+        let mut out =
+            crate::emit::declarations(&self.inner, self.preserve_syntax, storage).to_string();
         let body = self.body_text.trim();
         if !body.is_empty() {
             let _ = writeln!(out, "{body}\n");
@@ -752,6 +751,11 @@ endmodule
             "{rtl}"
         );
         assert!(rtl.contains(body), "{rtl}");
+
+        let mut inserted =
+            mutable("module Stage(output signed [3:0] q,r, output [3:0] s); endmodule");
+        inserted.body_text = body.into();
+        assert_eq!(inserted.emit().unwrap(), rtl);
 
         edit.declarations().require_wire(r"\q", 4).unwrap();
         assert!(matches!(

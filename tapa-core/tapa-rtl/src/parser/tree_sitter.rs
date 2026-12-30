@@ -3,7 +3,8 @@
 //! Provides CST-based extraction for module headers, port declarations,
 //! and parameter declarations.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Display, Write};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -209,12 +210,32 @@ fn port_suffix(name: Node) -> (usize, Node) {
     (unpacked, last)
 }
 
-fn signed_storage<'a>(selected: Node<'a>, src: &'a str) -> HashSet<&'a str> {
+// A non-ANSI port can inherit its sign from a separate storage declaration.
+// Record only the declarations needed for this edit.
+fn body_storage<'a>(
+    selected: Node<'a>,
+    src: &'a str,
+    keep: impl Fn(&str) -> bool,
+) -> HashMap<&'a str, bool> {
     declarations(selected)
-        .filter(|&(_, node)| type_fields(node).any(|t| t.kind() == "signed"))
-        .flat_map(|(_, node)| signal_fields(node, src))
-        .map(|(name, _)| identifier(name))
-        .collect()
+        .filter(|(_, n)| matches!(n.kind(), "net_declaration" | "data_declaration"))
+        .filter(|&(_, node)| {
+            children_of(node).any(|ty| {
+                matches!(ty.kind(), "net_type" | "var")
+                    || (ty.kind() == "data_type_or_implicit"
+                        && matches!(first_token(ty), "logic" | "bit" | "reg"))
+            })
+        })
+        .flat_map(|(_, node)| {
+            let signed = type_fields(node).any(|t| t.kind() == "signed");
+            signal_fields(node, src).map(move |(name, _)| (identifier(name), signed))
+        })
+        .filter(|(name, _)| keep(name))
+        .fold(HashMap::new(), |mut map, (name, sign)| {
+            // Conditional declarations contribute their sign in either order.
+            *map.entry(name).or_default() |= sign;
+            map
+        })
 }
 
 impl SignalSyntax {
@@ -363,12 +384,11 @@ fn signal_fields<'a>(node: Node<'a>, src: &'a str) -> impl Iterator<Item = (&'a 
 
 /// Extract editable wire/reg declarations. Other declarations stay
 /// in the body and can supply storage to a non-ANSI port.
-fn extract_signals<'a>(
-    node: Node<'a>,
+fn extract_signals(
+    node: Node,
     start: usize,
-    src: &'a str,
+    src: &str,
     module: &mut VerilogModule,
-    body_storage: Option<&mut BTreeSet<&'a str>>,
 ) -> Result<(), ParseError> {
     let mut names = signal_fields(node, src).peekable();
     let Some(kind) = signal_kind_of(node) else {
@@ -376,15 +396,6 @@ fn extract_signals<'a>(
             for (name, _) in signal_fields(node, src) {
                 supply_high(module, name);
             }
-        }
-        if let Some(storage) = body_storage.filter(|_| {
-            children_of(node).any(|ty| {
-                matches!(ty.kind(), "net_type" | "var")
-                    || (ty.kind() == "data_type_or_implicit"
-                        && matches!(first_token(ty), "logic" | "bit"))
-            })
-        }) {
-            storage.extend(names.map(|(name, _)| identifier(name)));
         }
         return Ok(());
     };
@@ -399,9 +410,7 @@ fn extract_signals<'a>(
         if assignment.end_byte() <= module.original.body.start {
             let raw = signal_syntax(src, Some(kind), ty.clone(), dimension, name, assignment);
             if raw.is_qualified(src) {
-                module
-                    .signal_syntax
-                    .insert(identifier(name).into(), Some(raw));
+                module.signal_syntax.insert(identifier(name).into(), raw);
             }
         }
     }
@@ -594,16 +603,14 @@ fn new_module(name: &str, ports: Vec<Port>, original: OriginalSource) -> Verilog
     }
 }
 
-fn extract_declarations<'a>(
-    module: Node<'a>,
-    src: &'a str,
+fn extract_declarations(
+    module: Node,
+    src: &str,
     parsed: &mut VerilogModule,
-    non_ansi: bool,
-) -> Result<BTreeSet<&'a str>, ParseError> {
+) -> Result<(), ParseError> {
     // Attribute nodes precede their declarations. Carry their start across
     // comments so each declaration needs no backward scan over siblings.
     let mut attributes = None;
-    let mut body_storage = BTreeSet::new();
     for (parent, node) in declarations(module).filter(|&(_, node)| !is_comment(node)) {
         let start = attributes.take().unwrap_or_else(|| node.start_byte());
         match node.kind() {
@@ -615,8 +622,7 @@ fn extract_declarations<'a>(
                 extract_ports(node, src, parsed);
             }
             "net_declaration" | "data_declaration" => {
-                let names = non_ansi.then_some(&mut body_storage);
-                extract_signals(node, start, src, parsed, names)?;
+                extract_signals(node, start, src, parsed)?;
             }
             "ERROR" if signal_kind_of(node).is_some() => {
                 return Err(malformed_signal(&parsed.name, node, src));
@@ -624,7 +630,7 @@ fn extract_declarations<'a>(
             _ => {}
         }
     }
-    Ok(body_storage)
+    Ok(())
 }
 
 fn extract_module(
@@ -654,16 +660,11 @@ fn extract_module(
         },
     );
     let non_ansi = children_of(header).find(|n| n.kind() == "list_of_ports");
-    let body_storage = extract_declarations(module, src, &mut parsed, non_ansi.is_some())?;
+    extract_declarations(module, src, &mut parsed)?;
     // For positional connections the header fixes the order, even when
     // the body groups declarations by direction or type.
     if let Some(list) = non_ansi {
-        let ports = parsed.ports.iter().map(|p| identifier(&p.name));
-        if !body_storage.is_empty() {
-            for pin in ports.clone().filter(|pin| body_storage.contains(pin)) {
-                parsed.signal_syntax.entry(pin.into()).or_insert(None);
-            }
-        }
+        let ports = parsed.port_names();
         if !header_ports(list, src).map(identifier).eq(ports.clone()) {
             let declared = ports.collect::<HashSet<_>>();
             let mut order = BTreeMap::new();
@@ -687,29 +688,47 @@ fn extract_module(
 
 impl VerilogModule {
     /// A body net may back a port, but not a second net.
-    pub(crate) fn body_conflict(&self, body: &str) -> Option<crate::BuilderError> {
+    pub(crate) fn port_storage(
+        &self,
+        body: &str,
+    ) -> Result<HashMap<&str, Option<SignalKind>>, crate::BuilderError> {
         use crate::BuilderError;
-        super::inspection::with_body(body, |node, src| {
+        let mut backing = HashMap::new();
+        if !self.signals.is_empty() {
+            backing.extend(self.port_names().map(|p| (p, None)));
+            for signal in &self.signals {
+                if let Some(slot) = backing.get_mut(identifier(&signal.name)) {
+                    *slot = Some(signal.kind);
+                }
+            }
+            backing.retain(|_, k| k.is_some());
+        }
+        let error = super::inspection::with_body(body, |node, src| {
             let mut parsed = new_module("", Vec::new(), OriginalSource::default());
-            let storage = extract_declarations(node, src, &mut parsed, true).ok()?;
-            let declared =
-                std::cell::LazyCell::new(|| self.declared_names().collect::<BTreeSet<_>>());
+            extract_declarations(node, src, &mut parsed).ok()?;
+            let declared = LazyCell::new(|| self.declared_names().collect::<BTreeSet<_>>());
             if let Some(name) = parsed.declared_names().find(|name| declared.contains(name)) {
                 return Some(BuilderError::DeclaredInBody {
                     module: self.name.clone(),
                     name: name.into(),
                 });
             }
+            let storage = body_storage(node, src, |id| declared.contains(id));
             if storage.is_empty() {
                 return None;
             }
-            let name = self
-                .signals
-                .iter()
-                .map(|s| identifier(&s.name))
-                .find(|name| storage.contains(name))?;
-            Some(BuilderError::DuplicateSignal(name.into()))
-        })
+            for signal in &self.signals {
+                let name = identifier(&signal.name);
+                if storage.contains_key(name) {
+                    return Some(BuilderError::DuplicateSignal(name.into()));
+                }
+            }
+            for name in self.port_names().filter(|p| storage.contains_key(p)) {
+                backing.insert(name, None);
+            }
+            None
+        });
+        error.map_or(Ok(backing), Err)
     }
 
     /// Start a generated interface with uniquely named ports. Contextual
@@ -864,10 +883,10 @@ impl VerilogModule {
         mut replace: impl FnMut(Range<usize>, &dyn Display),
     ) -> Result<(), ParseError> {
         let src = self.source();
-        let existing = self.port_storage(true);
-        // A body port with no sign of its own can inherit one from
-        // separate storage, declared before or after that port.
-        let signed = std::cell::LazyCell::new(|| signed_storage(selected, src));
+        let storage = LazyCell::new(|| {
+            let names = LazyCell::new(|| self.port_names().collect::<HashSet<_>>());
+            body_storage(selected, src, |id| names.contains(id))
+        });
         let mut renamed_signed = HashSet::new();
         let mut assigns = String::new();
         for (parent, item) in declarations(selected) {
@@ -877,7 +896,7 @@ impl VerilogModule {
                         let id = identifier(name);
                         if let Some(alias) = alias(id) {
                             replace(src.substr_range(name).unwrap().into(), &ident(&alias));
-                            if existing.contains_key(id) && self.signed_port(id) {
+                            if self.signed_port(id) && storage.contains_key(id) {
                                 renamed_signed.insert(id);
                             }
                         }
@@ -930,7 +949,7 @@ impl VerilogModule {
                 let (dimensions, last) = port_suffix(name);
                 let end = last.end_byte();
                 let unpacked = &src[name.end_byte()..dimensions];
-                let backed = existing.contains_key(id);
+                let storage_sign = storage.get(id).copied();
                 let kind = ty.map(first_token);
                 let net = match kind {
                     None => "wire",
@@ -938,24 +957,22 @@ impl VerilogModule {
                     _ => "",
                 };
                 let storage = format_args!("{net}{raw}");
+                let range = raw.strip_prefix("unsigned").unwrap_or(raw).trim_start();
                 let physical = match kind {
                     Some("reg") => format_args!("wire{}", raw.strip_prefix("reg").unwrap_or(raw)),
-                    None | Some("[" | "unsigned") if !ansi && backed && signed.contains(id) => {
-                        format_args!(
-                            "wire signed {}",
-                            raw.strip_prefix("unsigned").unwrap_or(raw).trim_start()
-                        )
+                    None | Some("[" | "unsigned") if !ansi && storage_sign == Some(true) => {
+                        format_args!("wire signed {range}")
                     }
                     _ => storage,
                 };
                 let pin = ident(&alias);
                 let external = format_args!("{direction} {physical} {pin}{unpacked}");
                 replace(start..end, &external);
-                if !backed {
+                if storage_sign.is_none() {
                     let suffix = &src[name.end_byte()..end];
                     let _ = writeln!(wires, "{storage} {}{suffix};", ident(logical));
                 }
-                let copied = ty.filter(|_| !backed);
+                let copied = ty.filter(|_| storage_sign.is_none());
                 self.bridge(&mut assigns, direction, logical, &alias, copied)?;
             }
             // Declare the logical pin after its port list, before even a

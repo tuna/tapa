@@ -1,6 +1,6 @@
 //! Top-level `VerilogModule` type aggregating parsed interface elements.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -28,9 +28,8 @@ pub struct VerilogModule {
     /// Port qualifiers, dimensions and initializers. A separate backing
     /// declaration is still allowed and determines the final storage.
     pub(crate) port_syntax: BTreeMap<Box<str>, SignalSyntax>,
-    /// Qualified leading declarations carry their syntax. A `None` entry
-    /// marks port storage that stays verbatim in the raw body.
-    pub(crate) signal_syntax: BTreeMap<Box<str>, Option<SignalSyntax>>,
+    /// Qualified leading signal declarations.
+    pub(crate) signal_syntax: BTreeMap<Box<str>, SignalSyntax>,
     pub(crate) original: Arc<OriginalSource>,
 }
 
@@ -103,24 +102,6 @@ impl VerilogModule {
         &self.original.text
     }
 
-    /// Backing declarations of the ports in this module. Storage kept
-    /// in the original body has no editable signal kind.
-    pub(crate) fn port_storage(&self, preserve: bool) -> HashMap<&str, Option<SignalKind>> {
-        let mut storage = HashMap::new();
-        if !self.signals.is_empty() || (preserve && !self.signal_syntax.is_empty()) {
-            storage.extend(self.ports.iter().map(|p| (identifier(&p.name), None)));
-            for signal in &self.signals {
-                if let Some(kind) = storage.get_mut(identifier(&signal.name)) {
-                    *kind = Some(signal.kind);
-                }
-            }
-        }
-        storage.retain(|&name, kind| {
-            kind.is_some() || (preserve && matches!(self.signal_syntax.get(name), Some(None)))
-        });
-        storage
-    }
-
     /// Source of the selected module after leading declarations.
     #[must_use]
     pub fn body(&self) -> &str {
@@ -146,16 +127,17 @@ impl VerilogModule {
         })
     }
 
+    pub(crate) fn port_names(&self) -> impl Iterator<Item = &str> + Clone {
+        self.ports.iter().map(|p| identifier(&p.name))
+    }
+
     /// Names occupied by ports, parameters and signals, without Verilog
     /// escape markers. Include all conditional task declarations.
     pub fn declared_names(&self) -> impl Iterator<Item = &str> {
         self.variants().flat_map(|m| {
-            m.ports
-                .iter()
-                .map(|p| p.name.as_str())
-                .chain(m.parameters.iter().map(|p| p.name.as_str()))
-                .chain(m.signals.iter().map(|s| s.name.as_str()))
-                .map(identifier)
+            m.port_names()
+                .chain(m.parameters.iter().map(|p| identifier(&p.name)))
+                .chain(m.signals.iter().map(|s| identifier(&s.name)))
         })
     }
 

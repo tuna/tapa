@@ -841,8 +841,9 @@ standalone signals retain their declared type, other dimensions and
 initializers, including names grouped under one type.
 Standalone signals also retain synthesis attributes. For non-ANSI ports,
 separate nets and variables such as `tri`, `logic`, `var logic` and `bit`
-stay in the body with their port declarations. Emission rejects an added
-wire or register that redeclares storage still in the body. Declare
+stay in the body with their port declarations. Emission uses the current
+`body_text` to choose the header form. It rejects an added wire or
+register that redeclares storage still in the body. Declare
 variable inputs such as `input logic` in an ANSI header. Only standalone
 `wire` and `reg` declarations enter the editable signal list. A port with
 separate storage supplies its own width.

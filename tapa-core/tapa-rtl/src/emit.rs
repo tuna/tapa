@@ -207,19 +207,23 @@ fn parameter(param: &Parameter) -> impl fmt::Display + '_ {
 /// Fold plain storage into the port list. If preserving a separate
 /// declaration requires its original position, keep the names in the
 /// header and emit the port and storage declarations in the body.
-pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display + '_ {
+pub fn declarations<'a>(
+    module: &'a VerilogModule,
+    preserve: bool,
+    storage: std::collections::HashMap<&'a str, Option<SignalKind>>,
+) -> impl fmt::Display + 'a {
     fmt::from_fn(move |f| {
-        let storage = module.port_storage(preserve);
         // Storage with its own initializer or qualifiers must stay in
         // declaration order. It can refer to signals outside the header.
-        let body_ports = preserve
-            && storage.keys().any(|&name| {
-                module.signal_syntax.contains_key(name)
-                    || module
-                        .port_syntax
-                        .get(name)
-                        .is_some_and(|s| s.kind.is_none())
-            });
+        let body_ports = storage.iter().any(|(&name, kind)| {
+            kind.is_none()
+                || preserve
+                    && (module.signal_syntax.contains_key(name)
+                        || module
+                            .port_syntax
+                            .get(name)
+                            .is_some_and(|s| s.kind.is_none()))
+        });
         let source = preserve.then_some(module.source());
         let ports = module.ports.iter().map(|port| {
             let name = identifier(&port.name);
@@ -254,8 +258,7 @@ pub fn declarations(module: &VerilogModule, preserve: bool) -> impl fmt::Display
         for signal in &module.signals {
             let name = identifier(&signal.name);
             if body_ports || !storage.contains_key(name) {
-                let raw =
-                    source.and_then(|src| Some((src, module.signal_syntax.get(name)?.as_ref()?)));
+                let raw = source.zip(module.signal_syntax.get(name));
                 signal.write(f, raw)?;
                 writeln!(f)?;
             }
