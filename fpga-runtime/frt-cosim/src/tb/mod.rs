@@ -90,7 +90,7 @@ fn sources(spec: &KernelSpec) -> impl Iterator<Item = String> + '_ {
 #[derive(Default)]
 struct Dut<'src> {
     ports: IndexMap<&'src str, verilog::Port<'src>>,
-    parameters: HashMap<&'src str, u32>,
+    parameters: verilog::Parameters<'src>,
     /// Elaborated pins, if present. HLS data widths still require the source.
     header: Option<verilator::Header<'src>>,
 }
@@ -127,10 +127,6 @@ impl<'src> Dut<'src> {
         }
     }
 
-    fn parameter(&self, name: &str) -> Option<u32> {
-        self.parameters.get(name).copied()
-    }
-
     fn width(&self, name: &str) -> Option<usize> {
         self.source_pin(name.trim_start_matches('\\').trim_end())?
             .bits
@@ -145,7 +141,7 @@ impl<'src> Dut<'src> {
 
     fn source_pin(&self, name: &str) -> Option<Pin<'src>> {
         let (&name, pin) = self.ports.get_key_value(name)?;
-        let bits = pin.bits(|key| self.parameter(key));
+        let bits = pin.bits(&self.parameters);
         Some(Pin {
             name,
             bits,
@@ -1133,6 +1129,7 @@ mod tests {
             (Mode::Hls, "C_M_AXI_SRC_DATA_WIDTH - 1:0", 16),
             (Mode::Hls, "DATA_BITS-1:0", 16),
             (Mode::Hls, "CUSTOM_WIDTH - 1:0", 16),
+            (Mode::Hls, "BURST_BITS - 1:0", 16),
             (Mode::Hls, "8'h10*8 - 1:0", 16),
             (Mode::Hls, "$clog2(8'd129)*16 - 1:0", 16),
             (Mode::Hls, "8'o20*8 - 1:0", 16),
@@ -1146,6 +1143,8 @@ mod tests {
             let code = format!(
                 r"parameter C_M_AXI_SRC_DATA_WIDTH = 128;
                  parameter CUSTOM_WIDTH = 64 + 64;
+                 parameter integer BYTES = 16, BITS = 8;
+                 localparam BURST_BITS = BYTES * BITS;
                  if (1) localparam BUS = 32;
                  parameter BUS = (1_28);
                  input [63:0] src_r;
@@ -1367,7 +1366,7 @@ mod tests {
         );
         assert_eq!(dut.width("q_dout"), Some(33));
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(7));
-        assert_eq!(dut.parameter("CTRL"), Some(9));
+        assert_eq!(dut.parameters.get("CTRL"), Some(9));
         assert_eq!(dut.width("clipped"), None); // BAD stores 4.
         assert_eq!(dut.width("negative"), None); // FLIP stores -4.
     }

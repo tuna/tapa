@@ -1,6 +1,6 @@
 //! Port types for Verilog module interfaces.
 
-use tapa_protocol::verilog::{declaration_words, packed_width, parameter_value};
+use tapa_protocol::verilog::Parameters;
 use tapa_protocol::{AxiPort, AxiWidth, PortDir, AXI_ADDR_WIDTH};
 
 use crate::expression::Expression;
@@ -65,26 +65,22 @@ impl Width {
 }
 
 /// Resolve packed widths against the defaults of one module.
-pub struct Widths<'a>(std::collections::HashMap<&'a str, u32>);
+pub struct Widths<'a>(Parameters<'a>);
 
 impl<'a> Widths<'a> {
     #[must_use]
     pub fn new(parameters: &'a [Parameter]) -> Self {
-        let mut values = std::collections::HashMap::with_capacity(parameters.len());
-        for p in parameters {
-            if let Some(value) = parameter_value(p.data_type.as_str(), p.default.as_str(), |key| {
-                values.get(key).copied()
-            }) {
-                values.insert(identifier(&p.name), value);
-            }
-        }
-        Self(values)
+        Self(Parameters::new(parameters.iter().map(|p| {
+            (
+                identifier(&p.name),
+                p.data_type.as_str(),
+                p.default.as_str(),
+            )
+        })))
     }
 
-    // A span of 2^32 is distinct from a symbolic range during mutation.
     pub(crate) fn resolve(&self, width: Option<&Width>) -> Option<u64> {
-        let ranges = width.map_or("", Width::as_str);
-        packed_width(declaration_words(ranges), |name| self.0.get(name).copied())
+        self.0.packed_width(width.map_or("", Width::as_str))
     }
 
     /// Reject unknown storage, truncation, sign changes and spans beyond u32.

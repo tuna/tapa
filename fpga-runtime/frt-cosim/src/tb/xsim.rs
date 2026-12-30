@@ -180,7 +180,7 @@ mod tests {
         let dut = Dut::parse(&top);
         assert_eq!(dut.width("m_axi_mem_ARID"), Some(3));
         assert_eq!(dut.width("m_axi_mem_ARLOCK"), Some(1));
-        assert_eq!(dut.parameter("C_S_AXI_CONTROL_ADDR_WIDTH"), Some(6));
+        assert_eq!(dut.parameters.get("C_S_AXI_CONTROL_ADDR_WIDTH"), Some(6));
     }
 
     /// A 64-bit mmap address occupies two consecutive AXI-Lite words.

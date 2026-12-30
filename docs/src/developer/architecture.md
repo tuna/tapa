@@ -838,16 +838,17 @@ borrows this spelling. Each `Parameter` retains the whole declared type
 in `data_type`, including signedness and all packed dimensions. Defaults
 supply widths only when storage preserves their value. For example,
 `parameter [3:0] W=17` stores 1. Neither the compiler nor the simulator
-can use 17. A bare `signed` parameter that inherits the width of a named
-operand can change its sign. The reader leaves that default unresolved.
+can use 17. Each default retains the number of bits guaranteed to hold
+nonnegative results. A bare `signed` declaration needs room for a sign
+bit in the inferred width. Otherwise the default stays unresolved.
 
 `Width::as_str` gives all packed ranges in declaration order. Reuse one
 `tapa_rtl::port::Widths` per module. It resolves parameter defaults once
 in declaration order. Each batch of edits borrows the current parameters
 and shares their values across all port and wire checks. The compiler
-and simulators use `tapa_protocol::verilog::packed_width` to multiply the
-ranges of bit vectors. The compiler keeps an integer atom, typedef or
-aggregate as an opaque type. Neither a member range nor a range inside
+and simulators use `tapa_protocol::verilog::Parameters::packed_width`
+to multiply the ranges of bit vectors. The compiler treats integer atoms,
+typedefs and aggregates as opaque. Neither a member range nor a range inside
 `$bits` in an initializer can establish the width of a pin. Alias pins
 and replacement interfaces keep symbolic ranges and opaque types.
 
@@ -1915,8 +1916,9 @@ reader also checks that every intermediate fits the width guaranteed by
 the operands. With four-bit parameters `W=15` and `K=3`, the unsized
 decimal in `[W*K-1:0]` widens the product, giving a 45-bit vector.
 In `$clog2(W*K)+0`, the zero cannot widen the argument. The product can
-wrap, so the reader leaves the width unresolved. Register addresses
-allow no parameter references.
+wrap, so the reader leaves the width unresolved. With eight-bit
+parameters holding those same values, `localparam N = W*K` stores 45 and
+`[N-1:0]` has 45 bits. Register addresses allow no parameter references.
 
 HLS can transfer a 96-bit record on a 128-bit bus. With
 `parameter DATA_BITS = 64 + 64`, the compiler and simulators recognize

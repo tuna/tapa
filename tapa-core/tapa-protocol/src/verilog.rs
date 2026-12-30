@@ -69,9 +69,9 @@ pub(crate) fn digits(word: &str) -> std::borrow::Cow<'_, str> {
 /// Accept only intermediates that fit the width guaranteed by operands.
 fn expression<'a>(
     words: &mut Peekable<impl Iterator<Item = &'a str>>,
-    parameter: impl Fn(&str) -> Option<u32>,
+    parameters: &Parameters<'_>,
     storage: Option<&[&str]>,
-) -> Option<u64> {
+) -> Option<(u64, u32)> {
     type Op = fn(i32, i32) -> Option<i32>;
     const LEVELS: [[(&str, Op); 2]; 2] = [
         [("*", i32::checked_mul), ("/", i32::checked_div)],
@@ -98,9 +98,8 @@ fn expression<'a>(
         }
         let word = words.next()?;
         let (mut value, bits) = if let Some(name) = identifier(word) {
-            let value = parameter(name)?;
-            let bits = value.bit_width().saturating_sub(u32::from(signed));
-            (u64::from(value), bits)
+            let &(value, bits) = parameters.0.get(name)?;
+            (u64::from(value), bits.saturating_sub(u32::from(signed)))
         } else {
             literal(word, words, storage)?
         };
@@ -123,7 +122,7 @@ fn expression<'a>(
                 }
             }
             let Some((outer, clog2)) = groups.pop() else {
-                return (needed <= available).then_some(value);
+                return (needed <= available).then_some((value, available));
             };
             words.next_if_eq(&")")?;
             if clog2 {
@@ -154,16 +153,16 @@ fn split_type<'a>(ty: &'a [&'a str]) -> (&'a [&'a str], &'a [&'a str]) {
 
 /// Number of bits in a sequence of packed bit-vector ranges. A scalar
 /// has zero ranges and occupies one bit. All bounds must be resolvable.
-pub fn packed_width<'a>(
+fn packed_width<'a>(
     tokens: impl Iterator<Item = &'a str>,
-    parameter: impl Fn(&str) -> Option<u32>,
+    parameters: &Parameters<'_>,
 ) -> Option<u64> {
     let mut words = tokens.peekable();
     let mut product = 1u64;
     while words.next_if_eq(&"[").is_some() {
-        let msb = expression(&mut words, &parameter, None)?;
+        let msb = expression(&mut words, parameters, None)?.0;
         words.next_if_eq(&":")?;
-        let lsb = expression(&mut words, &parameter, None)?;
+        let lsb = expression(&mut words, parameters, None)?.0;
         words.next_if_eq(&"]")?;
         product = product.checked_mul(msb.abs_diff(lsb).checked_add(1)?)?;
     }
@@ -348,13 +347,57 @@ fn declarations<'src, E>(
     }
 }
 
-// A mathematically positive value can truncate or become negative when
-// stored either in its literal or in the declaration's shared type.
-fn fits(value: u32, width: u64, signed: bool) -> Option<u32> {
-    (width > 0 && u64::from(value.bit_width() + u32::from(signed)) <= width).then_some(value)
+/// Earlier defaults in this module, with the nonnegative precision each
+/// declaration guarantees for later expressions.
+#[derive(Default)]
+pub struct Parameters<'s>(HashMap<&'s str, (u32, u32)>);
+
+impl<'s> Parameters<'s> {
+    /// Resolve each (name, declared type, default expression) in source order.
+    pub fn new<'d>(definitions: impl Iterator<Item = (&'s str, &'d str, &'d str)>) -> Self {
+        let mut values = Self(HashMap::with_capacity(definitions.size_hint().0));
+        for (name, ty, expr) in definitions {
+            let ty = declaration_words(ty).collect::<Vec<_>>();
+            values.define(name, &ty, declaration_words(expr));
+        }
+        values
+    }
+
+    fn define<'a>(&mut self, name: &'s str, ty: &[&str], expr: impl Iterator<Item = &'a str>) {
+        if let Some(value) = constant(ty, expr, self) {
+            self.0.insert(name, value);
+        }
+    }
+
+    /// A known default value before any instance overrides.
+    pub fn get(&self, name: &str) -> Option<u32> {
+        Some(self.0.get(name)?.0)
+    }
+
+    /// Multiply all packed dimensions of a bit vector.
+    pub fn packed_width(&self, ranges: &str) -> Option<u64> {
+        packed_width(declaration_words(ranges), self)
+    }
 }
 
-fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> Option<u32> {
+// Exclude both truncation and a sign change. Keep enough precision for
+// every later 32-bit operation, even when the default happens to be zero.
+fn fits(value: u32, width: u64, signed: bool) -> Option<(u32, u32)> {
+    let bits = width.checked_sub(u64::from(signed))?.min(32) as u32;
+    (width != 0 && value.bit_width() <= bits).then_some((value, bits))
+}
+
+fn constant<'a>(
+    ty: &[&str],
+    expr: impl Iterator<Item = &'a str>,
+    parameters: &Parameters<'_>,
+) -> Option<(u32, u32)> {
+    let mut words = expr.peekable();
+    let (value, bits) = expression(&mut words, parameters, Some(ty))?;
+    let value = u32::try_from(value).ok()?;
+    if words.next().is_some() {
+        return None;
+    }
     let (base, dimensions) = split_type(ty);
     let (base, sign) = match base {
         [base @ .., "signed"] => (base, Some(true)),
@@ -362,8 +405,8 @@ fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> O
         _ => (base, None),
     };
     let (bits, signed) = match base {
-        [] => (32, false),
-        ["bit" | "reg" | "logic"] => (1, false),
+        [] if dimensions.is_empty() => return Some((value, bits)),
+        [] | ["bit" | "reg" | "logic"] => (1, false),
         ["int" | "integer"] => (32, true),
         ["byte"] => (8, true),
         ["shortint"] => (16, true),
@@ -374,7 +417,7 @@ fn stored(ty: &[&str], value: u32, parameter: impl Fn(&str) -> Option<u32>) -> O
     let width = if dimensions.is_empty() {
         bits
     } else {
-        packed_width(dimensions.iter().copied(), parameter)?
+        packed_width(dimensions.iter().copied(), parameters)?
     };
     fits(value, width, sign.unwrap_or(signed))
 }
@@ -420,19 +463,6 @@ fn literal<'a>(
     Some((u64::from(value), bits.min(32) as u32))
 }
 
-fn constant<'a>(
-    ty: &[&str],
-    expr: impl Iterator<Item = &'a str>,
-    parameter: impl Fn(&str) -> Option<u32>,
-) -> Option<u32> {
-    let mut words = expr.peekable();
-    let value = u32::try_from(expression(&mut words, &parameter, Some(ty))?).ok()?;
-    if words.next().is_some() {
-        return None;
-    }
-    stored(ty, value, parameter)
-}
-
 fn register_name(word: &str) -> Option<&str> {
     let (prefix, rest) = word.split_at_checked("addr_".len())?;
     if !prefix.eq_ignore_ascii_case("addr_") {
@@ -462,8 +492,9 @@ pub(crate) fn declared_registers<'src>(
             if kind != "localparam" {
                 return Err(unresolved(word));
             }
-            let offset =
-                constant(ty, expr.iter().copied(), |_| None).ok_or_else(|| unresolved(word))?;
+            let offset = constant(ty, expr.iter().copied(), &Parameters::default())
+                .ok_or_else(|| unresolved(word))?
+                .0;
             declared.insert(word);
             if let Some(prev) = map
                 .insert(name.to_lowercase(), offset)
@@ -486,19 +517,6 @@ pub(crate) fn declared_registers<'src>(
         }
     }
     Ok(map)
-}
-
-/// Evaluate a default using only earlier parameters in the same module.
-pub fn parameter_value(
-    ty: &str,
-    value: &str,
-    parameter: impl Fn(&str) -> Option<u32>,
-) -> Option<u32> {
-    constant(
-        &declaration_words(ty).collect::<Vec<_>>(),
-        declaration_words(value),
-        parameter,
-    )
 }
 
 /// A Verilog port as listed in the header or declared in the body.
@@ -527,9 +545,8 @@ impl<'src> Port<'src> {
     }
 
     /// Use module defaults for symbolic bounds. Both endpoints must be known.
-    pub fn bits(self, bound: impl Fn(&str) -> Option<u32>) -> Option<usize> {
-        let tokens = declaration_words(self.dimensions?);
-        usize::try_from(packed_width(tokens, bound)?).ok()
+    pub fn bits(self, parameters: &Parameters<'_>) -> Option<usize> {
+        usize::try_from(parameters.packed_width(self.dimensions?)?).ok()
     }
 }
 
@@ -538,15 +555,12 @@ impl<'src> Port<'src> {
 pub fn module_interface<'src>(
     text: &'src str,
     mut port: impl FnMut(&'src str, Port<'src>),
-) -> HashMap<&'src str, u32> {
-    let mut values = HashMap::new();
+) -> Parameters<'src> {
+    let mut values = Parameters::default();
     let Ok(()) = declarations(
         declaration_tokens(text, |_| {}),
         |name, _, ty, expr| {
-            if let Some(value) = constant(ty, expr.iter().copied(), |key| values.get(key).copied())
-            {
-                values.insert(name, value);
-            }
+            values.define(name, ty, expr.iter().copied());
             Ok::<_, std::convert::Infallible>(())
         },
         |_| {},

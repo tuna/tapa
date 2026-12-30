@@ -1,10 +1,40 @@
 pub mod tapa_protocol
 pub mod tapa_protocol::verilog
+pub struct tapa_protocol::verilog::Parameters<'s>(_)
+impl<'s> tapa_protocol::verilog::Parameters<'s>
+pub fn tapa_protocol::verilog::Parameters<'s>::get(&self, &str) -> core::option::Option<u32>
+pub fn tapa_protocol::verilog::Parameters<'s>::new<'d>(impl core::iter::traits::iterator::Iterator<Item = (&'s str, &'d str, &'d str)>) -> Self
+pub fn tapa_protocol::verilog::Parameters<'s>::packed_width(&self, &str) -> core::option::Option<u64>
+impl<'s> core::default::Default for tapa_protocol::verilog::Parameters<'s>
+pub fn tapa_protocol::verilog::Parameters<'s>::default() -> tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::marker::Freeze for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::marker::Send for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::marker::Sync for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::marker::Unpin for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::marker::UnsafeUnpin for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::panic::unwind_safe::RefUnwindSafe for tapa_protocol::verilog::Parameters<'s>
+impl<'s> core::panic::unwind_safe::UnwindSafe for tapa_protocol::verilog::Parameters<'s>
+impl<T, U> core::convert::Into<U> for tapa_protocol::verilog::Parameters<'s> where U: core::convert::From<T>
+pub fn tapa_protocol::verilog::Parameters<'s>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for tapa_protocol::verilog::Parameters<'s> where U: core::convert::Into<T>
+pub type tapa_protocol::verilog::Parameters<'s>::Error = core::convert::Infallible
+pub fn tapa_protocol::verilog::Parameters<'s>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for tapa_protocol::verilog::Parameters<'s> where U: core::convert::TryFrom<T>
+pub type tapa_protocol::verilog::Parameters<'s>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn tapa_protocol::verilog::Parameters<'s>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for tapa_protocol::verilog::Parameters<'s> where T: 'static + ?core::marker::Sized
+pub fn tapa_protocol::verilog::Parameters<'s>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for tapa_protocol::verilog::Parameters<'s> where T: ?core::marker::Sized
+pub fn tapa_protocol::verilog::Parameters<'s>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for tapa_protocol::verilog::Parameters<'s> where T: ?core::marker::Sized
+pub fn tapa_protocol::verilog::Parameters<'s>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for tapa_protocol::verilog::Parameters<'s>
+pub fn tapa_protocol::verilog::Parameters<'s>::from(T) -> T
 pub struct tapa_protocol::verilog::Port<'src>
 pub tapa_protocol::verilog::Port::direction: core::option::Option<tapa_protocol::PortDir>
 pub tapa_protocol::verilog::Port::header_only: bool
 impl<'src> tapa_protocol::verilog::Port<'src>
-pub fn tapa_protocol::verilog::Port<'src>::bits(self, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<usize>
+pub fn tapa_protocol::verilog::Port<'src>::bits(self, &tapa_protocol::verilog::Parameters<'_>) -> core::option::Option<usize>
 impl<'src> core::clone::Clone for tapa_protocol::verilog::Port<'src>
 pub fn tapa_protocol::verilog::Port<'src>::clone(&self) -> tapa_protocol::verilog::Port<'src>
 impl<'src> core::marker::Copy for tapa_protocol::verilog::Port<'src>
@@ -38,10 +68,8 @@ pub unsafe fn tapa_protocol::verilog::Port<'src>::clone_to_uninit(&self, *mut u8
 impl<T> core::convert::From<T> for tapa_protocol::verilog::Port<'src>
 pub fn tapa_protocol::verilog::Port<'src>::from(T) -> T
 pub fn tapa_protocol::verilog::declaration_words(&str) -> impl core::iter::traits::iterator::Iterator<Item = &str>
-pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::Port<'src>)) -> std::collections::hash::map::HashMap<&'src str, u32>
+pub fn tapa_protocol::verilog::module_interface<'src>(&'src str, impl core::ops::function::FnMut(&'src str, tapa_protocol::verilog::Port<'src>)) -> tapa_protocol::verilog::Parameters<'src>
 pub fn tapa_protocol::verilog::modules(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
-pub fn tapa_protocol::verilog::packed_width<'a>(impl core::iter::traits::iterator::Iterator<Item = &'a str>, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<u64>
-pub fn tapa_protocol::verilog::parameter_value(&str, &str, impl core::ops::function::Fn(&str) -> core::option::Option<u32>) -> core::option::Option<u32>
 pub fn tapa_protocol::verilog::words(&str) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &str)>
 pub enum tapa_protocol::AxiWidth
 pub tapa_protocol::AxiWidth::Address
