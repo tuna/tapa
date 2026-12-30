@@ -1315,7 +1315,9 @@ change which same-named header is selected.
 
 Each translation unit indexes edits by original source location. Backend
 variants copy only replacements inside the selected definition. They
-compose their own insertions before the file adds line markers.
+compose their own insertions before the file adds line markers. Include
+operands are relocated first, so each retained copy uses the new path
+and removing a task body also removes its nested includes.
 All visits to a computed include such as `#include HEADER` must keep
 the macro or require the same replacement. Use separate include lines
 when the expansions need different rewrites.

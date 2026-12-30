@@ -59,8 +59,7 @@ RunResult ParseInto(
         auto mirrored = MirrorFiles(ctx, writer.main_files(), result.log);
         writer.Index(mirrored);
         EditSink edits(ctx, std::move(mirrored), *tokens);
-        edit(edits);
-        result.ok = writer.AddTu(edits, result.log, &result.error);
+        result.ok = writer.AddTu(edits, result.log, edit, &result.error);
       });
   EXPECT_TRUE(parsed);
   result.ok = parsed && result.ok;

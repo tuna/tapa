@@ -1012,10 +1012,10 @@ bool ProgramBuilder::ProcessTu(clang::ASTContext& ctx, SourcePass pass,
   if (!BindTasks(tu) || !FillOwnedTasks(tu)) return false;
 
   EditSink edits(ctx, std::move(files), *recording);
-  RewriteTreeFiles(tu, edits);
-
   std::string error;
-  if (!tree_writer_.AddTu(edits, log, &error)) {
+  if (!tree_writer_.AddTu(
+          edits, log, [&](EditSink& sink) { RewriteTreeFiles(tu, sink); },
+          &error)) {
     ErrorAt(ctx,
             ctx.getSourceManager().getLocForStartOfFile(
                 ctx.getSourceManager().getMainFileID()),

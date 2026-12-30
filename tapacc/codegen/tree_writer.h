@@ -10,6 +10,7 @@
 #include "clang/Basic/FileEntry.h"
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include "edit_sink.h"
 #include "macro_splice.h"
@@ -52,12 +53,13 @@ struct IncludeDirective {
   // lookup inherits its writer's visibility when the writer is mirrored.
   enum Search : unsigned char { kUser, kRelative, kSystem } search = kUser;
   bool computed = false;  // The include operand expands a macro.
-  // The quoted, bracketed or computed argument in the writing file, driving
-  // in-place rewriting. Only valid against the SourceManager of the TU that
-  // recorded it.
-  clang::CharSourceRange filename_range;
-  // Actual entries, excluding guard skips. Each gets its own Clang FileID.
-  std::vector<clang::FileID> entries;
+  // A repeated directive can share its resolution, but each visit
+  // has its own editable operand and may skip entering the header.
+  struct Visit {
+    clang::CharSourceRange operand;
+    clang::FileID entered;
+  };
+  llvm::SmallVector<Visit, 1> visits;
 };
 
 enum class SourcePass { kIndex, kVendorIndex, kRewrite };
@@ -125,10 +127,10 @@ class TreeWriter {
   // Record the tree keys seen by both passes and return this TU's FileIDs.
   std::set<clang::FileID> Index(const MirroredFiles& files);
 
-  // Finish macro edits and include rewrites in the declaration buffers,
-  // then merge the rendered files. Call once per TU, in input order.
+  // Relocate includes before the backend copies or replaces declarations.
+  // Then finish macro edits and merge the files in translation-unit order.
   bool AddTu(EditSink& edits, const std::vector<IncludeDirective>& log,
-             std::string* error);
+             llvm::function_ref<void(EditSink&)> rewrite, std::string* error);
 
   // The exact bytes accepted by AddTu, also used to check for leaked
   // attributes.

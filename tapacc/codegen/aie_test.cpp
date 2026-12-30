@@ -858,9 +858,13 @@ TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
   for (const auto target : {SynthTarget::HLS, SynthTarget::Aie}) {
     const auto run = test_support::RunTreePipeline(
         {{"/proj/src/top.cpp", R"tapa(
+          #define Copy Another
+          #include "copy.h"
+          #undef Copy
           #include "copy.h"
           void Leaf(tapa::istream<int>&, tapa::ostream<int>&, int);
           void Top(tapa::istream<int>& in, tapa::ostream<int>& out, int n) {
+            #include "check.inc"
             tapa::task().invoke(Leaf, in, out, n);
           }
         )tapa"},
@@ -871,17 +875,26 @@ TEST(AieTest, SharedHelpersUseWholeProgramTargets) {
             Copy(in, out, n);
           }
         )tapa"}},
-        "Top", {}, {"-std=c++17"}, {{"/proj/src/copy.h", R"cpp(
-                                       inline void Copy(tapa::istream<int>& in,
-                                                        tapa::ostream<int>& out,
-                                                        int n) {
-                                         [[tapa::pipeline]] for (int i = 0; i < n; ++i)
-                                           out.write(in.read());
-                                       }
-                                     )cpp"}},
+        "Top", {}, {"-std=c++17", "-I/proj"},
+        {{"/proj/src/copy.h", R"cpp(
+            inline void Copy(tapa::istream<int>& in, tapa::ostream<int>& out,
+                             int n) {
+#include "check.inc"
+              [[tapa::pipeline]] for (int i = 0; i < n; ++i)
+                out.write(in.read());
+            }
+          )cpp"},
+         {"/proj/check.inc", "static_assert(sizeof(int) == 4);\n"}},
         {{"Top", target}});
     ASSERT_TRUE(run.ok);
     const auto& header = run.files.at("copy.h");
+    // The PL shell replaces the upper body. Each retained helper copy
+    // needs the relocated header, even on a repeated inclusion.
+    EXPECT_EQ(llvm::StringRef(run.files.at("top.cpp")).count("check.inc"),
+              target == SynthTarget::Aie ? 1u : 0u);
+    EXPECT_EQ(llvm::StringRef(header).count("#include \"_external/"),
+              target == SynthTarget::HLS ? 2u : 1u)
+        << header;
     EXPECT_THAT(header, HasSubstr("chess_prepare_for_pipelining"));
     EXPECT_EQ(header.find("HLS pipeline") != std::string::npos,
               target == SynthTarget::HLS)

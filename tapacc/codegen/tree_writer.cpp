@@ -140,7 +140,7 @@ class SourceRecorder final : public clang::PPCallbacks {
     pending_ = log_.size();
     if (record.target && record.target->entry ==
                              pp_.getSourceManager().getFileEntryRefForID(file))
-      record.entries.push_back(file);
+      record.visits.back().entered = file;
   }
 
   void InclusionDirective(
@@ -181,7 +181,6 @@ class SourceRecorder final : public clang::PPCallbacks {
     // A computed header name belongs to the preprocessor. Its spelling
     // can be in a file with no parser tokens at all.
     record.computed = filename_range.getBegin().isMacroID();
-    record.filename_range = sm.getExpansionRange(filename_range);
     if (file) {
       record.target = bind(*file);
       if (file_type == clang::SrcMgr::C_System ||
@@ -202,6 +201,7 @@ class SourceRecorder final : public clang::PPCallbacks {
       log_.pop_back();
     }
     pending_ = *it;
+    log_[pending_].visits.push_back({sm.getExpansionRange(filename_range), {}});
   }
 
   Pragmas* rewrite_ = nullptr;  // Owned by the preprocessor.
@@ -210,7 +210,7 @@ class SourceRecorder final : public clang::PPCallbacks {
   std::vector<IncludeDirective> log_;
 
   // A repeated header can resolve the same macro include differently.
-  // Indices survive log growth. The key excludes search kind and entries.
+  // Indices survive log growth. The key excludes search kind and visits.
   struct ByResolution {
     const std::vector<IncludeDirective>& log;
     auto Key(size_t index) const {
@@ -294,11 +294,13 @@ MirroredFiles MirrorFiles(clang::ASTContext& ctx,
     files[CanonicalPath(main->getName())].insert(sm.getMainFileID());
   for (const auto& record : log) {
     if (mirrored.contains(record.writer->entry))
-      files[record.writer->path].insert(
-          sm.getFileID(record.filename_range.getBegin()));
+      for (const auto& visit : record.visits)
+        files[record.writer->path].insert(
+            sm.getFileID(visit.operand.getBegin()));
     if (!record.target || !mirrored.contains(record.target->entry)) continue;
     auto& ids = files[record.target->path];
-    ids.insert(record.entries.begin(), record.entries.end());
+    for (const auto& visit : record.visits)
+      if (visit.entered.isValid()) ids.insert(visit.entered);
     // Even a guard-skipped header contributes its source.
     if (ids.empty()) {
       const auto entry = record.target->entry;
@@ -309,7 +311,7 @@ MirroredFiles MirrorFiles(clang::ASTContext& ctx,
           first && !first->isSameRef(entry)) {
         const auto owner = files.find(CanonicalPath(first->getName()));
         if (owner != files.end() && owner->second.count(id))
-          id = sm.createFileID(entry, record.filename_range.getBegin(),
+          id = sm.createFileID(entry, record.visits.front().operand.getBegin(),
                                clang::SrcMgr::C_User);
       }
       ids.insert(id);
@@ -477,9 +479,9 @@ std::set<clang::FileID> TreeWriter::Index(const MirroredFiles& files) {
 
 bool TreeWriter::AddTu(EditSink& edits,
                        const std::vector<IncludeDirective>& log,
+                       llvm::function_ref<void(EditSink&)> rewrite,
                        std::string* error) {
   if (rendered_.empty()) layout_.IndexBuckets();
-  edits.FlushMacroSplices();
   const auto& sm = edits.getSourceMgr();
   std::map<std::pair<llvm::StringRef, unsigned>, std::string> sites;
   for (const auto& record : log) {
@@ -492,18 +494,22 @@ bool TreeWriter::AddTu(EditSink& edits,
         sites.try_emplace({record.writer->path, record.offset}, replacement);
     if (!first && it->second != replacement) {
       const auto line =
-          sm.getSpellingLineNumber(record.filename_range.getBegin());
+          sm.getSpellingLineNumber(record.visits.front().operand.getBegin());
       return Fail(
           error, "include directive in '" + record.writer->path + "' at line " +
                      std::to_string(line) +
                      " needs different rewrites on repeated inclusions");
     }
-    if (!first || replacement.empty()) continue;
-    if (!buffer->ReplaceWithLineResnap(record.filename_range, replacement))
-      return Fail(error, "cannot rewrite the include of '" +
-                             record.target->path + "' in '" +
-                             record.writer->path + "'");
+    if (replacement.empty()) continue;
+    for (const auto& visit : record.visits)
+      if (!buffer->ReplaceWithLineResnap(visit.operand, replacement))
+        return Fail(error, "cannot rewrite the include of '" +
+                               record.target->path + "' in '" +
+                               record.writer->path + "'");
   }
+
+  rewrite(edits);
+  edits.FlushMacroSplices();
 
   // The first TU that sees a file owns it. A header shared by multiple
   // TUs must render identically in all of them, even when their macro
