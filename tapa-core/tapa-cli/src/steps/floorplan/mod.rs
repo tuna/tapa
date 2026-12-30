@@ -45,10 +45,11 @@ fn render_xdc(result: &tapa_ir::FloorplanResult, design: &tapa_ir::Design) -> Re
 /// Release the parsed assignments once the direct interfaces have banks.
 fn read_connectivity(
     path: Option<&Path>,
-    top: &str,
+    work: &Path,
+    state: &WorkState,
     interfaces: Vec<AxiBus>,
-    slash: Option<(&tapa_xilinx::SlashPlatform, &Path, &tapa_ir::Design)>,
 ) -> Result<(Vec<MemoryInterface>, Option<Vec<u8>>)> {
+    let top = &state.graph.top;
     let Some(path) = path else {
         if interfaces.is_empty() {
             return Ok((Vec::new(), None));
@@ -70,8 +71,9 @@ fn read_connectivity(
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         CliError::InvalidArg(format!("connectivity file `{file}` is not UTF-8: {error}"))
     })?;
-    let bindings = if let Some((platform, work, design)) = slash {
-        slash_bindings(text, platform, work, design, &interfaces)
+    let bindings = if state.graph.target == tapa_ir::Target::XilinxSlash {
+        let platform = crate::steps::link::slash_platform(state)?;
+        slash_bindings(text, platform, work, &state.graph, &interfaces)
     } else {
         parse_vitis_config(text).map_err(|error| error.to_string())
     }
@@ -373,15 +375,13 @@ pub(crate) fn run_from(
 
             let interfaces = rtl_state.interfaces();
             let widths = |fifo: &tapa_ir::FifoBindings<'_>| interfaces.stream_data_width(fifo);
-            let platform = state.flow.platform.as_deref();
-            let slash = platform.and_then(tapa_xilinx::find_slash_platform);
             let (memory, connectivity) = read_connectivity(
                 args.connectivity.as_deref(),
-                top,
+                &ctx.work_dir,
+                state,
                 interfaces
                     .direct_mmap_interfaces(top)
                     .map_err(|error| CliError::Floorplan(error.to_string()))?,
-                slash.map(|platform| (platform, ctx.work_dir.as_path(), design)),
             )?;
             let inputs = PlanInputs {
                 memory,
@@ -508,6 +508,14 @@ mod tests {
         );
     }
 
+    fn v80_state(target: tapa_ir::Target) -> WorkState {
+        let mut state = synthed_direct_mmap_state();
+        state.graph.target = target;
+        state.flow.platform = Some("slash_v80_service".into());
+        state.flow.part_num = Some("xcv80-lsva4737-2MHP-e-S".into());
+        state
+    }
+
     #[test]
     fn slash_floorplans_use_packaged_names_in_declaration_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -519,8 +527,8 @@ mod tests {
              wire m_axi_MEM_tapa_tapa_ARVALID; endmodule",
         )
         .unwrap();
-        let mut design = synthed_direct_mmap_state().graph;
-        let ports = &mut design.tasks.get_mut("Top").unwrap().ports;
+        let mut state = v80_state(tapa_ir::Target::XilinxSlash);
+        let ports = &mut state.graph.tasks.get_mut("Top").unwrap().ports;
         for name in ["MEM", "MEM_tapa"] {
             ports.push(crate::testutil::port(
                 name,
@@ -529,7 +537,6 @@ mod tests {
                 32,
             ));
         }
-        let platform = tapa_xilinx::find_slash_platform("slash_v80_service").unwrap();
         let interfaces =
             ["MEM_tapa", "MEM", "mem"].map(|name| direct_mmap_interface("Reader_0", name, name));
         let cfg = dir.path().join("top.cfg");
@@ -537,13 +544,8 @@ mod tests {
         for name in ["MEM_tapa_tapa_tapa", "MEM"] {
             let text = format!("[connectivity]\nnk=Top:1:k\nsp=k.m_axi_mem:HBM0\nsp=k.m_axi_{name}:HBM1\nsp=k.m_axi_MEM_tapa:HBM2\n");
             fs_err::write(&cfg, &text).unwrap();
-            let (memory, staged) = read_connectivity(
-                Some(&cfg),
-                "Top",
-                interfaces.to_vec(),
-                Some((platform, dir.path(), &design)),
-            )
-            .unwrap();
+            let (memory, staged) =
+                read_connectivity(Some(&cfg), dir.path(), &state, interfaces.to_vec()).unwrap();
             assert_eq!(staged.unwrap(), text.as_bytes());
             assert!(memory
                 .iter()
@@ -556,7 +558,9 @@ mod tests {
     fn direct_mmap_requires_connectivity() {
         let interfaces = vec![direct_mmap_interface("Reader_0", "data", "input")];
 
-        let error = read_connectivity(None, "Top", interfaces, None).expect_err("missing input");
+        let state = synthed_direct_mmap_state();
+        let error =
+            read_connectivity(None, Path::new("."), &state, interfaces).expect_err("missing input");
 
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("--connectivity") && message.contains("sp=Top.input:<bank>")));
@@ -714,8 +718,11 @@ mod tests {
         fs_err::write(&source_path, bytes).expect("write connectivity");
 
         let interfaces = vec![direct_mmap_interface("Reader_0", "data", "mem")];
-        let (memory, connectivity) = read_connectivity(Some(&source_path), "Top", interfaces, None)
-            .expect("read connectivity");
+        // The saved target chooses the grammar even with a V80 platform name.
+        let state = v80_state(tapa_ir::Target::XilinxVitis);
+        let (memory, connectivity) =
+            read_connectivity(Some(&source_path), dir.path(), &state, interfaces)
+                .expect("read connectivity");
         assert_eq!(memory.len(), 1);
         publish_floorplan_after_update(dir.path(), "constraints", connectivity.as_deref(), || {
             Ok(())
@@ -738,7 +745,8 @@ mod tests {
             .expect("write connectivity");
 
         let interfaces = vec![direct_mmap_interface("Reader_0", "data", "mem")];
-        let error = read_connectivity(Some(&source_path), "Top", interfaces, None)
+        let state = synthed_direct_mmap_state();
+        let error = read_connectivity(Some(&source_path), dir.path(), &state, interfaces)
             .expect_err("syntax must fail");
         assert!(matches!(error, CliError::InvalidArg(ref message)
             if message.contains("invalid connectivity file") && message.contains("HBM[x]")));

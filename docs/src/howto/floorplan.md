@@ -39,8 +39,9 @@ sp=VecAdd.c:HBM[2]
 
 Use `<top-task>.<parameter>` exactly as in the C++ signature. For
 `tapa::mmaps<T, N>`, index each port separately, as in `Bandwidth.chan[0]`.
-Cover every direct M-AXI port. Omit the file if there are none. On a V80,
-use [the SLASH configuration](v80.md#the-slash-configuration).
+Cover every direct M-AXI port. Omit the file if there are none.
+For `xilinx-slash`, use [the SLASH configuration](v80.md#the-slash-configuration)
+with the shell selected at synthesis.
 
 ## Basic workflow
 
