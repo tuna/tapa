@@ -108,6 +108,48 @@ static bool IsAssertion(const clang::Stmt* stmt, const clang::ASTContext& ctx) {
   return false;
 }
 
+// An update can write through a reference or through a proxy returned by
+// value (for example, a bit or range of a TAPA integer).
+static bool CanWriteThrough(clang::QualType type) {
+  const auto writable = [](clang::QualType t) {
+    return t->isReferenceType() && !t.getNonReferenceType().isConstQualified();
+  };
+  if (writable(type)) return true;
+  const auto* record = type.getNonReferenceType()->getAsCXXRecordDecl();
+  const auto* def = record ? record->getDefinition() : nullptr;
+  return def && ((type->isReferenceType() && def->hasMutableFields()) ||
+                 llvm::any_of(def->fields(), [&](const auto* field) {
+                   return writable(field->getType());
+                 }));
+}
+
+// A selector must expose writable storage and have a writable receiver.
+// Both explicit calls and operator syntax update the first operand.
+static const clang::Expr* UpdateOperand(const clang::CallExpr* call,
+                                        bool selector) {
+  const auto* fn = call->getDirectCallee();
+  if (!fn) return nullptr;
+  const auto* method = llvm::dyn_cast<clang::CXXMethodDecl>(fn);
+  const bool member = method && method->isImplicitObjectMemberFunction();
+  const auto op = fn->getOverloadedOperator();
+  if (selector) {
+    if (!member || !CanWriteThrough(fn->getReturnType())) return nullptr;
+  } else if (!clang::CXXOperatorCallExpr::isAssignmentOp(op) &&
+             op != clang::OO_PlusPlus && op != clang::OO_MinusMinus) {
+    // Even a private stream handle still shares its queue.
+    if (!member || method->isConst()) return nullptr;
+    const auto type = method->getFunctionObjectParameterType();
+    return IsStream(ClassifyTapaType(type)) ? call : nullptr;
+  }
+  const auto type = member ? method->getFunctionObjectParameterReferenceType()
+                           : fn->getParamDecl(0)->getType();
+  if (!CanWriteThrough(type)) return nullptr;
+  if (const auto* explicit_call =
+          llvm::dyn_cast<clang::CXXMemberCallExpr>(call))
+    return explicit_call->getImplicitObjectArgument();
+  return call->getArg(0);
+}
+
 // Return the destination of an update, or the runtime expression itself.
 // A debug predicate may call software but cannot change a binding.
 static const clang::Expr* ComputationSite(const clang::Stmt* node,
@@ -121,19 +163,8 @@ static const clang::Expr* ComputationSite(const clang::Stmt* node,
   if (const auto* call = llvm::dyn_cast<clang::CallExpr>(expr)) {
     if (call->isUnevaluatedBuiltinCall(ctx) || IsBindingOperation(call, ctx))
       return nullptr;
-    if (!IsAssertion(call, ctx)) return call;
-    const auto* fn =
-        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call->getDirectCallee());
-    if (!fn || !fn->isImplicitObjectMemberFunction()) return nullptr;
-    // Assigning a handle changes the handle. Other non-const stream
-    // operations affect the shared queue, even through a private copy.
-    if (clang::CXXOperatorCallExpr::isAssignmentOp(
-            fn->getOverloadedOperator())) {
-      const auto* member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
-      return member ? member->getImplicitObjectArgument() : call->getArg(0);
-    }
-    const auto type = fn->getFunctionObjectParameterType();
-    return !fn->isConst() && IsStream(ClassifyTapaType(type)) ? call : nullptr;
+    return IsAssertion(call, ctx) ? UpdateOperand(call, /*selector=*/false)
+                                  : call;
   }
   const auto* ctor = llvm::dyn_cast<clang::CXXConstructExpr>(expr);
   if (!ctor && !llvm::isa<clang::InitListExpr>(expr)) return nullptr;
@@ -147,10 +178,23 @@ static const clang::Expr* ComputationSite(const clang::Stmt* node,
 static bool IsBinding(const clang::Stmt* site, const clang::FunctionDecl* owner,
                       const clang::FunctionDecl* scope) {
   const auto& ctx = owner->getASTContext();
-  const auto* target = Referent(llvm::cast<clang::Expr>(site), ctx);
-  if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
-    target = member->getBase();
-  const auto source = GetNamedSource(target, &ctx);
+  const auto* target = llvm::cast<clang::Expr>(site);
+  while (target) {
+    target = Referent(target, ctx);
+    if (const auto* member = llvm::dyn_cast<clang::MemberExpr>(target))
+      target = member->getBase();
+    else if (const auto* elem =
+                 llvm::dyn_cast<clang::ArraySubscriptExpr>(target))
+      target = elem->getBase();
+    else if (const auto* call = llvm::dyn_cast<clang::CallExpr>(target);
+             call && !target->getType()->isPointerType())
+      target = UpdateOperand(call, /*selector=*/true);
+    else
+      break;
+  }
+  if (!target || (target->isPRValue() && !target->getType()->isPointerType()))
+    return false;
+  const auto source = GetNamedSource(target, &ctx, /*receiver=*/true);
   const auto* decl = source ? source->Declaration() : nullptr;
   if (!decl || decl->getDeclContext() != owner) return false;
   // Only a copy inside the assertion is private to the predicate.

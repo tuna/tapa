@@ -821,7 +821,17 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return value > 0;
     }
     void Producer(tapa::ostream<int>& out, int n) {}
-    void Consumer(tapa::istream<int>& in, int n) {}
+    struct Counter {
+      struct Bit {
+        int& value;
+      };
+      int value;
+      Bit operator[](int) { return {value}; }
+      int operator++() { return ++value; }
+      int operator++(int) const { return value; }
+    };
+    int operator+=(Counter::Bit bit, int n) { return bit.value += n; }
+    void Consumer(tapa::istream<int>& in, int n, Counter count) {}
     void External(int* n);
     struct Enter {
       explicit Enter(int& n);
@@ -831,12 +841,16 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       ~Leave();
     };
     int Twice(int n) { return 2 * n; }
-    void Top(int n) {
+    void Top(int n, Counter count) {
       using Word = int;
       static_assert(sizeof(Word) == 4, "");
       assert(n > 0);
       assert(CHECK_VALUE(n));
       assert(true || ++n);
+      assert(count++ > 0);
+      assert(++Counter(count) > 0);
+      assert(++count > 0);
+      assert((count[0] += 1) > 0);
       assert([n]() mutable { return [&] { return ++n > 0; }(); }());
       assert(++n > 0);
       assert([&] { return ++n > 0; }());
@@ -859,11 +873,11 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
             assert((++n, true));
             tapa::task().invoke(Producer, q, n);
           }(),
-          tapa::task().invoke(Consumer, q, n));
+          tapa::task().invoke(Consumer, q, n, count));
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(10));
+  ASSERT_THAT(run.diags, SizeIs(12));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
 }
