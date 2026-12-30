@@ -11,8 +11,6 @@ use tapa_xilinx::{run_hls_with_retry, CsynthReport, DeviceInfo, HlsJob, ToolRunn
 
 use crate::error::{CliError, Result};
 use crate::steps::synth::hls_sources::{optional_mtime, TaskSources};
-use crate::tapacc::cflags::{get_remote_hls_cflags, get_tapacc_cflags};
-use crate::tapacc::discover::{find_resource, Resource};
 use crate::util::run_ordered;
 
 use super::rtl_codegen::{read_module, TaskHdlInputs};
@@ -29,23 +27,6 @@ const SETTINGS: &str = "settings";
 
 pub(super) fn task_hls_dir(work_dir: &Path, task: &str) -> Utf8PathBuf {
     crate::util::utf8(work_dir.join("hls").join(task))
-}
-
-/// The common tail shared by all HLS jobs in this build.
-pub(super) fn hls_cflags(remote: bool) -> Vec<String> {
-    // Remote tools supply their own vendor headers via settings64.sh.
-    let mut cflags = if remote {
-        get_remote_hls_cflags()
-    } else {
-        get_tapacc_cflags()
-    };
-    cflags.push("-DTAPA_TARGET_DEVICE_".to_string());
-    cflags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
-    // Vitis HLS requires -I for gflags. Keep this last (see task_cflags).
-    if let Some(path) = find_resource(Resource::TAPA_EXTRA_RUNTIME_INCLUDE) {
-        cflags.push(format!("-I{}", path.display()));
-    }
-    cflags
 }
 
 /// Record a usable estimate before certifying or reusing HLS output.
@@ -220,22 +201,9 @@ pub(super) fn prune_inactive_hls_outputs(work_dir: &Path, inputs: &TaskHdlInputs
     Ok(())
 }
 
-/// Per-task HLS cflags: the task manifest's rewritten-tree include
-/// roots (the tree root, then one `-I` per include dir; the empty
-/// entry is the tree root itself, already covered), then the user's
-/// graph cflags, one `-D` per guard define, and the shared vendor
-/// tail ([`hls_cflags`]). The rewritten roots must precede
-/// user include paths so quoted and unchanged angle includes resolve
-/// to mirrored headers instead of same-named originals. Staging has
-/// already asserted the include dirs and defines are Tcl-safe.
-///
-/// The tail goes last on purpose: it ends with
-/// `-I<tapa-extra-runtime-include>`, and Vitis 2025.2's unified flow
-/// glues a `-cflags` token ending in the exact string `include` to
-/// whatever follows it (losing both), so that flag must close the
-/// string. Manifest include dirs must therefore not end in `include`
-/// either: the external-bucket dirs the manifest emits would hit the same
-/// glue.
+/// Search the rewritten tree first so both quoted and angle includes
+/// find the mirrored headers. An empty directory denotes the tree root.
+/// Task guards follow the user's flags and precede the vendor flags.
 fn task_cflags(user: &[String], tree: &Utf8Path, task: &Task, tail: &[String]) -> Vec<String> {
     let mut flags = vec![format!("-I{tree}")];
     for dir in &task.include_dirs {
@@ -373,11 +341,6 @@ mod tests {
         fixtures::design([("Add", crate::testutil::task("Add"))])
     }
 
-    /// The manifest→cflags contract: tree root and one `-I` per
-    /// include dir (empty = root, skipped), then user cflags and one
-    /// `-D` per guard, then the shared tail — whose closing
-    /// `-I<extra-runtime-include>` must remain the final token
-    /// (Vitis glues tokens onto paths ending in `include`).
     #[test]
     fn task_cflags_compose_tree_includes_user_defines_then_tail() {
         let task = Task {
@@ -395,7 +358,7 @@ mod tests {
             &task,
             &[
                 "-isystem/tapa-lib".to_string(),
-                "-I/extra-runtime-include".to_string(),
+                "-isystem/extra-runtime-include".to_string(),
             ],
         );
         assert_eq!(
@@ -408,7 +371,7 @@ mod tests {
                 "-I/app".to_string(),
                 "-DTAPA_TASK_DEF_Add".to_string(),
                 "-isystem/tapa-lib".to_string(),
-                "-I/extra-runtime-include".to_string(),
+                "-isystem/extra-runtime-include".to_string(),
             ]
         );
     }

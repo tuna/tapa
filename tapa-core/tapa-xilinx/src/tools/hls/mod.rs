@@ -89,9 +89,10 @@ impl HlsJob {
                 *src = crate::util::absolutize(&*src);
             }
         }
-        let mut split = false;
+        let mut split = None;
         for flag in &mut self.cflags {
-            let Some(range) = ToolValue::kernel_include(flag, &mut split) else {
+            let Some(("-I" | "-isystem", range)) = ToolValue::kernel_operand(flag, &mut split)
+            else {
                 continue;
             };
             let path = camino::Utf8Path::new(&flag[range.clone()]);
@@ -102,7 +103,7 @@ impl HlsJob {
         }
         // Include built-in Tcl and preserve each flag and source boundary.
         let key = format!(
-            "tapa-hls-cache-v1\n{}\n{:?}\n{:?}\n",
+            "tapa-hls-cache-v2\n{}\n{:?}\n{:?}\n",
             self.tcl()?,
             self.srcs,
             self.cflags,
@@ -368,18 +369,28 @@ mod tests {
             Utf8PathBuf::from("/abs/src/a.cpp"),
             Utf8PathBuf::from("/abs/src/sub/b.cpp"),
         ];
-        job.cflags = vec!["-I/abs/inc".into(), "-DFOO=/abs/inc".into()];
+        job.cflags = vec![
+            "-I/abs/my-include".into(),
+            "-DFOO=/abs/inc".into(),
+            "-isystem".into(),
+            "/sys-I".into(),
+            "-DN=end-D".into(),
+            "-DCOUNT=2".into(),
+        ];
         let env = kernel_inputs(&job).env;
         let lookup = |key: &str| env[key].to_string();
         let flags = &env["TAPA_KERNEL_CFLAGS_0"];
         assert_eq!(
             flags.render(|path| format!("/remote{path}")),
-            "-I/remote/abs/inc -DFOO=/abs/inc"
+            "-I/remote/abs/my-include/ -DFOO=/abs/inc -isystem /remote/sys-I/ -DN=end-D// -DCOUNT=2"
         );
         assert_eq!(lookup("TAPA_KERNEL_COUNT"), "2");
         assert_eq!(lookup("TAPA_KERNEL_PATH_0"), "/abs/src/a.cpp");
         assert_eq!(lookup("TAPA_KERNEL_PATH_1"), "/abs/src/sub/b.cpp");
-        assert_eq!(lookup("TAPA_KERNEL_CFLAGS_0"), "-I/abs/inc -DFOO=/abs/inc");
+        assert_eq!(
+            lookup("TAPA_KERNEL_CFLAGS_0"),
+            "-I/abs/my-include/ -DFOO=/abs/inc -isystem /sys-I/ -DN=end-D// -DCOUNT=2"
+        );
         assert!(!env.contains_key("TAPA_KERNEL_CFLAGS_1"));
     }
 

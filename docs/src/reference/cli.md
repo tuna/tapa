@@ -205,6 +205,14 @@ require `xilinx-slash` and use the built-in table.
 | `--other-hls-configs TCL` | Extra Tcl appended verbatim to every generated HLS script. |
 | `--override-report-schema-version VERSION` | Stamp `report.json` and `report.yaml` with this schema version instead of the built-in one. For testing report consumers. |
 
+Pass each compiler flag with its own `--cflags` option at analysis.
+For example, `--cflags=-Iboard-include --cflags=-DPIPELINED` both adds
+a search directory and defines `PIPELINED`. In the HLS project you may
+see a trailing slash on an include directory or an empty C++ comment on
+a macro expression. These keep Vitis from joining an operand ending in
+`-I`, `-D` or `-include` to the next flag. The same rule applies to
+remote builds.
+
 TAPA checks each fresh or cached HLS report against the requested task,
 part and clock period before using its metrics. Part names are compared
 case-insensitively. The target period may be rounded to the precision

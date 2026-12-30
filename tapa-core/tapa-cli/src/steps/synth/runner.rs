@@ -13,12 +13,13 @@ use crate::error::{CliError, Result};
 use crate::state::work as work_io;
 
 use super::device_resolve::resolve_device_info;
-use super::hls_run::{hls_cflags, prune_inactive_hls_outputs, run_hls_for_tasks};
+use super::hls_run::{prune_inactive_hls_outputs, run_hls_for_tasks};
 use super::hls_sources::stage_hls_sources;
 use super::post_synth_util::emit_post_synth_util;
 use super::report::{build_aie_section, write_top_report};
 use super::rtl_codegen::{publish_rtl_tree, stage_rtl_tree, write_templates_info, TaskHdlInputs};
 use super::SynthArgs;
+use crate::tapacc::cflags::hls_cflags;
 
 /// Validate the flag surface, resolve the device, persist settings,
 /// then drive manifest staging → HLS for every HLS-targeted task (upper

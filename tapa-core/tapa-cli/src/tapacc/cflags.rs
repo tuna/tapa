@@ -85,15 +85,25 @@ pub(crate) fn get_gcc_cflags() -> Vec<String> {
     local_cflags(false)
 }
 
-/// CFLAGS for remote-HLS C++ compilation.
-pub fn get_remote_hls_cflags() -> Vec<String> {
-    // Remote HLS stages these directories as -isystem paths. They do
-    // not share the remote compiler's native include directory.
-    let mut flags = base_cflags(None);
-    if cfg!(target_os = "macos") {
+/// Remote HLS supplies its vendor headers and native include directory.
+pub(crate) fn hls_cflags(remote: bool) -> Vec<String> {
+    let mut flags = if remote {
+        base_cflags(None)
+    } else {
+        get_tapacc_cflags()
+    };
+    if remote && cfg!(target_os = "macos") {
         flags.push(
             "-D__assert_rtn(func,file,line,expr)=__assert_fail(expr,file,line,func)".to_string(),
         );
+    }
+    flags.push("-DTAPA_TARGET_DEVICE_".to_string());
+    flags.push("-DTAPA_TARGET_XILINX_HLS_".to_string());
+    // A standalone compiler may find gflags without locating tapa.h.
+    if let Some(path) = find_resource(Resource::TAPA_EXTRA_RUNTIME_INCLUDE) {
+        if !flags.contains(&format!("-isystem{}", path.display())) {
+            flags.push(format!("-I{}", path.display()));
+        }
     }
     flags
 }

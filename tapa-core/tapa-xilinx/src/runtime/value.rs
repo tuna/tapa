@@ -13,37 +13,53 @@ pub struct ToolValue {
 }
 
 impl ToolValue {
-    /// Vitis reads one Tcl string. Keep every literal byte and mark just
-    /// the include path in each fused or split `-I` / `-isystem` argument.
+    /// Preserve operand boundaries in the single string Vitis takes for
+    /// C++ flags. Only include directories relocate on the build host.
     pub fn kernel_flags(cflags: &[String]) -> Self {
         let mut paths = Vec::new();
-        let mut split = false;
-        let mut offset = 0;
-        for flag in cflags {
-            if let Some(path) = Self::kernel_include(flag, &mut split) {
-                paths.push(offset + path.start..offset + path.end);
+        let mut split = None;
+        let mut text = String::with_capacity(cflags.iter().map(|f| f.len() + 1).sum());
+        for (i, flag) in cflags.iter().enumerate() {
+            if i != 0 {
+                text.push(' ');
             }
-            offset += flag.len() + 1;
+            let start = text.len();
+            text.push_str(flag);
+            let Some((option, range)) = Self::kernel_operand(flag, &mut split) else {
+                continue;
+            };
+            let end = start + range.end;
+            if option != "-D" {
+                paths.push(start + range.start..end);
+            }
+            // Vitis 2025.2 joins any word ending in one of these switches
+            // to the next flag. A directory separator (outside the path
+            // span) or an empty C++ line comment ends the operand.
+            let value = &flag[range];
+            if value.ends_with("-I") || value.ends_with("-D") || value.ends_with("-include") {
+                text.insert_str(end, if option == "-D" { "//" } else { "/" });
+            }
         }
-        Self {
-            text: cflags.join(" "),
-            paths,
-        }
+        Self { text, paths }
     }
 
-    /// Byte range of the include path, preserving any surrounding whitespace.
-    pub(crate) fn kernel_include(text: &str, split: &mut bool) -> Option<Range<usize>> {
+    pub(crate) fn kernel_operand(
+        text: &str,
+        split: &mut Option<&'static str>,
+    ) -> Option<(&'static str, Range<usize>)> {
         let text = text.trim_end();
         let flag = text.trim_start();
-        let path = if std::mem::take(split) {
-            flag
+        let (option, value) = if let Some(option) = split.take() {
+            (option, flag)
         } else {
-            flag.strip_prefix("-I")
-                .or_else(|| flag.strip_prefix("-isystem"))
-                .inspect(|v| *split = v.is_empty())?
-                .trim_start()
+            let option = ["-I", "-isystem", "-D"]
+                .into_iter()
+                .find(|o| flag.starts_with(o))?;
+            let value = flag[option.len()..].trim_start();
+            *split = value.is_empty().then_some(option);
+            (option, value)
         };
-        (!path.is_empty()).then_some(text.len() - path.len()..text.len())
+        (!value.is_empty()).then_some((option, text.len() - value.len()..text.len()))
     }
 
     pub fn path(path: impl Into<Utf8PathBuf>) -> Self {
