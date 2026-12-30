@@ -126,6 +126,15 @@ pub fn rtl_array_name(name: &str) -> Cow<'_, str> {
     array_fragments(name, false).map_or(Cow::Borrowed(name), |parts| Cow::Owned(parts.concat()))
 }
 
+/// Reuse one buffer for transient storage lookup and suffixed cells.
+pub(crate) fn write_array_name(dst: &mut String, name: &str) {
+    dst.clear();
+    match array_fragments(name, false) {
+        Some(parts) => dst.extend(parts),
+        None => dst.push_str(name),
+    }
+}
+
 /// Compare a physical pin with the spelling of a logical stream lane
 /// without allocating a temporary string for every lane.
 pub(crate) fn matches_array_name(name: &str, pin: &str) -> bool {

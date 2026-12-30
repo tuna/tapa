@@ -10,7 +10,7 @@
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::{btree_map::Entry, BTreeMap, HashSet};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
@@ -393,8 +393,7 @@ impl Task {
         let mut cell = String::new();
         self.frame_views()
             .filter_map(|(name, role)| {
-                cell.clear();
-                cell.push_str(&rtl_array_name(name));
+                crate::port::write_array_name(&mut cell, name);
                 cell.push_str(role.select(send, recv));
                 fixed.contains(cell.as_str()).then_some(name)
             })
@@ -416,33 +415,45 @@ impl Task {
         streams: &BTreeMap<&str, crate::FifoBindings<'_>>,
     ) -> BTreeMap<String, String> {
         let views = streams.iter().enumerate().filter_map(|(i, (&name, fifo))| {
-            (fifo.stream_depth().is_none() && fifo.frame.is_some()).then_some((i, name))
+            (fifo.stream_depth().is_none() && fifo.frame.is_some()).then_some((Some(i), name))
         });
         let mut aliases = BTreeMap::new();
-        self.assign_fifo_names(&mut aliases, Self::storage_conflicts(views));
+        if views.clone().next().is_some() {
+            // Local queues already own their route keys. Only move frame banks.
+            let locals = self.local_fifos().map(|(_, name)| (None, name));
+            let moved = Self::storage_conflicts(locals.chain(views));
+            self.assign_fifo_names(&mut aliases, moved.filter_map(|(i, name)| Some((i?, name))));
+        }
         aliases
     }
 
-    fn storage_conflicts<'a>(
-        names: impl Iterator<Item = (usize, &'a str)> + Clone,
-    ) -> impl Iterator<Item = (usize, &'a str)> {
-        // No need to index even a large array unless another base can
-        // contain a collapsed subscript before its own optional '['.
-        let possible = names.clone().any(|(_, name)| {
+    // Claim names in priority order. Every collision has an indexed
+    // spelling and one with a literal "_digit" before its first '['.
+    // The pairs need not match. Zip covers the smaller set in full,
+    // so at least one spelling of each collision is in the table.
+    fn storage_conflicts<'a, T>(
+        names: impl Iterator<Item = (T, &'a str)> + Clone,
+    ) -> impl Iterator<Item = (T, &'a str)> {
+        let indexed = names.clone().filter(|(_, name)| name.contains('['));
+        let literals = names.clone().filter(|(_, name)| {
             name.as_bytes()
                 .windows(2)
                 .take_while(|w| w[0] != b'[')
                 .any(|w| matches!(w, [b'_', b'0'..=b'9']))
         });
-        let mut lanes = HashSet::new();
-        // The first differing character is '[' or '_', in that order
-        // in the FIFO map. Only indexed names can win a collision.
+        let mut seen = HashMap::new();
+        for ((_, lane), (_, literal)) in indexed.zip(literals) {
+            seen.insert(rtl_array_name(lane), false);
+            seen.insert(rtl_array_name(literal), false);
+        }
+        let mut cell = String::new();
         names.filter(move |(_, name)| {
-            possible
-                && match rtl_array_name(name) {
-                    Cow::Owned(stem) => !lanes.insert(stem),
-                    Cow::Borrowed(stem) => lanes.contains(stem),
-                }
+            if seen.is_empty() {
+                return false;
+            }
+            crate::port::write_array_name(&mut cell, name);
+            seen.get_mut(cell.as_str())
+                .is_some_and(|claimed| std::mem::replace(claimed, true))
         })
     }
 

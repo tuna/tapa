@@ -501,18 +501,20 @@ mod tests {
             serde_json::json!({
                 "Top": {"level": "upper", "ports": [
                     {"cat":"ostreams", "name":"view", "type":"uint32", "width":32, "chan_count":1},
-                    typed_port("ostream", "view_0", "uint32", 32)
+                    typed_port("ostream", "view_0", "uint32", 32),
+                    typed_port("ostream", "q_0_Top", "uint32", 32)
                 ], "tasks": {
                     "A": [
-                        {"args": {"out": arg("q", "oframes")}},
+                        {"args": {"out": arg("q[0]", "oframes")}},
                         {"args": {"out": arg("view[0]", "oframes")}},
-                        {"args": {"out": arg("view_0", "oframes")}}
+                        {"args": {"out": arg("view_0", "oframes")}},
+                        {"args": {"out": arg("q_0_Top", "oframes")}}
                     ],
-                    "B": [{"args": {"in": arg("q", "iframes")}}],
+                    "B": [{"args": {"in": arg("q[0]", "iframes")}}],
                     "C": [{"args": {"out": arg("r", "ostream")}}],
                     "D": [{"args": {"in": arg("r", "iframes")}}]
                 }, "fifos": {
-                    "q": fifo(1536, ("A", 0), ("B", 0)), "r": fifo(512, ("C", 0), ("D", 0)),
+                    "q[0]": fifo(1536, ("A", 0), ("B", 0)), "r": fifo(512, ("C", 0), ("D", 0)),
                     "view[0]": {"produced_by": ["A", 1]}, "view_0": {"produced_by": ["A", 2]}
                 }},
                 "A": leaf("oframes", "out", Some(512)), "B": leaf("iframes", "in", Some(512)),
@@ -540,31 +542,36 @@ mod tests {
                 .find(|alias| alias.name == name)
                 .map(|alias| graph.vertices[alias.host].name.clone())
         };
-        assert_eq!(host("q_Top").as_deref(), Some("B_0"));
-        assert_eq!(host("q_Top_send").as_deref(), Some("A_0"));
-        assert_eq!(host("q_Top_recv").as_deref(), Some("B_0"));
+        assert_eq!(host("q[0]_Top").as_deref(), Some("B_0"));
+        assert_eq!(host("q_0_Top_send").as_deref(), Some("A_0"));
+        assert_eq!(host("q_0_Top_recv").as_deref(), Some("B_0"));
         assert_eq!(host("r_Top_send"), None);
         assert_eq!(host("r_Top_recv").as_deref(), Some("D_0"));
 
-        // A half exists only where its channel is split: `q` stays in one
+        // A half exists only where its channel is split: `q[0]` stays in one
         // slot, `r` crosses.
         let regions = graph
-            .materialize_regions(&[(0, 0), (0, 0), (1, 0), (0, 0), (0, 0), (1, 0)])
+            .materialize_regions(&[(0, 0), (0, 0), (1, 0), (1, 0), (0, 0), (0, 0), (1, 0)])
             .expect("aliases");
-        assert_eq!(regions["q_Top"], tapa_ir::Coor::slot(0, 0));
-        assert_eq!(regions["view[0]"], tapa_ir::Coor::slot(0, 0));
+        assert_eq!(regions["q[0]_Top"], tapa_ir::Coor::slot(0, 0));
+        // The bank on q_0_Top cannot use q[0]_Top's physical FIFO.
         assert_eq!(
-            regions["__tapa_fifo_3_view_0_fifo"],
+            regions["__tapa_fifo_1_q_0_Top_fifo"],
             tapa_ir::Coor::slot(1, 0)
         );
-        assert!(!regions.contains_key("q_Top_send"));
-        assert!(!regions.contains_key("q_Top_recv"));
+        assert_eq!(regions["view[0]"], tapa_ir::Coor::slot(0, 0));
+        assert_eq!(
+            regions["__tapa_fifo_4_view_0_fifo"],
+            tapa_ir::Coor::slot(1, 0)
+        );
+        assert!(!regions.contains_key("q_0_Top_send"));
+        assert!(!regions.contains_key("q_0_Top_recv"));
         assert_eq!(regions["r_Top_recv"], tapa_ir::Coor::slot(1, 0));
 
         let streams: Vec<_> = stream_nets(&graph)
             .map(|(link, depth, net)| (link, depth, net.width))
             .collect();
-        assert_eq!(streams, [("q_Top", 2, 35), ("r_Top", 2, 35)]);
+        assert_eq!(streams, [("q[0]_Top", 2, 35), ("r_Top", 2, 35)]);
     }
 
     #[test]
