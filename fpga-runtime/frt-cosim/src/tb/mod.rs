@@ -813,16 +813,39 @@ fn mmap_buses<'a>(args: &'a Arguments<'a>, dut: &Dut, mode: &Mode) -> Result<Vec
             )));
         }
     }
+    let mut explicit = Vec::new();
+    let mut name = String::new();
     let mut buses = Vec::with_capacity(groups.len());
     for mut regions in groups.into_values() {
         let port = regions[0];
         let last = regions.iter().map(|a| a.last).max().unwrap();
         let mut widths = tapa_protocol::AxiWidths::default();
-        let mut name = port.axi.to_string();
-        for pin in axi_signals() {
-            let rule = pin.width_rule();
+        port.axi.as_ref().clone_into(&mut name);
+        // Only bare prefixes can use token concatenation. A complete
+        // interface needs no additional waveform connections.
+        let bare = tapa_ir::port::is_ascii_identifier(&port.axi);
+        let mut full = bare;
+        explicit.clear();
+        for pin in tapa_protocol::m_axi_ports() {
             name.truncate(port.axi.len());
             name.push_str(pin.suffix);
+            if !simulated(pin) {
+                let declared = match &dut.header {
+                    Some(h) => h.pin(&name).and_then(|p| p.direction),
+                    None if dut.ports.is_empty() => Some(pin.direction),
+                    None => dut.ports.get(name.as_str()).and_then(|p| p.direction),
+                };
+                if declared == Some(pin.direction) {
+                    explicit.push(pin);
+                } else {
+                    full = false;
+                }
+                continue;
+            }
+            if !bare {
+                explicit.push(pin);
+            }
+            let rule = pin.width_rule();
             // XML fixes its own data width. A ZIP needs a resolvable
             // declaration even when Verilator also supplied a header.
             let data = matches!(rule, AxiWidth::Data | AxiWidth::Strobe);
@@ -866,7 +889,7 @@ fn mmap_buses<'a>(args: &'a Arguments<'a>, dut: &Dut, mode: &Mode) -> Result<Vec
             bytes,
             read_id: widths.ids[0],
             write_id: widths.ids[1],
-            explicit: xsim::explicit_pins(dut, &port.axi),
+            explicit: (!full).then(|| std::mem::take(&mut explicit)),
             regions,
         });
     }

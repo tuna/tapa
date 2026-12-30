@@ -39,10 +39,6 @@ pub(super) fn dpi_port(arg: &ArgSpec) -> impl std::fmt::Display + '_ {
     })
 }
 
-pub(super) fn axi_prefix(name: &str) -> Option<&str> {
-    is_ascii_identifier(name).then_some(name)
-}
-
 pub(super) fn signal<'a>(name: &'a str, suffix: &'a str) -> impl std::fmt::Display + 'a {
     // Every nonempty protocol suffix starts with an underscore.
     let stem = if name.is_empty() { suffix } else { name };

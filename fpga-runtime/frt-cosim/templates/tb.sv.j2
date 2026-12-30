@@ -302,7 +302,7 @@ end
 `define TAPA_COSIM_MASTERS \
 {% for bus in buses %}{% let arg = bus.port -%}
 {% if let Some(pins) = bus.explicit -%}
-{% if let Some(base) = names::axi_prefix(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ base }}, {{ arg.host.id }}) \
+{% if tapa_ir::port::is_ascii_identifier(arg.axi) %}  `TAPA_COSIM_ACTIVE({{ arg.axi }}, {{ arg.host.id }}) \
 {% endif -%}
 {% let prefix %}{{ tapa_protocol::M_AXI_PREFIX }}{{ arg.host.id }}{% endlet -%}
 {% for pin in pins %}  `TAPA_COSIM_PIN({{ names::signal(arg.axi, pin.suffix) }}, {{ prefix }}{{ pin.suffix }}) \

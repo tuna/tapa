@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{names, simulated, Dut};
+use crate::tb::names;
 
 impl super::Testbench<'_> {
     // All imports of one DPI function must have identical signatures.
@@ -20,37 +20,6 @@ impl super::Testbench<'_> {
         let payload = streams.map(|stream| stream.width_bytes).max().unwrap();
         8 * (payload + 1)
     }
-}
-
-/// A bare bus uses the active macro, plus any declared waveform
-/// outputs. A complete bare bus needs only the full macro.
-pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort>> {
-    use tapa_protocol::m_axi_ports;
-
-    let escaped = names::axi_prefix(bus).is_none();
-    let mut name = bus.to_owned();
-    let mut declared = |pin: &AxiPort| {
-        name.truncate(bus.len());
-        name.push_str(pin.suffix);
-        match &dut.header {
-            Some(header) => header.pin(&name).and_then(|p| p.direction) == Some(pin.direction),
-            None => {
-                dut.ports.is_empty()
-                    || dut.ports.get(name.as_str()).and_then(|p| p.direction) == Some(pin.direction)
-            }
-        }
-    };
-    if !escaped && m_axi_ports().filter(|p| !simulated(p)).all(&mut declared) {
-        return None;
-    }
-    let explicit = |pin: &&AxiPort| {
-        if simulated(pin) {
-            escaped
-        } else {
-            declared(pin)
-        }
-    };
-    Some(m_axi_ports().filter(explicit).collect())
 }
 
 /// The memory model counts bytes in N and ID bits in R and W.
@@ -157,6 +126,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{mmap, scalar};
     use crate::metadata::Mode;
+    use crate::tb::Dut;
     use std::os::unix::ffi::OsStrExt as _;
 
     /// A work directory, and the files under it, may have spaces and other
