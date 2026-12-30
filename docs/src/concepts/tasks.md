@@ -117,7 +117,10 @@ definitions.
   independently. Both still name the same channels.
   `tapa analyze` rejects an early return before the chain and calls that
   control flow can skip or repeat, including calls in the arms of `?:` or
-  the right operand of `&&` or `||`. Put runtime choices in a leaf task.
+  the right operand of `&&` or `||`. An initializer must not return from
+  the upper task or throw an exception. A lambda can return to its caller,
+  but it must not throw to bypass the chain. Put runtime choices in a leaf
+  task.
   An invoke in an unevaluated operand, such as
   `sizeof(t.invoke(A))` or `noexcept(t.invoke(A))`, or in the body of a
   discarded lambda never runs, so the analyzer rejects it too. A comma

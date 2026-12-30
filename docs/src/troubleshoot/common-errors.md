@@ -91,8 +91,9 @@ Two diagnostics point to the same boundary.
 
 An upper task can declare channels, constants and local sequences, use
 `assert` and connect tasks with one `.invoke()` chain. Check initializers
-too. A declaration that reassigns a stream, changes a parameter or
-increments an earlier sequence can trigger this error.
+too. A declaration that reassigns a stream, changes a parameter,
+increments an earlier sequence or exits the task can trigger this
+error.
 
 Put computation and branches in leaves.
 For instance, `.invoke(Task2, s, n * 2, out)` tries to compute an argument in

@@ -91,16 +91,6 @@ const clang::CXXMemberCallExpr* TapaInvoke(const clang::Stmt* stmt) {
   return call;
 }
 
-// Clang's control-flow graph also visits operands that never execute.
-static bool Unevaluated(const clang::Stmt* node, const clang::Stmt*) {
-  if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
-    const auto* callee = call->getDirectCallee();
-    return callee && call->isUnevaluatedBuiltinCall(callee->getASTContext());
-  }
-  return llvm::isa<clang::CXXNoexceptExpr, clang::CXXUuidofExpr,
-                   clang::ExpressionTraitExpr>(node);
-}
-
 static bool IsAssertion(const clang::Stmt* stmt, const clang::ASTContext& ctx) {
   const auto& sm = ctx.getSourceManager();
   for (auto loc = stmt->getBeginLoc(); loc.isMacroID();
@@ -153,10 +143,13 @@ static const clang::Expr* UpdateOperand(const clang::CallExpr* call,
   return call->getArg(0);
 }
 
-// Return the destination of an update, or the runtime expression itself.
+// Return the destination of an update or the statement hardware drops.
 // A debug predicate may call software but cannot change a binding.
-static const clang::Expr* ComputationSite(const clang::Stmt* node,
+static const clang::Stmt* ComputationSite(const clang::Stmt* node,
                                           const clang::ASTContext& ctx) {
+  if (llvm::isa<clang::ReturnStmt>(node)) return node;
+  if (llvm::isa<clang::CXXThrowExpr>(node))
+    return IsAssertion(node, ctx) ? nullptr : node;
   if (const auto* op = llvm::dyn_cast<clang::BinaryOperator>(node))
     return op->isAssignmentOp() ? op->getLHS() : nullptr;
   if (const auto* op = llvm::dyn_cast<clang::UnaryOperator>(node))
@@ -218,7 +211,8 @@ static bool IsBinding(const clang::Stmt* site, const clang::FunctionDecl* owner,
 // modify a binding when std::is_constant_evaluated() is false.
 static bool RunsAtRuntime(const clang::Stmt* stmt,
                           const clang::ASTContext& ctx) {
-  const auto* expr = llvm::cast<clang::Expr>(stmt);
+  const auto* expr = llvm::dyn_cast<clang::Expr>(stmt);
+  if (!expr) return true;
   clang::Expr::EvalResult result;
   return expr->isValueDependent() || !expr->EvaluateAsRValue(result, ctx) ||
          result.HasSideEffects;
@@ -228,32 +222,27 @@ static bool RunsAtRuntime(const clang::Stmt* stmt,
 // sites, then splice nested bodies into their callers in execution order.
 static clang::SourceLocation CheckFlow(SourceFunction& source) {
   using Site = const clang::Stmt*;
-  llvm::SmallDenseMap<Site, Site, 8> sites, effects;
+  llvm::SmallDenseMap<Site, Site, 8> lambdas, effects;
   const auto& ctx = source.decl->getASTContext();
   llvm::SmallVector<const clang::FunctionDecl*, 2> scopes;
-  VisitStatements(
-      source.chain,
-      [&](Site node, Site) {
-        if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
-          scopes.push_back(lambda->getCallOperator());
-        if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
-          const auto* fn = call->getDirectCallee();
-          if (fn && clang::isLambdaCallOperator(fn)) {
-            sites[node] = llvm::cast<clang::CXXMethodDecl>(fn)
-                              ->getParent()
-                              ->getLambdaCallOperator()
-                              ->getBody();
-            return;
-          } else if (TapaInvoke(node)) {
-            sites[node] = node;
-            return;
-          }
-        }
-        if (const auto* site = ComputationSite(node, ctx);
-            site && RunsAtRuntime(node, ctx))
-          effects[node] = site;
-      },
-      Unevaluated);
+  VisitStatements(source.chain, [&](Site node, Site) {
+    if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
+      scopes.push_back(lambda->getCallOperator());
+    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
+      const auto* fn = call->getDirectCallee();
+      if (fn && clang::isLambdaCallOperator(fn)) {
+        lambdas[node] = llvm::cast<clang::CXXMethodDecl>(fn)
+                            ->getParent()
+                            ->getLambdaCallOperator()
+                            ->getBody();
+        return;
+      }
+      if (TapaInvoke(node)) return;
+    }
+    if (const auto* site = ComputationSite(node, ctx);
+        site && RunsAtRuntime(node, ctx))
+      effects[node] = site;
+  });
   if (effects.empty() && source.calls.empty()) return {};
   scopes.push_back(source.decl);
 
@@ -285,7 +274,11 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node);
               lambda && lambda->capture_size())
             order.push_front({nullptr, lambda->getCallOperator(), scope});
-          Site site = sites.lookup(node);
+          // Returning from a lambda resumes its caller, but a return in a
+          // statement expression can bypass the whole task chain.
+          if (scope != source.decl && llvm::isa<clang::ReturnStmt>(node))
+            continue;
+          Site site = lambdas.lookup(node);
           if (Site target = effects.lookup(node);
               target && (target == node || !IsAssertion(node, ctx) ||
                          IsBinding(target, source.decl, scope)))
@@ -293,13 +286,12 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           else if (Site nested = effects.lookup(site);
                    nested && RunsAtRuntime(node, ctx))
             effect = nested;
-          auto part = pending.find(site);
+          auto part = pending.find(site ? site : node);
           if (part == pending.end()) continue;
           if (part->second.empty() || it.hasCycle() ||
               !dom.dominates(block, &cfg->getEntry()))
             return stmt->getStmt()->getBeginLoc();
-          if (node == site && scope != source.decl)
-            part->second.front().scope = scope;
+          if (!site && scope != source.decl) part->second.front().scope = scope;
           order.splice(order.begin(), part->second);
         }
       }

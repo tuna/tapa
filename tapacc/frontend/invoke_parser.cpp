@@ -748,10 +748,12 @@ void DiagnoseTaskBody(const SourceFunction& function) {
     if (!computation) continue;
     ErrorAt(ctx, computation->getBeginLoc(),
             "upper task '%0' computes outside its invokes. Hardware wires "
-            "ports and constants directly and cannot run calls or assignments "
-            "to prepare a binding. Use a constant expression or move this "
-            "computation into a leaf task")
-        .AddString(func->getNameAsString());
+            "ports and constants directly and cannot %1. Use a constant "
+            "expression or move this computation into a leaf task")
+        << func->getNameAsString()
+        << (llvm::isa<clang::ReturnStmt, clang::CXXThrowExpr>(computation)
+                ? "skip a child on return or throw"
+                : "run calls or assignments to prepare a binding");
   }
   if (!first) return;
 

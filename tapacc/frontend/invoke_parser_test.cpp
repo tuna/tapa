@@ -884,6 +884,14 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       tapa::seq other{(External(&n), 0)};
       tapa::seq before{(Enter(n), 0)};
       tapa::seq after{(Leave{n}, 0)};
+      tapa::seq skipped{({
+        if (n) return;
+        0;
+      })};
+      tapa::seq interrupted{[&] {
+        if (n) throw 5;
+        return 0;
+      }()};
       (
           [n, &q]() mutable {
             assert((++n, true));
@@ -893,9 +901,11 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(12));
+  ASSERT_THAT(run.diags, SizeIs(14));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
+  EXPECT_THAT(run.diags,
+              ::testing::Contains(HasSubstr("skip a child")).Times(2));
 }
 
 TEST(InvokeParser, UpperStatementsCannotChangeLaterBindings) {
