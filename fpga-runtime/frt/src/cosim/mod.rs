@@ -7,6 +7,9 @@ use frt_cosim::runner::verilator::VerilatorRunner;
 use frt_cosim::runner::xsim::XsimRunner;
 use frt_cosim::runner::{SimRunner, Simulation};
 use std::collections::HashMap;
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -88,7 +91,7 @@ impl CosimDevice {
                     dpi_lib: dpi_lib_path("verilator")?,
                 }),
                 Simulator::Xsim { legacy } => Box::new(XsimRunner {
-                    dpi_lib: dpi_lib_path("xsim")?,
+                    dpi_lib: xsim_library(extract_dir.path())?,
                     options: frt_cosim::tb::xsim::XsimOptions {
                         save_waveform: env_bool(env::FRT_XSIM_SAVE_WAVEFORM),
                         legacy: *legacy,
@@ -320,33 +323,52 @@ fn make_tb_dir(
     Ok((dir, None))
 }
 
+// Tcl can only name UTF-8 paths. Keep a native target behind an alias
+// with the same lifetime as the extracted RTL, including manual runs.
+fn xsim_library(extracted: &Path) -> Result<PathBuf> {
+    let path = dpi_lib_path("xsim")?;
+    if path.to_str().is_some() {
+        return Ok(path);
+    }
+    let alias = tempfile::tempdir_in(extracted)?
+        .keep()
+        .join(dpi_library_name("xsim"));
+    std::os::unix::fs::symlink(path, &alias)?;
+    Ok(alias)
+}
+
 fn dpi_lib_path(variant: &str) -> Result<PathBuf> {
     // FRT is linked into libtapa or the host executable. Search relative to
     // that image first, including when the host lives outside the install.
-    let self_path = self_lib_path().unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
-    dpi_lib_path_from_exe(&self_path, variant, |name| std::env::var(name).ok())
-}
-
-fn self_lib_path() -> Option<PathBuf> {
     static IMAGE: u8 = 0;
-    let ptr = (&raw const IMAGE).cast();
-    // SAFETY: zeroed is valid for Dl_info (it is a plain-old-data C struct).
+    // SAFETY: zeroes initialize plain C data.
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-    // SAFETY: IMAGE has a stable address in the image containing FRT.
-    if unsafe { libc::dladdr(ptr, &raw mut info) } != 0 && !info.dli_fname.is_null() {
-        // SAFETY: dli_fname is non-null (checked above) and points to a
-        // NUL-terminated string managed by the dynamic linker.
-        let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
-        path.to_str().ok().map(PathBuf::from)
+    // SAFETY: IMAGE has a stable address within the runtime.
+    let found = unsafe { libc::dladdr((&raw const IMAGE).cast(), &raw mut info) };
+    let path = if found != 0 {
+        // SAFETY: this image remains loaded through the copy.
+        unsafe { image_path(info.dli_fname) }
     } else {
         None
+    };
+    let path = path.unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
+    dpi_lib_path_from_exe(&path, variant, |name| std::env::var_os(name))
+}
+
+/// Copy a null or loader-owned C string while the image is open.
+unsafe fn image_path(name: *const libc::c_char) -> Option<PathBuf> {
+    if name.is_null() {
+        return None;
     }
+    // SAFETY: the caller keeps the NUL-terminated loader string live.
+    let path = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+    (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(path)))
 }
 
 fn dpi_lib_path_from_exe(
     exe: &Path,
     variant: &str,
-    env: impl Fn(&str) -> Option<String>,
+    env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<PathBuf> {
     let name = dpi_library_name(variant);
     // Keep one path buffer until we find the first existing candidate.
@@ -375,9 +397,10 @@ fn dpi_lib_path_from_exe(
         })
         .or_else(|| {
             env("LD_LIBRARY_PATH")?
-                .split(':')
+                .as_bytes()
+                .split(|&b| b == b':')
                 .filter(|dir| !dir.is_empty())
-                .find_map(|dir| search(Path::new(dir), &[""]))
+                .find_map(|dir| search(Path::new(OsStr::from_bytes(dir)), &[""]))
         })
         // A statically linked host can still carry tapa g++'s DT_RUNPATH.
         .or_else(|| dpi_lib_path_from_loader(&name))
@@ -390,9 +413,6 @@ fn dpi_lib_path_from_exe(
 /// Ask the dynamic loader for a bare library name on glibc.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
-    use std::ffi::{CStr, CString, OsStr};
-    use std::os::unix::ffi::OsStrExt as _;
-
     // libc exposes RTLD_DI_LINKMAP but omits glibc's struct link_map.
     // Only its first two fields are needed before closing the handle.
     #[repr(C)]
@@ -401,7 +421,7 @@ fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
         l_name: *mut libc::c_char,
     }
 
-    let c_name = CString::new(name).ok()?;
+    let c_name = std::ffi::CString::new(name).ok()?;
     // SAFETY: c_name is a live NUL-terminated library name.
     let handle = unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
     if handle.is_null() {
@@ -412,16 +432,10 @@ fn dpi_lib_path_from_loader(name: &str) -> Option<PathBuf> {
     // writes a `*mut link_map` through the out-pointer.
     let rc = unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, (&raw mut map).cast()) };
     let resolved = if rc == 0 && !map.is_null() {
-        // SAFETY: `map` points at a loader-owned link_map whose `l_name` is a
-        // NUL-terminated path string valid until `dlclose`.
-        let name_ptr = unsafe { (*map).l_name };
-        if name_ptr.is_null() {
-            None
-        } else {
-            // SAFETY: `name_ptr` is a NUL-terminated string owned by the loader.
-            let bytes = unsafe { CStr::from_ptr(name_ptr) }.to_bytes();
-            (!bytes.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(bytes)))
-        }
+        // SAFETY: the handle keeps the link map live until dlclose.
+        let name = unsafe { (*map).l_name };
+        // SAFETY: the loader owns this string until dlclose.
+        unsafe { image_path(name) }
     } else {
         None
     };
@@ -436,11 +450,7 @@ fn dpi_lib_path_from_loader(_name: &str) -> Option<PathBuf> {
 }
 
 fn dpi_library_name(variant: &str) -> String {
-    format!(
-        "{}frt_dpi_{variant}{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX,
-    )
+    format!("{DLL_PREFIX}frt_dpi_{variant}{DLL_SUFFIX}")
 }
 
 impl Device for CosimDevice {
@@ -1275,7 +1285,7 @@ mod tests {
         variant: &str,
         exe: &Path,
         dir: &Path,
-        env: impl Fn(&str) -> Option<String>,
+        env: impl Fn(&str) -> Option<OsString>,
     ) {
         std::fs::create_dir_all(dir).expect("create library directory");
         let library = dir.join(dpi_library_name(variant));
@@ -1303,14 +1313,14 @@ mod tests {
     #[test]
     fn dpi_lib_path_finds_installed_layout_via_tapa_home() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let home = tmp.path().join("tapa-home");
+        let home = tmp.path().join(OsStr::from_bytes(b"tapa-home-\xff"));
         check_dpi_library(
             "xsim",
             &tmp.path().join("somewhere/else/vadd-host"),
             &home.join("usr/lib"),
             |name| {
                 assert_eq!(name, "TAPA_HOME");
-                Some(home.to_str().expect("TAPA_HOME").to_owned())
+                Some(home.as_os_str().to_owned())
             },
         );
     }

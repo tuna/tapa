@@ -1,26 +1,26 @@
 {%- macro add_files(files) -%}
 {%- if !files.is_empty() -%}
-add_files -norecurse -scan_for_includes [list{% for f in files %} {{ self::tcl_word(f) }}{% endfor %}]
+add_files -norecurse -scan_for_includes [list{% for f in files %} {{ self::tcl_word(f)? }}{% endfor %}]
 {%- endif -%}
 {%- endmacro -%}
 {%- let module = names::testbench(spec, false) -%}
-{%- let tb_dir = self::tcl_word(tb_dir) -%}
+{%- let tb_dir = self::tcl_word(tb_dir)? -%}
 {%- let dpi_root = self::dpi_root(dpi_lib) -%}
 {%- let dpi_name = dpi_lib.strip_prefix(dpi_root).unwrap_or(dpi_lib).with_extension("") -%}
 create_project -force cosim {{ tb_dir }}/run -part {{ part_num }}
 set ORIG_RTL_PATH "{{ tb_dir }}"
 {{ add_files(spec.verilog_files) }}
 {% for f in spec.tcl_files -%}
-source {{ self::tcl_word(f) }}
+source {{ self::tcl_word(f)? }}
 {% endfor -%}
 {{ add_files(spec.xci_files) }}
 upgrade_ip -quiet [get_ips *]
 set_property SOURCE_SET sources_1 [get_filesets sim_1]
-add_files [list {{ self::tcl_word(tb_sv_file) }}]
+add_files [list {{ self::tcl_word(tb_sv_file)? }}]
 set_property top {{ module }} [get_filesets sim_1]
 set_property XELAB.MT_LEVEL off [get_filesets sim_1]
 set_property -name {% if !options.legacy %}xsim.elaborate.{% endif %}xelab.more_options \
-  -value {-sv_root {{ dpi_root.display() }} -sv_lib {{ self::tcl_word(dpi_name) }}} -objects [get_filesets sim_1]
+  -value {-sv_root {{ dpi_root.display() }} -sv_lib {{ self::tcl_word(dpi_name)? }}} -objects [get_filesets sim_1]
 {% if options.save_waveform %}
 set_property -name {xsim.simulate.log_all_signals} -value {true} -objects [get_filesets sim_1]
 set_property -name {xsim.simulate.wdb} -value {wave.wdb} -objects [get_filesets sim_1]

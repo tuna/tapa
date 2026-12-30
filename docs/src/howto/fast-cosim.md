@@ -52,6 +52,11 @@ With `-cosim_work_dir`, inspect the inputs in `rtl/`, `tb.sv` and
 `tb.cpp` and the completed build in `obj_dir/`. Set `OBJCACHE=ccache`
 to reuse compiled C++ across runs if ccache is installed.
 
+FRT searches for the DPI library using native file names. For an XSim
+library path outside UTF-8 it creates a link beside the extracted RTL.
+Keep the XSim work and temporary directories on UTF-8 paths so Tcl can
+name them.
+
 If several installations share the machine, set `VERILATOR_BIN` to the
 full path of the intended executable. Older releases can reject the AXI master that
 Vitis HLS generates for an `mmap` port, and the failure surfaces as a

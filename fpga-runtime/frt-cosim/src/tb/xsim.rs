@@ -121,7 +121,10 @@ pub fn render_tcl(
 fn dpi_root(lib: &Path) -> &Path {
     lib.ancestors()
         .skip(1)
-        .find(|dir| !dir.as_os_str().is_empty() && dir.to_string_lossy().chars().all(unquoted))
+        .find(|dir| {
+            dir.to_str()
+                .is_some_and(|s| !s.is_empty() && s.chars().all(unquoted))
+        })
         .unwrap_or_else(|| Path::new("."))
 }
 
@@ -131,10 +134,13 @@ fn unquoted(c: char) -> bool {
 
 /// Keep paths together in Tcl words and double quotes. The braced xelab
 /// options pass the backslashes through to the generated shell script.
-fn tcl_word(path: &Path) -> impl fmt::Display + '_ {
+fn tcl_word(path: &Path) -> Result<impl fmt::Display + '_> {
     use fmt::Write as _;
-    fmt::from_fn(move |f| {
-        for c in path.to_string_lossy().chars() {
+    let path = path.to_str().ok_or_else(|| {
+        CosimError::Metadata(format!("XSim Tcl requires UTF-8 paths: {}", path.display()))
+    })?;
+    Ok(fmt::from_fn(move |f| {
+        for c in path.chars() {
             match c {
                 '\n' => f.write_str("\\n")?,
                 '\r' => f.write_str("\\r")?,
@@ -143,7 +149,7 @@ fn tcl_word(path: &Path) -> impl fmt::Display + '_ {
             }
         }
         Ok(())
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -151,6 +157,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{mmap, scalar};
     use crate::metadata::Mode;
+    use std::os::unix::ffi::OsStrExt as _;
 
     /// A work directory, and the files under it, may have spaces and other
     /// characters Tcl splits or substitutes on: each stays one word.
@@ -159,14 +166,20 @@ mod tests {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![]);
         spec.verilog_files.push("/x/a b/Top.v".into());
         spec.tcl_files.push("/x/a b/[ip]\ninit\r.tcl".into());
-        let tcl = render_tcl(
-            &spec,
-            Path::new("/work/my run $1;{x}"),
-            Path::new("/tmp/my libs (x)/libfrt_dpi_xsim.so"),
-            "xcu55c-fsvh2892-2L-e",
-            XsimOptions::default(),
-        )
-        .expect("render Tcl");
+        let render = |lib| {
+            render_tcl(
+                &spec,
+                Path::new("/work/my run $1;{x}"),
+                lib,
+                "xcu55c-fsvh2892-2L-e",
+                XsimOptions::default(),
+            )
+        };
+        let tcl = render(Path::new("/tmp/my libs (x)/libfrt_dpi_xsim.so")).expect("render Tcl");
+        let bad = std::ffi::OsStr::from_bytes(b"/tmp/\xff/libfrt_dpi_xsim.so");
+        let err =
+            render(Path::new(bad)).expect_err("a replacement character would change the file");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
         for line in [
             r"create_project -force cosim /work/my\ run\ \$1\;\{x\}/run -part",
             r#"set ORIG_RTL_PATH "/work/my\ run\ \$1\;\{x\}""#,
