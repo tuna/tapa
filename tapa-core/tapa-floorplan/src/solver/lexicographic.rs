@@ -13,7 +13,7 @@ const PIN_ROW: &str = "lexicographic_pin";
 /// from the choices themselves. Relative slack there can buy extra hops
 /// or distance on large designs.
 fn pin_bound(lp: &LpModel, achieved: f64) -> f64 {
-    if lp.has_continuous(&lp.objective) {
+    if lp.has_continuous(&lp.objective.terms) {
         SOLUTION_TOLERANCE.mul_add(achieved.abs().max(1.0), achieved)
     } else {
         achieved
@@ -93,7 +93,7 @@ mod tests {
         let pin_row = &model.constraints[rows_before];
         assert_eq!(pin_row.name, PIN_ROW);
         assert_eq!(pin_row.op, Comparison::Le);
-        assert_eq!(pin_row.expr, cost);
+        assert_eq!(pin_row.terms, cost.terms);
         assert_eq!(pin_row.rhs.to_bits(), 1_000_000.0_f64.to_bits());
         assert_eq!(model.objective, rank_objective(&rows));
     }

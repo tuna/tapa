@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(row.op, Comparison::Le);
         assert_eq!(row.rhs.to_bits(), 0.0_f64.to_bits());
         assert_eq!(
-            row.expr.terms,
+            row.terms,
             vec![
                 (1.0, path_vars[0].var(1)),
                 (2.0, path_vars[0].var(2)),

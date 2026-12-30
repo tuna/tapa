@@ -70,39 +70,31 @@ impl LinExpr {
     }
 
     /// CBC accepts each variable once per row. Sum in insertion order,
-    /// keeping the first position. Strictly increasing IDs relative to
-    /// the first need no index, even when a coupling row ends with the
-    /// earlier assignment variable.
+    /// dropping zero sums and keeping the first position of each variable.
+    /// IDs increasing relative to the first need no index, even when
+    /// a coupling row ends with the earlier assignment variable.
     fn combined(mut self) -> Self {
         let start = self.terms.first().map_or(0, |(_, var)| var.0);
         let offsets = self.terms.iter().map(|(_, var)| var.0.wrapping_sub(start));
-        if offsets.is_sorted_by(|a, b| a < b) {
-            return self;
-        }
-        let mut positions = HashMap::with_capacity(self.terms.len());
-        for i in 0..self.terms.len() {
-            let (coefficient, var) = self.terms[i];
-            let next = positions.len();
-            let slot = *positions.entry(var).or_insert(next);
-            if slot == next {
-                self.terms[next] = (coefficient, var);
-            } else {
-                self.terms[slot].0 += coefficient;
+        if !offsets.is_sorted_by(|a, b| a < b) {
+            let mut positions = HashMap::with_capacity(self.terms.len());
+            for i in 0..self.terms.len() {
+                let (coefficient, var) = self.terms[i];
+                let next = positions.len();
+                let slot = *positions.entry(var).or_insert(next);
+                if slot == next {
+                    self.terms[next] = (coefficient, var);
+                } else {
+                    self.terms[slot].0 += coefficient;
+                }
             }
+            self.terms.truncate(positions.len());
         }
-        self.terms.truncate(positions.len());
+        self.terms.retain(|&(coefficient, _)| coefficient != 0.0);
         self
     }
 
-    /// The terms CBC sees. A zero coefficient, including negative zero,
-    /// contributes neither to the row nor to its rounding tolerance.
-    pub(super) fn nonzero_terms(&self) -> impl Iterator<Item = (f64, LpVar)> + '_ {
-        self.terms.iter().copied().filter(|&(coef, _)| coef != 0.0)
-    }
-
     /// Append generated coefficients in model order, skipping zero loads.
-    /// Expressions built from arbitrary terms may still contain zeros after
-    /// repeated coefficients have been summed.
     pub(crate) fn push(&mut self, coefficient: f64, var: LpVar) {
         if coefficient != 0.0 {
             self.terms.push((coefficient, var));
@@ -117,11 +109,11 @@ impl LinExpr {
     }
 }
 
-/// Internal constraint record.
+/// CBC reads a sparse row with a constant on the right only.
 #[derive(Debug, Clone)]
 pub(crate) struct ConstraintDef {
     pub name: String,
-    pub expr: LinExpr,
+    pub terms: Vec<(f64, LpVar)>,
     pub op: Comparison,
     pub rhs: f64,
 }
@@ -189,11 +181,11 @@ impl LpModel {
 
     /// Only continuous columns can introduce decimal output residuals
     /// after the binary choices have been read back.
-    pub(crate) fn has_continuous(&self, expr: &LinExpr) -> bool {
+    pub(crate) fn has_continuous(&self, terms: &[(f64, LpVar)]) -> bool {
         !self.bounds.is_empty()
-            && expr
-                .nonzero_terms()
-                .any(|(_, var)| self.bounds.binary_search_by_key(&var, |b| b.0).is_ok())
+            && terms
+                .iter()
+                .any(|(_, var)| self.bounds.binary_search_by_key(var, |b| b.0).is_ok())
     }
 
     /// Replace the objective expression.
@@ -201,7 +193,8 @@ impl LpModel {
         self.objective = objective.combined();
     }
 
-    /// Add a named constraint `expr op rhs`.
+    /// Add a named constraint `expr op rhs`. Fold the constant once so
+    /// incumbent checks evaluate exactly the row sent to CBC.
     pub fn add_constraint(
         &mut self,
         name: impl Into<String>,
@@ -211,9 +204,9 @@ impl LpModel {
     ) {
         self.constraints.push(ConstraintDef {
             name: name.into(),
-            expr: expr.combined(),
+            rhs: rhs - expr.constant,
+            terms: expr.combined().terms,
             op,
-            rhs,
         });
     }
 

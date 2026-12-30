@@ -171,6 +171,12 @@ in `device::model` returns the center in quarter units so site offsets and
 region centers share a scale. The objective doubles the vertical distance
 before weighting by wire count.
 
+The placement and routing models sum each column's coefficients in
+insertion order, drop zero sums and move each row's constant to the right.
+The LP writer, model fingerprints and incumbent checks use those same
+rows. A canceled offset cannot hide an extra wire or enlarge the
+tolerance on a continuous constraint.
+
 The LP writer reserves `xN` for variable N. CBC can report columns in any
 order. `LpSolution::value` returns `Some` for a reported value, including
 zero. An incumbent must supply every model column exactly once. Unknown

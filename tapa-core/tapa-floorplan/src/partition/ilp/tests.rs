@@ -59,8 +59,8 @@ fn row<'a>(model: &'a LpModel, name: &str) -> &'a ConstraintDef {
 
 // Check terms in solver order. Aggregating by label could hide a repeated
 // variable, a label collision or a change in candidate order.
-fn named_terms<'a>(model: &'a LpModel, expr: &LinExpr) -> Vec<(f64, &'a str)> {
-    expr.terms
+fn named_terms<'a>(model: &'a LpModel, terms: &[(f64, LpVar)]) -> Vec<(f64, &'a str)> {
+    terms
         .iter()
         .map(|&(coefficient, var)| (coefficient, model.label(var.0 as usize)))
         .collect()
@@ -70,7 +70,7 @@ fn assert_row(model: &LpModel, name: &str, op: Comparison, rhs: f64, terms: &[(f
     let row = row(model, name);
     assert_eq!(row.op, op, "{name}");
     assert_eq!(row.rhs.to_bits(), rhs.to_bits(), "{name}");
-    assert_eq!(named_terms(model, &row.expr), terms, "{name}");
+    assert_eq!(named_terms(model, &row.terms), terms, "{name}");
 }
 
 /// Record each placement model and choose a status from its index and rows.
@@ -112,7 +112,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
         };
         // Choose one candidate per vertex directly from its one-hot row.
         for row in rows("vertex_") {
-            let candidates = &row.expr.terms;
+            let candidates = &row.terms;
             let &(_, chosen) = candidates
                 .iter()
                 .find(|(_, x)| {
@@ -127,7 +127,7 @@ impl<F: Fn(usize, &LpModel) -> LpStatus> Solver for PlacementSolver<F> {
         // row. Their intersection selects the only consistent y variable.
         let mut endpoints = HashMap::<LpVar, u8>::new();
         for row in rows("edge_") {
-            let (&(coefficient, x), plane) = row.expr.terms.split_last().expect("coupling row");
+            let (&(coefficient, x), plane) = row.terms.split_last().expect("coupling row");
             assert!(coefficient < 0.0);
             if values[x.0 as usize].unwrap() > 0.0 {
                 for &(_, y) in plane {
@@ -222,7 +222,7 @@ fn two_slot_model(graph: &FloorGraph, width: f64, cost: f64) -> LpModel {
     let crossing = |amount| [(amount, EDGE_CHOICES[1]), (amount, EDGE_CHOICES[2])];
     assert_row(&lp, "cut_y=0_capacity", Le, 34.0, &crossing(width));
     assert_eq!(lp.objective.constant.to_bits(), 1.0_f64.to_bits());
-    assert_eq!(named_terms(&lp, &lp.objective), crossing(cost));
+    assert_eq!(named_terms(&lp, &lp.objective.terms), crossing(cost));
     assert_eq!(
         lp.constraints
             .iter()
@@ -319,7 +319,7 @@ fn anchor_objective_prices_quarter_unit_site_offsets() {
 
     assert_eq!(model.lp.objective.constant.to_bits(), 1.0_f64.to_bits());
     assert_eq!(
-        named_terms(&model.lp, &model.lp.objective),
+        named_terms(&model.lp, &model.lp.objective.terms),
         [
             (378_915.5, "y_0_0_0"),
             (189_615.5, "y_0_1_0"),
@@ -613,7 +613,7 @@ fn exact_multilevel_caps_apply_to_row_and_atomic_resource_rows() {
         for (row, original) in model.constraints.iter().zip(&uniform.constraints) {
             assert_eq!(row.name, original.name);
             assert_eq!(row.op, original.op);
-            assert_eq!(row.expr, original.expr);
+            assert_eq!(row.terms, original.terms);
         }
         assert_caps(model, device, region, 70, 80);
     }
@@ -939,16 +939,11 @@ fn refinement_solve_pins_the_primary_objective_and_ranks_candidates() {
     let refined = &models[1];
     let pin = row(refined, "lexicographic_pin");
     assert_eq!(pin.op, Comparison::Le);
-    assert!(
-        (pin.rhs - 1.0).abs() < 1e-5,
-        "the edge-less primary objective is its constant 1.0, plus the pin's \
-         solver-tolerance slack; got {}",
-        pin.rhs,
-    );
+    assert!(pin.terms.is_empty());
     assert_eq!(
-        pin.expr.constant.to_bits(),
-        1.0_f64.to_bits(),
-        "the pin row carries the primary objective's constant",
+        pin.rhs.to_bits(),
+        0.0_f64.to_bits(),
+        "the pin deducts the constant objective from the primary cost",
     );
     // The single candidate has rank 0, so the secondary objective is empty.
     assert!(refined.objective.terms.is_empty());

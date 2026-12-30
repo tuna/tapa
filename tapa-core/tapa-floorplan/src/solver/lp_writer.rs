@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use crate::solver::model::{Comparison, LinExpr, LpModel, VarKind};
+use crate::solver::model::{Comparison, LpModel, LpVar, VarKind};
 use crate::solver::SolverError;
 
 // CoinLpIO limits ordinary row names to 100 characters. Keep comment
@@ -51,7 +51,8 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
 
     out.push_str("Minimize\n obj: ");
     let constant = model.objective.constant;
-    if !write_terms(&mut out, &model.objective) {
+    write_terms(&mut out, &model.objective.terms);
+    if model.objective.terms.is_empty() {
         // CBC interprets '0 + 1' as an extra variable. A constant objective
         // must stand alone.
         let _ = write!(out, "{constant}");
@@ -63,20 +64,20 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
 
     out.push_str("\nSubject To\n");
     for (index, row) in model.constraints.iter().enumerate() {
-        let rhs = row.rhs - row.expr.constant;
-        let start = out.len();
-        write_label(&mut out, index, &row.name);
-        if write_terms(&mut out, &row.expr) {
-            let _ = writeln!(out, " {} {rhs}", row.op.as_str());
-        } else if empty_constraint_is_vacuous(row.op, rhs) {
-            out.truncate(start);
-        } else {
+        let rhs = row.rhs;
+        if row.terms.is_empty() {
+            if empty_constraint_is_vacuous(row.op, rhs) {
+                continue;
+            }
             return Err(LpWriteError::UnsatisfiableConstant {
                 name: row.name.clone(),
                 op: row.op,
                 rhs,
             });
         }
+        write_label(&mut out, index, &row.name);
+        write_terms(&mut out, &row.terms);
+        let _ = writeln!(out, " {} {rhs}", row.op.as_str());
     }
 
     // Omit empty sections and the implicit [0, +∞) continuous domain.
@@ -102,19 +103,16 @@ pub fn write_cplex_lp(model: &LpModel) -> Result<String, LpWriteError> {
     Ok(out)
 }
 
-/// Append nonzero terms in model order. Both objectives and constraints
-/// need to know whether the expression was constant.
-fn write_terms(out: &mut String, expr: &LinExpr) -> bool {
-    let start = out.len();
-    for (coef, var) in expr.nonzero_terms() {
-        if out.len() != start {
+/// The model stores the nonzero terms in solver order.
+fn write_terms(out: &mut String, terms: &[(f64, LpVar)]) {
+    for (i, &(coef, var)) in terms.iter().enumerate() {
+        if i > 0 {
             out.push_str(if coef < 0.0 { " - " } else { " + " });
         } else if coef < 0.0 {
             out.push_str("- ");
         }
         let _ = write!(out, "{} x{}", coef.abs(), var.0);
     }
-    out.len() != start
 }
 
 /// Whether a constant-only constraint '0 op rhs' holds.

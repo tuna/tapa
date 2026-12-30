@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::solver::model::{Comparison, LinExpr, LpModel, LpVar, VarKind};
+use crate::solver::model::{Comparison, LpModel, LpVar, VarKind};
 
 /// Tolerance used when checking CBC's decimal solution-file output. The
 /// formulations' one-of-k readback shares it, so a value accepted by
@@ -71,10 +71,10 @@ impl LpSolution {
     pub(crate) fn checked_objective(&mut self, model: &LpModel) -> Result<f64, SolverError> {
         self.normalize(model)?;
         for constraint in &model.constraints {
-            let (lhs, activity) = self.evaluate(&constraint.expr)?;
+            let (lhs, activity) = self.evaluate(&constraint.terms, 0.0)?;
             // A relative allowance on a hard budget would admit a whole
             // extra wire or resource on a sufficiently large design.
-            let tolerance = if model.has_continuous(&constraint.expr) {
+            let tolerance = if model.has_continuous(&constraint.terms) {
                 scaled_tolerance([activity, constraint.rhs])
             } else {
                 SOLUTION_TOLERANCE
@@ -91,7 +91,8 @@ impl LpSolution {
             }
         }
 
-        self.evaluate(&model.objective).map(|(value, _)| value)
+        self.evaluate(&model.objective.terms, model.objective.constant)
+            .map(|(value, _)| value)
     }
 
     /// Normalize columns in place, in model order.
@@ -137,10 +138,9 @@ impl LpSolution {
 
     // A small residual can come from cancellation of large terms. Accumulate
     // absolute activity alongside the sum so each variable is read only once.
-    fn evaluate(&self, expression: &LinExpr) -> Result<(f64, f64), SolverError> {
-        let mut value = expression.constant;
+    fn evaluate(&self, terms: &[(f64, LpVar)], mut value: f64) -> Result<(f64, f64), SolverError> {
         let mut activity = value.abs();
-        for (coefficient, var) in &expression.terms {
+        for (coefficient, var) in terms {
             let variable = self.value(*var).ok_or_else(|| {
                 SolverError::InvalidSolution(format!("the incumbent omitted variable x{}", var.0))
             })?;
@@ -249,6 +249,7 @@ pub trait Solver {
 mod tests {
     use super::*;
     use crate::solver::fixtures::solution;
+    use crate::solver::LinExpr;
 
     fn binary_model() -> (LpModel, LpVar) {
         let mut model = LpModel::new();
@@ -258,7 +259,7 @@ mod tests {
         (model, x)
     }
 
-    fn bound_model_with_reported_max(reported_max: f64) -> (LpModel, LpSolution) {
+    fn bound_model_with_reported_max(reported_max: f64, offset: f64) -> (LpModel, LpSolution) {
         let mut model = LpModel::new();
         let max_crossings = model.add_continuous("max_crossings", 0.0, f64::INFINITY);
         let path = model.add_binary("path");
@@ -267,9 +268,10 @@ mod tests {
         model.set_objective(LinExpr::sum([(1.0, max_crossings)]));
         model.add_constraint(
             "bound",
-            LinExpr::sum([(demand, path), (-capacity, max_crossings)]),
+            // An offset canceled on both sides contributes no rounding slack.
+            LinExpr::sum([(demand, path), (-capacity, max_crossings)]).plus_constant(offset),
             Comparison::Le,
-            0.0,
+            offset,
         );
         let incumbent = solution(LpStatus::Optimal, reported_max, [reported_max, 1.0]);
         (model, incumbent)
@@ -337,11 +339,13 @@ mod tests {
         let (mut model, x) = binary_model();
         // A continuous column with zero weight leaves this a hard budget.
         let flow = model.add_continuous("flow", 0.0, 1.0);
+        // Adding this offset before checking would round away one wire.
+        let offset = 2.0_f64.powi(54);
         model.add_constraint(
             "wires",
-            LinExpr::sum([(2_000_001.0, x), (-0.0, flow)]),
+            LinExpr::sum([(2_000_001.0, x), (-0.0, flow)]).plus_constant(offset),
             Comparison::Le,
-            2_000_000.0,
+            offset + 2_000_000.0,
         );
         for value in [1.0, 1.0 - 5e-7] {
             let mut solution = solution(LpStatus::Feasible, value, [value, 0.0]);
@@ -352,10 +356,10 @@ mod tests {
 
     #[test]
     fn incumbent_validation_accepts_scaled_constraint_rounding_residual() {
-        let (model, mut incumbent) = bound_model_with_reported_max(0.283_873_41);
+        let (model, mut incumbent) = bound_model_with_reported_max(0.283_873_41, 0.0);
         incumbent.normalize(&model).expect("variables");
         let (evaluated_residual, _) = incumbent
-            .evaluate(&model.constraints[0].expr)
+            .evaluate(&model.constraints[0].terms, 0.0)
             .expect("finite residual");
         assert!((evaluated_residual - 0.000_015_430_000_075_866_7).abs() < 1e-15);
         assert!(evaluated_residual > SOLUTION_TOLERANCE);
@@ -367,7 +371,7 @@ mod tests {
     #[test]
     fn incumbent_validation_rejects_material_scaled_constraint_violation() {
         let reported_max = (1_498.0 - 0.01) / 5_277.0;
-        let (model, mut incumbent) = bound_model_with_reported_max(reported_max);
+        let (model, mut incumbent) = bound_model_with_reported_max(reported_max, 1e9);
         assert!(matches!(
             incumbent.checked_objective(&model),
             Err(SolverError::InvalidSolution(_))

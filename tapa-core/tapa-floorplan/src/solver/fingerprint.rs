@@ -26,7 +26,7 @@ use std::fmt::{LowerHex, Write as _};
 
 use serde::{Serialize, Serializer};
 
-use super::model::{LinExpr, LpModel, VarKind};
+use super::model::{LpModel, LpVar, VarKind};
 use super::solve::{LpSolution, LpStatus, SolveOpts, Solver, SolverError};
 
 /// FNV-1a 64: dependency-free, deterministic across platforms and runs.
@@ -85,9 +85,9 @@ impl ModelFingerprint {
         let exact_lp_text = fnv1a64(FNV_OFFSET, model.solver_input()?.as_bytes());
         let mut nonzeros = 0;
         let mut terms = Vec::new();
-        let mut append_terms = |text: &mut String, expr: &LinExpr| {
+        let mut append_terms = |text: &mut String, input: &[(f64, LpVar)]| {
             terms.clear();
-            terms.extend(expr.nonzero_terms());
+            terms.extend_from_slice(input);
             terms.sort_unstable_by_key(|&(_, var)| var);
             nonzeros += terms.len();
             for &(coefficient, var) in &terms {
@@ -95,19 +95,17 @@ impl ModelFingerprint {
             }
         };
         let mut text = String::new();
-        append_terms(&mut text, &model.objective);
+        append_terms(&mut text, &model.objective.terms);
         let _ = write!(text, "C{:016x}", model.objective.constant.to_bits());
         let objective = fnv1a64(FNV_OFFSET, text.as_bytes());
 
-        // Canonical rows fold the constant into the RHS. Sort their
-        // ranges in one buffer and hash each row including its delimiter.
+        // Sort row ranges in one buffer and hash each with its delimiter.
         text.clear();
         let mut rows = Vec::with_capacity(model.constraints.len());
         for row in &model.constraints {
             let start = text.len();
-            let rhs = row.rhs - row.expr.constant;
-            let _ = write!(text, "{}{:016x}|", row.op.as_str(), rhs.to_bits());
-            append_terms(&mut text, &row.expr);
+            let _ = write!(text, "{}{:016x}|", row.op.as_str(), row.rhs.to_bits());
+            append_terms(&mut text, &row.terms);
             text.push('\0');
             rows.push(start..text.len());
         }
@@ -205,7 +203,7 @@ impl Solver for RecordingSolver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::model::{Comparison, LpVar};
+    use crate::solver::model::{Comparison, LinExpr};
 
     fn fingerprint(model: &LpModel) -> ModelFingerprint {
         ModelFingerprint::of_model(model).expect("valid LP")
@@ -244,7 +242,7 @@ mod tests {
         };
         model.objective.terms.reverse();
         check(&model);
-        model.constraints[0].expr.terms.reverse();
+        model.constraints[0].terms.reverse();
         check(&model);
         model.constraints.reverse();
         check(&model);
@@ -295,7 +293,7 @@ mod tests {
         );
 
         let mut changed = two_row_model();
-        changed.constraints[1].expr.terms.push((3.0, LpVar(1)));
+        changed.constraints[1].terms.push((3.0, LpVar(1)));
         let drifted = fingerprint(&changed);
         assert_ne!(
             baseline.nonzeros, drifted.nonzeros,
