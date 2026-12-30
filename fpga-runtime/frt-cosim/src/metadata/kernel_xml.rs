@@ -146,6 +146,8 @@ fn append_group<T>(declarations: &mut Vec<T>, entries: Vec<T>) {
 }
 
 pub fn parse(xml: &str) -> Result<KernelXml> {
+    // Reader offsets exclude the UTF-8 BOM. Slice kernels from the same origin.
+    let xml = xml.trim_start_matches('\u{feff}');
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     reader.config_mut().expand_empty_elements = true;
@@ -508,6 +510,7 @@ mod tests {
 </project>"#;
         let parsed = parse(xml).expect("parse");
         assert_eq!(parse(&xml.replace('_', "&#95;")).unwrap(), parsed);
+        assert_eq!(parse(&format!("\u{feff}{xml}")).unwrap(), parsed);
         assert_eq!(parsed.top_name, "vadd");
         assert_eq!(parsed.platform, "xilinx_u250_gen3x16_xdma_3_1_202020_1");
         assert_eq!(parsed.target, XclbinTarget::HwEmu);
