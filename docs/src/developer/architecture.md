@@ -1891,7 +1891,8 @@ scalar index. A stream cannot share that index. The host can still
 bind a producer and a consumer to one feedback queue.
 The simulator checks that PLIO transfers contain whole 32-, 64- or
 128-bit beats before starting either input or output workers. The AI Engine
-wrapper assigns ADF port indices as it declares kernel parameters.
+wrapper assigns ADF port indices as it declares the parameters in
+`graph.cpp`. The kernel definition reuses that exact signature.
 `tapa-xilinx/templates/aie_graph.cpp.j2` renders port declarations,
 constructors and nets from the same ordered connections. The GMIO burst choice
 and simulator transfers use the same checked frame length.

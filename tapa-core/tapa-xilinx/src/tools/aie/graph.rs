@@ -9,8 +9,9 @@
 //! Invoke-site constants are compiled into the wrapper.
 
 use std::collections::BTreeMap;
-use std::fmt::{Arguments, Display, Write as _};
+use std::fmt::{Display, Write as _};
 
+use askama::Template;
 pub(super) use tapa_ir::aie::package::graph_instance;
 use tapa_ir::aie::package::{ScalarArg, GMIO_FRAMES_FILE};
 use tapa_ir::aie::{AieChannels, PLIO_WIDTHS};
@@ -114,19 +115,38 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         });
     }
 
+    let mut cpp = String::with_capacity(AdfGraph::SIZE_HINT);
+    let error = |e: askama::Error| XilinxError::Template(e.to_string());
+    graph.as_header().render_into(&mut cpp).map_err(error)?;
     let mut files = BTreeMap::new();
-    // The call text is scratch. Only the final wrappers and the port
-    // bindings have to survive from one kernel to the next.
+    // Reuse the invocation buffer across kernels.
     let mut invoke = String::new();
     for kernel in &partition.kernels {
-        let wrapper = kernel_wrapper(kernel, &mut graph, &mut invoke)?;
+        let call = kernel.call.trim_start_matches("::");
+        let function = kernel_function(graph.run_forever, kernel);
+        let start = cpp.len();
+        let _ = write!(cpp, "void {function}(");
+        let wrapper = Wrapper {
+            kernel,
+            graph: &mut graph,
+            args: &private_prefix_with("tapa_arg", 'x', lookup_names(call)),
+            declarations: &mut cpp,
+            start,
+            inputs: 0,
+            outputs: 0,
+            ports: KernelPorts {
+                function,
+                ..Default::default()
+            },
+        }
+        .render(call, &mut invoke)?;
         files.insert(format!("kernels/{}.cc", kernel.name), wrapper);
     }
     drop(invoke);
     graph.bind_external()?;
-    let source =
-        askama::Template::render(&graph).map_err(|e| XilinxError::Template(e.to_string()))?;
-    files.insert("graph.cpp".to_string(), source);
+
+    graph.as_body().render_into(&mut cpp).map_err(error)?;
+    files.insert("graph.cpp".to_string(), cpp);
     Ok(GraphSources {
         files,
         runtime_parameters: graph.runtime_parameters,
@@ -181,47 +201,47 @@ fn gmio_burst(words: u32) -> u32 {
 /// The throughput every GMIO asks of the NoC, in MB/s.
 const GMIO_MBPS: u32 = 1000;
 
-/// ADF numbers inputs, outputs and inouts separately. Give each parameter
-/// its position in the wrapper instead of the user port's name, which can
-/// collide with a local or a name derived from another port.
 #[derive(Default)]
 struct KernelPorts<'a> {
-    inputs: usize,
-    outputs: usize,
-    /// The graph declares exactly the function each wrapper defines.
-    signature: String,
+    function: String,
     /// Graph inputs in declaration order, with ADF port index and PL placement.
     /// Only the unpinned int32 drain flag has no runtime scalar type.
     parameters: Vec<(Box<str>, usize, Option<&'static str>)>,
     /// Each output frame count gets the next ADF inout port.
-    counts: Vec<String>,
+    counts: Vec<&'a str>,
     /// Only external frame buffers can be pinned to their kernel.
     pins: Vec<Pin<'a>>,
 }
 
-impl<'a> KernelPorts<'a> {
-    fn new(kernel: &AieKernel, run_forever: bool) -> Self {
-        Self {
-            signature: format!("void {}(", kernel_function(run_forever, kernel)),
-            ..Self::default()
-        }
-    }
+/// Number arguments by declaration order to avoid name collisions, and
+/// ADF ports by direction. Write the signature directly into graph.cpp.
+struct Wrapper<'a, 'g> {
+    kernel: &'a AieKernel,
+    graph: &'g mut AdfGraph<'a>,
+    args: &'g str,
+    declarations: &'g mut String,
+    start: usize,
+    inputs: usize,
+    outputs: usize,
+    ports: KernelPorts<'a>,
+}
 
-    fn rtp(&mut self, args: &str, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
-        self.parameters.push((rtp.into(), self.inputs, ty));
+impl<'a> Wrapper<'a, '_> {
+    fn rtp(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
+        self.ports.parameters.push((rtp.into(), self.inputs, ty));
         self.inputs += 1;
-        self.push(args, ty.unwrap_or("int32"), what)
+        self.push(ty.unwrap_or("int32"), what)
     }
 
     /// Borrow the parameter name from its declaration for the call site.
-    fn push(&mut self, args: &str, ty: impl Display, what: impl Display) -> &str {
+    fn push(&mut self, ty: impl Display, what: impl Display) -> &str {
         // The new port has just claimed its ADF input, output or inout.
-        let index = self.inputs + self.outputs + self.counts.len() - 1;
+        let index = self.inputs + self.outputs + self.ports.counts.len() - 1;
         let sep = if index == 0 { "" } else { ", " };
-        let signature = &mut self.signature;
+        let signature = &mut *self.declarations;
         let _ = write!(signature, "{sep}{ty} ");
         let start = signature.len();
-        let _ = write!(signature, "{args}{index}");
+        let _ = write!(signature, "{}{index}", self.args);
         let end = signature.len();
         let _ = write!(signature, " /* {what} */");
         &signature[start..end]
@@ -232,13 +252,12 @@ impl<'a> KernelPorts<'a> {
     /// puts it. Pinning it to both kernels would ask for two locations.
     fn stream(
         &mut self,
-        kernel: &'a AieKernel,
-        graph: &mut AdfGraph<'a>,
-        args: &str,
         what: impl Display,
         (stream, input): (usize, bool),
         words: Option<u32>,
     ) -> Result<(&str, &'a AieStream)> {
+        let kernel = self.kernel;
+        let graph = &mut *self.graph;
         let connection = graph.connections.get_mut(stream).ok_or_else(|| {
             XilinxError::AieGraph(format!(
                 "AI Engine kernel `{}` refers to unknown stream {stream}",
@@ -258,36 +277,32 @@ impl<'a> KernelPorts<'a> {
             && words.is_some()
             && !matches!(connection.stream.kind, AieStreamKind::Net { .. })
         {
-            self.pins.push(port);
+            self.ports.pins.push(port);
         }
         connection.bind(port, words.is_some())?;
+        let channel = connection.stream;
         let param = match words {
-            Some(n) => self.push(
-                args,
-                format_args!("tapa::aie::{ty}_frame<int32, {n}>&"),
-                what,
-            ),
-            None => self.push(args, format_args!("{ty}_stream<int32>*"), what),
+            Some(n) => self.push(format_args!("tapa::aie::{ty}_frame<int32, {n}>&"), what),
+            None => self.push(format_args!("{ty}_stream<int32>*"), what),
         };
-        Ok((param, connection.stream))
+        Ok((param, channel))
     }
 
     /// Finish the wrapper in ADF parameter order. Declare each frame
     /// report together with the code that writes it after the task runs.
     fn finish(
         mut self,
-        kernel: &'a AieKernel,
-        graph: &mut AdfGraph<'a>,
-        (args, frames): (&str, &str),
+        frames: &str,
         invoke: &mut String,
         reports: &[(&'a AieStream, Option<usize>)],
         release: &str,
     ) -> Result<String> {
+        let kernel = self.kernel;
         let mut prelude = String::new();
         // Every output GMIO leaves a transfer posted. On the host's drain
         // run, skip the task and release one frame to retire each transfer.
-        if graph.drain {
-            let drain = self.rtp(args, format!("drain_{}", kernel.name), None, "drain");
+        if self.graph.drain {
+            let drain = self.rtp(format!("drain_{}", kernel.name), None, "drain");
             let _ = writeln!(
                 prelude,
                 "  if ({drain} != 0) {{\n{release}    return;\n  }}"
@@ -299,12 +314,10 @@ impl<'a> KernelPorts<'a> {
             let what = format_args!("frames of {}", stream.name);
             if stream.ring == Some(RingPlio::Frames) {
                 let fifo = &stream.fifo;
-                let Some(index) = *count else {
-                    return Err(XilinxError::AieGraph(format!(
-                        "the ring of `{fifo}` has no count PLIO"
-                    )));
-                };
-                let (report, pin) = self.stream(kernel, graph, args, what, (index, false), None)?;
+                let index = count.ok_or_else(|| {
+                    XilinxError::AieGraph(format!("the ring of `{fifo}` has no count PLIO"))
+                })?;
+                let (report, pin) = self.stream(what, (index, false), None)?;
                 if pin.ring != Some(RingPlio::Count) || &pin.fifo != fifo {
                     return Err(XilinxError::AieGraph(format!(
                         "wrong count PLIO for the ring of `{fifo}`"
@@ -313,18 +326,18 @@ impl<'a> KernelPorts<'a> {
                 // TLAST releases the lone word without waiting for a second.
                 let _ = writeln!(invoke, "  writeincr({report}, {local}, true);");
             } else {
-                self.counts.push(format!("frames_{}", stream.name));
-                let report = self.push(args, "int32 &", what);
+                self.ports.counts.push(&stream.name);
+                let report = self.push("int32 &", what);
                 let _ = writeln!(invoke, "  {report} = {local};");
             }
         }
-        self.signature.push(')');
-        let source = graph.options.sources.get(&kernel.task).ok_or_else(|| {
-            XilinxError::AieGraph(format!(
+        self.declarations.push(')');
+        let Some(source) = self.graph.options.sources.get(&kernel.task) else {
+            return Err(XilinxError::AieGraph(format!(
                 "no translation unit defines the AI Engine task `{}`",
                 kernel.task
-            ))
-        })?;
+            )));
+        };
         let mut header = format!(
             "// Generated by TAPA: AI Engine kernel `{}` of task `{}`.\n",
             kernel.name, kernel.task
@@ -336,119 +349,110 @@ impl<'a> KernelPorts<'a> {
             header.push_str("#define TAPA_AIE_ORDERED_STREAMS\n");
         }
         let _ = writeln!(header, "#include \"{}\"\n", source.tu);
-        let signature = &self.signature;
+        let signature = &self.declarations[self.start..];
         let wrapper = [header.as_str(), signature, " {\n", &prelude, invoke, "}\n"].concat();
-        graph.kernels.push((kernel, self));
+        self.declarations.push_str(";\n");
+        self.graph.kernels.push((kernel, self.ports));
         Ok(wrapper)
     }
-}
 
-/// One ADF kernel parameter per stream channel, frame or runtime scalar,
-/// then the drain flag, then one frame count per GMIO or ring
-/// the kernel writes.
-fn kernel_wrapper<'a>(
-    kernel: &'a AieKernel,
-    graph: &mut AdfGraph<'a>,
-    invoke: &mut String,
-) -> Result<String> {
-    // Counts follow the output streams in parameter order. Emit the drain
-    // code while each frame name is still borrowed from the signature.
-    let mut reports = Vec::new();
-    let mut release = String::new();
-    invoke.clear();
-    // tapacc records the declaration path without a leading global qualifier.
-    let call = kernel.call.trim_start_matches("::");
-    let _ = write!(invoke, "  tapa::aie::invoke(::{call}");
-    // Keep names in the C++ task expression visible at the call site.
-    let args = &private_prefix_with("tapa_arg", 'x', lookup_names(call));
-    let frames = &private_prefix_with("tapa_frames", 'x', lookup_names(call));
-    let mut params = KernelPorts::new(kernel, graph.run_forever);
-    for port in &kernel.ports {
-        let name = rtl_identifier(&port.name);
-        invoke.push_str(", ");
-        match &port.kind {
-            AiePortKind::Streams {
-                input, channels, ..
-            } => {
-                let words = port
-                    .frame_words()
-                    .map_err(|err| XilinxError::AieGraph(err.0))?;
-                let mut append = |out: &mut String, what: Arguments<'_>, id| {
-                    let (param, channel) =
-                        params.stream(kernel, graph, args, what, (id, *input), words)?;
-                    if *input || !channel.is_top_frame() {
-                        out.push_str(param);
-                    } else {
-                        let AieChannels::Single { count, .. } = channels else {
-                            return Err(XilinxError::AieGraph(format!(
-                                "the port `{}` of the AI Engine kernel `{}` writes the top's stream \
-                                 argument `{}` from a channel of an `ostreams` port; bind it to a single \
-                                 frame port",
-                                port.name, kernel.name, channel.fifo
-                            )));
-                        };
-                        if graph.drain {
-                            let _ =
-                                writeln!(release, "    {param}.acquire();\n    {param}.release();");
-                        }
-                        let i = reports.len();
-                        let _ = write!(
-                            out,
-                            "std::tuple<decltype({param}), int32*>{{{param}, &{frames}{i}}}"
-                        );
-                        reports.push((channel, *count));
-                    }
-                    Ok(())
-                };
-                match channels {
-                    AieChannels::Single { stream, .. } => {
-                        append(invoke, format_args!("{name}"), *stream)?;
-                    }
-                    AieChannels::Array(streams) => {
-                        invoke.push_str("std::make_tuple(");
-                        for (i, &id) in streams.iter().enumerate() {
-                            if i > 0 {
-                                invoke.push_str(", ");
+    /// Channels, frames and runtime scalars precede the drain flag and frame counts.
+    fn render(mut self, call: &str, invoke: &mut String) -> Result<String> {
+        let kernel = self.kernel;
+        // Emit drain code while each output frame name still borrows the signature.
+        let mut reports = Vec::new();
+        let mut release = String::new();
+        invoke.clear();
+        let _ = write!(invoke, "  tapa::aie::invoke(::{call}");
+        // Keep names in the C++ task expression visible at the call site.
+        let frames = &private_prefix_with("tapa_frames", 'x', lookup_names(call));
+        for port in &kernel.ports {
+            let name = rtl_identifier(&port.name);
+            invoke.push_str(", ");
+            match &port.kind {
+                AiePortKind::Streams {
+                    input, channels, ..
+                } => {
+                    let words = port
+                        .frame_words()
+                        .map_err(|err| XilinxError::AieGraph(err.0))?;
+                    match channels {
+                        AieChannels::Single { stream, count } => {
+                            let drain = self.graph.drain;
+                            let (param, channel) = self.stream(name, (*stream, *input), words)?;
+                            if *input || !channel.is_top_frame() {
+                                invoke.push_str(param);
+                                continue;
                             }
-                            append(invoke, format_args!("{name}[{i}]"), id)?;
+                            if drain {
+                                let _ = writeln!(
+                                    release,
+                                    "    {param}.acquire();\n    {param}.release();"
+                                );
+                            }
+                            let i = reports.len();
+                            let _ = write!(
+                                invoke,
+                                "std::tuple<decltype({param}), int32*>{{{param}, &{frames}{i}}}"
+                            );
+                            reports.push((channel, *count));
                         }
-                        invoke.push(')');
+                        AieChannels::Array(ids) => {
+                            invoke.push_str("std::make_tuple(");
+                            for (i, &id) in ids.iter().enumerate() {
+                                if i != 0 {
+                                    invoke.push_str(", ");
+                                }
+                                let (param, channel) =
+                                    self.stream(format_args!("{name}[{i}]"), (id, *input), words)?;
+                                if !input && channel.is_top_frame() {
+                                    return Err(XilinxError::AieGraph(format!(
+                                        "the port `{}` of the AI Engine kernel `{}` writes the top's \
+                                         stream argument `{}` from a channel of an `ostreams` port; \
+                                         bind it to a single frame port",
+                                        port.name, kernel.name, channel.fifo
+                                    )));
+                                }
+                                invoke.push_str(param);
+                            }
+                            invoke.push(')');
+                        }
                     }
                 }
-            }
-            AiePortKind::Scalar {
-                ctype,
-                width,
-                value,
-            } => match value {
-                ArgSource::Name(arg) => {
-                    let ty = rtp_type(ctype, *width)?;
-                    let rtp = graph.scalar_name(&kernel.name, arg, params.inputs)?;
-                    invoke.push_str(params.rtp(args, rtp, Some(ty), &name));
+                AiePortKind::Scalar {
+                    ctype,
+                    width,
+                    value,
+                } => match value {
+                    ArgSource::Name(arg) => {
+                        let ty = rtp_type(ctype, *width)?;
+                        let rtp = self.graph.scalar_name(&kernel.name, arg, self.inputs)?;
+                        invoke.push_str(self.rtp(rtp, Some(ty), &name));
+                    }
+                    ArgSource::Literal(value) => {
+                        let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
+                    }
+                },
+                AiePortKind::Memory(memory) => {
+                    let mut sep = "std::make_tuple(";
+                    let labels = ["read_addr", "read_data", "write", "write_resp"];
+                    for (label, channel) in labels.into_iter().zip(memory.channels()) {
+                        invoke.push_str(sep);
+                        sep = ", ";
+                        invoke.push_str(if let Some(channel) = channel {
+                            let what = format_args!("{name}.{label}");
+                            self.stream(what, channel, None)?.0
+                        } else {
+                            "nullptr"
+                        });
+                    }
+                    invoke.push(')');
                 }
-                ArgSource::Literal(value) => {
-                    let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
-                }
-            },
-            AiePortKind::Memory(memory) => {
-                let mut sep = "std::make_tuple(";
-                let labels = ["read_addr", "read_data", "write", "write_resp"];
-                for (label, channel) in labels.into_iter().zip(memory.channels()) {
-                    invoke.push_str(sep);
-                    sep = ", ";
-                    invoke.push_str(if let Some(channel) = channel {
-                        let what = format_args!("{name}.{label}");
-                        params.stream(kernel, graph, args, what, channel, None)?.0
-                    } else {
-                        "nullptr"
-                    });
-                }
-                invoke.push(')');
             }
         }
+        invoke.push_str(");\n");
+        self.finish(frames, invoke, &reports, &release)
     }
-    invoke.push_str(");\n");
-    params.finish(kernel, graph, (args, frames), invoke, &reports, &release)
 }
 
 /// ADF direction, member prefix, owner name and array subscript.
@@ -508,8 +512,8 @@ impl<'a> Connection<'a> {
 
 /// The ADF graph, with kernels and interface bindings in declaration order.
 /// Simulation packages also replay scalar bindings and drive GMIO frames.
-#[derive(askama::Template)]
-#[template(path = "aie_graph.cpp.j2", escape = "none")]
+#[derive(Template)]
+#[template(path = "aie_graph.cpp.j2", blocks = ["header", "body"], escape = "none")]
 struct AdfGraph<'s> {
     options: &'s GraphOptions<'s>,
     run_forever: bool,
