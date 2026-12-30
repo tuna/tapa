@@ -548,6 +548,13 @@ impl<'src> Port<'src> {
         }
     }
 
+    /// A symbolic packed bound need not hide the direction. A conditional
+    /// or macro in the type can change even an inherited ANSI direction.
+    #[must_use]
+    pub fn declared_direction(self) -> Option<crate::PortDir> {
+        self.dimensions.and(self.direction)
+    }
+
     /// Use module defaults for symbolic bounds. Both endpoints must be known.
     pub fn bits(self, parameters: &Parameters<'_>) -> Option<usize> {
         usize::try_from(parameters.packed_width(self.dimensions?)?).ok()

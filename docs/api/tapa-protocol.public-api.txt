@@ -35,6 +35,7 @@ pub tapa_protocol::verilog::Port::direction: core::option::Option<tapa_protocol:
 pub tapa_protocol::verilog::Port::header_only: bool
 impl<'src> tapa_protocol::verilog::Port<'src>
 pub fn tapa_protocol::verilog::Port<'src>::bits(self, &tapa_protocol::verilog::Parameters<'_>) -> core::option::Option<usize>
+pub fn tapa_protocol::verilog::Port<'src>::declared_direction(self) -> core::option::Option<tapa_protocol::PortDir>
 impl<'src> core::clone::Clone for tapa_protocol::verilog::Port<'src>
 pub fn tapa_protocol::verilog::Port<'src>::clone(&self) -> tapa_protocol::verilog::Port<'src>
 impl<'src> core::marker::Copy for tapa_protocol::verilog::Port<'src>

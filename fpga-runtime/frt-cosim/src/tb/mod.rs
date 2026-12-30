@@ -68,27 +68,28 @@ enum PinWidth {
 impl PinWidth {
     fn check(self, pin: Option<Pin<'_>>, dir: PortDir) -> Result<()> {
         let Some(pin) = pin else { return Ok(()) };
-        let Some(bits) = pin.bits else { return Ok(()) };
         let name = pin.name;
         let kind = if matches!(self, Self::Axis(..)) {
             "AXIS pin"
         } else {
             "pin"
         };
-        let problem = match (pin.direction, self) {
-            (Some(actual), _) if actual != dir => {
+        let problem = match (pin.direction, pin.bits, self) {
+            (Some(actual), _, _) if actual != dir => {
                 format!("has the wrong direction (expected {dir:?})")
             }
-            (_, Self::Signal(AxiWidth::Fixed(n), _)) if bits != n as usize => {
+            (_, Some(bits), Self::Signal(AxiWidth::Fixed(n), _)) if bits != n as usize => {
                 format!("has {bits} bits, expected {n}")
             }
-            (_, Self::Minimum(n, source)) if bits < n as usize => {
+            (_, Some(bits), Self::Minimum(n, source)) if bits < n as usize => {
                 format!("has {bits} bits, but {source} needs at least {n}")
             }
-            (_, Self::Axis(min, max)) if !(min as usize..=max).contains(&bits) => {
+            (_, Some(bits), Self::Axis(min, max)) if !(min as usize..=max).contains(&bits) => {
                 format!("has {bits} bits, incompatible with the expected {min}-bit signal")
             }
-            (_, Self::Signal(AxiWidth::Address, last)) if bits < (last.bit_width() as usize) => {
+            (_, Some(bits), Self::Signal(AxiWidth::Address, last))
+                if bits < (last.bit_width() as usize) =>
+            {
                 format!("has {bits} bits, cannot reach address {last:#x}")
             }
             _ => return Ok(()),
@@ -164,7 +165,7 @@ impl<'src> Dut<'src> {
         Some(Pin {
             name,
             bits,
-            direction: pin.direction,
+            direction: pin.declared_direction(),
         })
     }
 

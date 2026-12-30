@@ -1966,10 +1966,14 @@ For AXI streams, fast cosimulation checks the resolved RTL pins against
 the same directions and handshake widths that RTL generation uses.
 `TVALID`, `TREADY` and `TLAST` each carry one bit. `TDATA` must hold the
 declared payload and fit in its whole-byte frame. For example, nine bits
-in XML permit a 9-bit or 16-bit custom RTL pin. A missing, conditional or
-unresolved declaration leaves XML in charge. Verilator checks the
-directions and exact bounds again after elaboration, including pins
-that the source scanner could not resolve.
+in XML permit a 9-bit or 16-bit custom RTL pin. For missing or
+unresolved widths, XML supplies the payload width.
+
+Both simulators check an explicit pin direction even when a packed
+bound needs elaboration. A conditional declaration or a macro in the
+port type can also change the direction, including one inherited from
+a preceding comma group. Verilator checks the directions and exact
+bounds again after elaboration.
 
 For bounds, defaults and addresses, the reader evaluates parentheses,
 unary plus, `$clog2`, products, integer divisions, sums and differences.

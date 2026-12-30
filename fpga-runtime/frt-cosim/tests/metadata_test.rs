@@ -77,10 +77,14 @@ fn axis_checks_follow_the_resolved_interface_and_xml_port_width() {
     let (mut spec, _files) = load("input [8:0] S_AXIS_S_TDATA").unwrap();
     spec.args.drain(..2); // Only the stream has a DUT binding in this fixture.
     load("input [15:0] S_AXIS_S_TDATA, output S_AXIS_S_TREADY").unwrap();
+    // Exponentiation is left to elaboration. The direction is still explicit.
+    load("input [2**3:0] S_AXIS_S_TDATA").unwrap();
+    load("output spare,\n`ifdef ALT\noutput\n`else\ninput [8:0]\n`endif\nS_AXIS_S_TDATA").unwrap();
     // Neither the direction nor the width of an inactive branch is proof.
     load("\n`ifdef ALT\noutput S_AXIS_S_TDATA\n`else\ninput [8:0] S_AXIS_S_TDATA\n`endif\n")
         .unwrap();
     for (ports, pin) in [
+        ("output [2**3:0] S_AXIS_S_TDATA", "S_AXIS_S_TDATA"),
         ("input [7:0] S_AXIS_S_TDATA", "S_AXIS_S_TDATA"),
         ("input [16:0] S_AXIS_S_TDATA", "S_AXIS_S_TDATA"),
         (
