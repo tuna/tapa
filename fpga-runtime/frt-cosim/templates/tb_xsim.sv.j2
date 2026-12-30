@@ -325,7 +325,8 @@ bit control_finished = 1'b0;
   .ap_idle(ap_idle)
 {% else %}
 {% for signal in tapa_protocol::S_AXI_LITE_CTRL_PORTS %}
-{%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet %}  .{{ port }}({{ port }}),
+{%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet -%}
+  .{{ port }}({% if signal.ends_with("ADDR") %}$bits(dut.{{ port }})'({{ port }}){% else %}{{ port }}{% endif %}),
 {% endfor %}  .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .interrupt(interrupt)

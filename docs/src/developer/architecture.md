@@ -1552,6 +1552,8 @@ inside Tcl braces.
 XSim uses a literal decimal control address width when available. For
 an expression such as `8 + 1`, it sizes the testbench from the register offsets.
 XSim rejects a literal width too small to address the highest register.
+It extends each read or write address to the actual DUT pin width so a
+wider slave sees zero in the high bits and can decode address zero.
 Both backends stop before a write can truncate on the elaborated AXI-Lite
 port. XSim checks the port in SystemVerilog and Verilator supplies the
 bounds in its generated header. An eight-bit address port would send a

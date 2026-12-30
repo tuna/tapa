@@ -235,7 +235,8 @@ mod tests {
             rtl.path(),
             concat!(
                 "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 8 + 1) ",
-                "(input [C_S_AXI_CONTROL_ADDR_WIDTH-1:0] s_axi_control_AWADDR); endmodule"
+                "(input [C_S_AXI_CONTROL_ADDR_WIDTH+6:0] s_axi_control_AWADDR, ",
+                "input [31:0] s_axi_control_ARADDR); endmodule"
             ),
         )
         .unwrap();
@@ -247,6 +248,10 @@ mod tests {
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(tb.contains("reg [8:0] s_axi_control_AWADDR"));
+        // XSim leaves unused high input bits at Z without a size cast.
+        for port in ["s_axi_control_AWADDR", "s_axi_control_ARADDR"] {
+            assert!(tb.contains(&format!(".{port}($bits(dut.{port})'({port}))")));
+        }
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
         assert!(tb.contains("$fatal(1, \"register offsets require 9 bits"));
         assert!(tb.contains("ctrl_write(9'h100"));
