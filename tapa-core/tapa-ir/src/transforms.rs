@@ -540,17 +540,19 @@ fn scoped_args<'g, K: Ord + From<&'g str>>(
 /// An end with no surviving binding becomes external.
 pub(crate) fn backfill_endpoints(owner: &mut Task) {
     let mut fifos = std::mem::take(&mut owner.fifos);
-    let mut slots = BTreeMap::new();
+    // The declarations already arrive in name order.
+    let mut slots = Vec::with_capacity(fifos.len());
     for (name, fifo) in &mut fifos {
         let producer = fifo.produced_by.take().map(|_| &mut fifo.produced_by);
         let consumer = fifo.consumed_by.take().map(|_| &mut fifo.consumed_by);
-        slots.insert(name.as_str(), (producer, consumer));
+        slots.push((name.as_str(), producer, consumer));
     }
     for (((task, index, _), ..), (name, role)) in owner.stream_arguments() {
-        if let Some(slot) = slots
-            .get_mut(name)
-            .and_then(|(p, c)| role.select(p, c).take())
-        {
+        let Ok(i) = slots.binary_search_by_key(&name, |s| s.0) else {
+            continue;
+        };
+        let (_, p, c) = &mut slots[i];
+        if let Some(slot) = role.select(p, c).take() {
             *slot = Some(EndpointRef(
                 task.to_owned(),
                 u32::try_from(index).expect("instance count fits u32"),
