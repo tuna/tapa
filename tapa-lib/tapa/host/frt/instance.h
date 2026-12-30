@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -9,8 +10,7 @@
 
 #include "tapa/host/frt/c_api.h"
 
-namespace tapa {
-namespace internal {
+namespace tapa::internal {
 class type_erased_queue;
 namespace frt {
 
@@ -64,12 +64,14 @@ enum class AieSimulation {
 class Instance {
  public:
   explicit Instance(const std::string& bitstream);
-  Instance(Instance&&) noexcept;
-  Instance& operator=(Instance&&) noexcept;
-  ~Instance();
 
   // Copies `size` bytes from `data` as a scalar argument at `index`.
-  void SetScalarArg(int index, const void* data, size_t size);
+  void SetScalarArg(int index, const void* data, size_t size) {
+    CheckFfi(
+        frt_instance_set_scalar_bytes(
+            impl_->handle, index, reinterpret_cast<const uint8_t*>(data), size),
+        "set_scalar");
+  }
   // Passes a buffer of `bytes` bytes at `ptr`; `access` states what the
   // kernel does with it, which is what decides the transfers.
   void SetBufferArg(int index, const void* ptr, size_t bytes,
@@ -80,31 +82,49 @@ class Instance {
   std::shared_ptr<type_erased_queue> StreamArg(const HostStream& port) const;
   // The stream arguments the host binds, in argument order; none on
   // hardware.
-  const std::vector<HostStream>& HostStreams() const;
+  const std::vector<HostStream>& HostStreams() const { return impl_->streams; }
   // Empty for an instance without a hybrid execution plan.
-  const std::vector<HostTask>& HostTasks() const;
+  const std::vector<HostTask>& HostTasks() const { return impl_->tasks; }
   // How the instance meets the host's software tasks if it runs only the
   // design's AI Engine graph. Live, the host runs every task off the
   // graph's side in software and closes each stream the instance reads
   // once its software producer returns; replaying, the host runs the whole
   // design in software and binds a copy of each stream, closed once the
   // software run ends.
-  AieSimulation SimulatesAie() const;
+  AieSimulation SimulatesAie() const {
+    return static_cast<AieSimulation>(CheckFfi(
+        frt_instance_aie_simulation(impl_->handle), "aie_simulation", 2));
+  }
 
-  void WriteToDevice();
-  void ReadFromDevice();
+  void WriteToDevice() {
+    CheckFfi(frt_instance_write_to_device(impl_->handle), "write_to_device");
+  }
+  void ReadFromDevice() {
+    CheckFfi(frt_instance_read_from_device(impl_->handle), "read_from_device");
+  }
   void Exec();
   void Finish();
-  void Kill();
-  bool IsFinished() const;
+  void Kill() { CheckFfi(frt_instance_kill(impl_->handle), "kill"); }
+  bool IsFinished() const {
+    return CheckFfi(frt_instance_is_finished(impl_->handle), "is_finished", 1);
+  }
 
-  int64_t ComputeTimeNanoSeconds() const;
+  int64_t ComputeTimeNanoSeconds() const {
+    return frt_instance_compute_ns(impl_->handle);
+  }
 
  private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  // A move keeps references to the bindings valid. Close the device
+  // before dropping its queues, including on move assignment.
+  struct Impl {
+    ~Impl();
+    void* handle = nullptr;
+    std::vector<HostStream> streams;
+    std::map<int, std::shared_ptr<type_erased_queue>> queues;
+    std::vector<HostTask> tasks;
+  };
+  std::unique_ptr<Impl> impl_ = std::make_unique<Impl>();
 };
 
 }  // namespace frt
-}  // namespace internal
-}  // namespace tapa
+}  // namespace tapa::internal
