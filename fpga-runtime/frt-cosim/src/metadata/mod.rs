@@ -442,16 +442,18 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
     Ok((spec, dir))
 }
 
+pub(crate) fn is_contained(path: &Path) -> bool {
+    use std::path::Component;
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
 /// Join a zip entry name under `out_dir`, refusing entries that would
 /// land outside it — absolute paths and `..` components ("zip slip"):
 /// archives come from user-supplied `.xo`/`.zip` files.
 fn safe_extract_path(name: &str, out_dir: &Path) -> Result<PathBuf> {
-    use std::path::Component;
     let rel = Path::new(name);
-    let contained = rel
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if !contained {
+    if !is_contained(rel) {
         return Err(CosimError::Metadata(format!(
             "archive entry {name:?} would extract outside the staging directory"
         )));

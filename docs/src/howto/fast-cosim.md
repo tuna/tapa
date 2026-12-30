@@ -146,7 +146,7 @@ dpi=/absolute/path/to/libfrt_dpi_verilator.so
   cd "$cosim/rtl" || exit 1
   unset VERILATOR_BIN
   verilator --cc --top-module tb_VecAdd --prefix VVecAdd --Mdir ../obj_dir \
-    --no-timing --unroll-count 0 -Wno-fatal -y ip ./*.v "$cosim/tb.sv" \
+    --no-timing --unroll-count 0 -Wno-fatal -Iinclude -y ip ./*.v "$cosim/tb.sv" \
     --exe ../tb.cpp -LDFLAGS "$dpi" &&
   make -C ../obj_dir -f VVecAdd.mk VVecAdd &&
   TAPA_DPI_CONFIG="$cosim/dpi_config.json" ../obj_dir/VVecAdd
@@ -157,9 +157,13 @@ Run from `rtl/` so relative ROM paths resolve. For other designs,
 take `--top-module` from the module declaration in `tb.sv` and use
 `V` followed by the kernel name for the prefix, makefile and executable.
 Replace the glob with the packaged source list in archive order if the
-design includes SystemVerilog, headers or order-dependent macros. The
-kernel is the `dut` instance inside the wrapper. Automatic runs also
-check the elaborated kernel ports before building the wrapper.
+design includes SystemVerilog, headers or order-dependent macros.
+Verilator stages nested `.vh` and `.svh` paths relative to the top
+source under `rtl/include/`. Use the relative path in your include
+directive. A bare header name selects the top directory's file or,
+if absent, a unique nested match. The kernel is the `dut` instance
+inside the wrapper. Automatic runs also check the elaborated kernel
+ports before building the wrapper.
 
 ### Parallel runs
 

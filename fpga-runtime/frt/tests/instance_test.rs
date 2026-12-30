@@ -626,10 +626,17 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         &[
             ("kernel.xml", xml),
             ("rtl/axis_handshake.Sv", rtl),
-            // An included header occupies the wrapper name, and the
-            // packaged source occupies its conventional filename.
-            ("rtl/tb.sv", "`include \"taken.svh\"\n"),
-            ("rtl/taken.svh", "module tb_axis_handshake; endmodule"),
+            // The nested header occupies the wrapper name, the source
+            // its filename. The model library must not shadow the root.
+            (
+                "rtl/tb.sv",
+                "`include \"taken.svh\"\n`include \"ip/taken.svh\"\n",
+            ),
+            ("rtl/taken.svh", "`define LAST_BIT 7\n"),
+            (
+                "rtl/ip/taken.svh",
+                "module tb_axis_handshake(input [`LAST_BIT:0] x); endmodule",
+            ),
         ],
     );
 

@@ -4,6 +4,7 @@ use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
 use crate::tb::verilator;
 use askama::Template;
+use indexmap::IndexSet;
 use regex_lite::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -133,27 +134,70 @@ fn write_testbench(work: &Path, dir: &Path, tb: verilator::Testbench) -> Result<
     Ok(tb.top)
 }
 
-fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<tempfile::TempDir> {
+fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<(tempfile::TempDir, IndexSet<PathBuf>)> {
     std::fs::create_dir_all(tb_dir)?;
     let tb_dir = std::fs::canonicalize(tb_dir)?;
     let staging = tempfile::tempdir_in(&tb_dir)?;
-    for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
-        copy_file(source, staging.path())?;
-    }
     let rtl = tb_dir.join("rtl");
+    std::fs::create_dir_all(&rtl)?;
+    let root = spec.top_file().and_then(Path::parent);
+    let mut aliases = HashMap::new();
+    let mut files = IndexSet::new();
+    for source in spec.verilog_files.iter().chain(&spec.tcl_files) {
+        let Some(name) = source.file_name() else {
+            continue;
+        };
+        let header = root
+            .filter(|_| crate::has_ext(source, &["vh", "svh"]))
+            .and_then(|root| source.strip_prefix(root).ok())
+            .filter(|p| *p != name && crate::metadata::is_contained(p));
+        // Keep user directories out of the model and build search paths.
+        let path = if let Some(header) = header {
+            let slot = aliases.entry(name).or_insert(Some(source));
+            if *slot != Some(source) {
+                *slot = None;
+            }
+            let path = Path::new("include").join(header);
+            for tree in [staging.path(), &rtl] {
+                let mut target = tree.to_owned();
+                for part in path.parent().unwrap() {
+                    target.push(part);
+                    // Nonrecursive creation must fail on existing directory links.
+                    if !target.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                        std::fs::DirBuilder::new().create(&target)?;
+                    }
+                }
+                copy_file(source, &target)?;
+            }
+            path
+        } else {
+            copy_file(source, staging.path())?;
+            Path::new(".").join(name)
+        };
+        if crate::has_ext(source, &["v", "sv", "vh"]) {
+            files.insert(path);
+        }
+    }
+    // A bare include may still refer to a unique nested header.
+    for (name, source) in aliases {
+        if let Some(file) = source.filter(|_| !staging.path().join(name).is_file()) {
+            copy_file(file, staging.path())?;
+        }
+    }
     prepare_ip_library(staging.path(), spec, &rtl)?;
     publish(staging.path(), &rtl)?;
-    Ok(staging)
+    files.retain(|name| staging.path().join(name).is_file());
+    Ok((staging, files))
 }
 
 impl SimRunner for VerilatorRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        let staging = stage(spec, tb_dir)?;
+        let (staging, _) = stage(spec, tb_dir)?;
         write_testbench(staging.path(), tb_dir, verilator::render_tb(spec, ctx)?).map(drop)
     }
 
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
-        let staging = stage(spec, tb_dir)?;
+        let (staging, files) = stage(spec, tb_dir)?;
         let work = staging.path();
         let runfiles_root = std::env::var_os("RUNFILES_DIR")
             .or_else(|| std::env::var_os("TEST_SRCDIR"))
@@ -165,19 +209,10 @@ impl SimRunner for VerilatorRunner {
         #[cfg(unix)]
         let _build_lock = lock_verilator_build()?;
 
-        // Keep the archive's preprocessing order and skip protected files.
-        let mut seen = HashSet::new();
-        let files: Vec<_> = spec
-            .verilog_files
-            .iter()
-            .filter(|file| crate::has_ext(file, &["v", "sv", "vh"]))
-            .filter_map(|p| p.file_name())
-            .filter(|name| seen.insert(*name) && work.join(name).is_file())
-            .map(|name| Path::new(".").join(name))
-            .collect();
         let verilate = |top: &str| {
             let mut verilate = Command::new(&verilator_bin);
             verilate.args([
+                "-Iinclude",
                 "-y",
                 IP_LIBRARY,
                 "--cc",
@@ -706,7 +741,7 @@ endmodule
         let wrapper = tmp.path().join(name);
         std::fs::write(&wrapper, &compact).unwrap();
         let plain = std::mem::replace(&mut spec.verilog_files[0], wrapper);
-        let work = stage(&spec, &dir).unwrap();
+        let (work, _) = stage(&spec, &dir).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), compact);
         let active = work.path().to_owned();
         assert_eq!(std::fs::read_to_string(active.join(name)).unwrap(), compact);
