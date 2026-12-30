@@ -1161,6 +1161,23 @@ fn a_generated_mover_does_not_claim_a_private_pl_fifo() {
     assert_eq!(top.fifos[name].depth, None);
     assert_eq!(top.tasks["Reads"][0].args["requests"].name(), Some(name));
 
+    // An authored crossing also keeps its ADF name when a subscript
+    // turns into the same suffix as a generated memory channel.
+    let mut crossing = graph.clone();
+    crossing.tasks.get_mut("Pop").unwrap().synth = SynthTarget::Aie;
+    crossing
+        .tasks
+        .get_mut("Top")
+        .unwrap()
+        .rename_fifos(BTreeMap::from([(
+            local.into(),
+            "Scale[0]_mem_read_addr".into(),
+        )]));
+    let (part, pl) = AiePartition::split(&crossing, TopFrames::Gmio).unwrap();
+    pl.unwrap().validate().unwrap();
+    let calls = part.unwrap().host_tasks(&crossing).unwrap();
+    assert!(matches!(&calls[2],HostTask::Pl { streams } if streams[0].as_deref() == Some(local)));
+
     // A legal instance label can produce a forbidden Vivado net even
     // when the generated memory channel would be unique.
     let mut graph = graph;
@@ -1184,6 +1201,17 @@ fn pl_movers_require_distinct_top_ports_and_valid_plio_indices() {
         .pl_projection(&conflict)
         .expect_err("mover shadows a user port");
     assert!(err.0.contains("`Scale_0_mem_read_data` twice"), "{err}");
+
+    // A fresh partition sees the public scalar before allocating the mover.
+    let (fresh, pl) = AiePartition::split(&conflict, TopFrames::Gmio).unwrap();
+    let pl = pl.unwrap();
+    pl.validate().unwrap();
+    let plan = fresh.unwrap().host_tasks(&conflict).unwrap();
+    let HostTask::Aie { memories, .. } = &plan[1] else {
+        panic!("missing memory task")
+    };
+    let data = &pl.tasks["Top"].tasks["Reads"][0].args["data"];
+    assert_eq!(memories[0].read_data.as_deref(), data.name());
 
     let reject = |partition: &AiePartition, reason: &str| {
         let err = partition.pl_projection(&graph).expect_err(reason);

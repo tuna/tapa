@@ -463,9 +463,10 @@ impl AiePartition {
         }
         builder.visit()?;
         drop((builder.path, builder.source));
+        let private = &mut builder.private_plios;
         let mut partition = Self {
-            kernels: unique("kernel", builder.kernels, |k| (&k.name, &k.name))?,
-            streams: unique("stream", builder.streams, |s| (&s.name, &s.fifo))?,
+            kernels: unique("kernel", builder.kernels, |k| (&k.name, &k.name), private)?,
+            streams: unique("stream", builder.streams, |s| (&s.name, &s.fifo), private)?,
             run_forever: expanded.run_forever,
             pl_less: top.synth == SynthTarget::Aie,
         };
@@ -1743,22 +1744,40 @@ enum Binding<'g> {
     Memory(&'g str),
 }
 
+enum Label {
+    Source(Option<String>),
+    Mover { reserved: bool },
+}
+
 /// ADF declares one kernel member and source file per kernel name, and
 /// one connection per stream name. Their prefixes are distinct.
 /// Only keep a separate diagnostic path when the item lacks its source spelling.
 fn unique<T>(
     kind: &str,
-    items: Vec<(T, Option<String>)>,
+    items: Vec<(T, Label)>,
     names: impl Fn(&T) -> (&String, &String),
+    private: &mut Vec<(usize, bool)>,
 ) -> Result<Vec<T>, AieError> {
     let mut used = HashMap::with_capacity(items.len());
     for (item, source) in &items {
+        let Label::Source(source) = source else {
+            continue;
+        };
         let (name, original) = names(item);
         let source = source.as_ref().unwrap_or(original);
         if let Some(previous) = used.insert(name, source) {
             return Err(AieError(format!(
                 "AI Engine {kind}s `{previous}` and `{source}` both produce identifier `{name}`"
             )));
+        }
+    }
+    // Reserve source labels before claiming generated memory channels.
+    for (i, (item, label)) in items.iter().enumerate() {
+        if let Label::Mover { reserved } = label {
+            let (name, _) = names(item);
+            if *reserved || used.insert(name, name).is_some() {
+                private.push((i, true));
+            }
         }
     }
     Ok(items.into_iter().map(|(item, _)| item).collect())
@@ -1793,8 +1812,8 @@ struct Builder<'g> {
     source: String,
     // (PLIO index, generated mover) for channels needing a private pin.
     private_plios: Vec<(usize, bool)>,
-    kernels: Vec<(AieKernel, Option<String>)>,
-    streams: Vec<(AieStream, Option<String>)>,
+    kernels: Vec<(AieKernel, Label)>,
+    streams: Vec<(AieStream, Label)>,
 }
 
 impl<'g> Builder<'g> {
@@ -1885,7 +1904,7 @@ impl<'g> Builder<'g> {
         if matches!(kind, AieStreamKind::Plio { .. }) && pin.contains("__") {
             self.private_plios.push((self.streams.len(), false));
         }
-        let id = self.push_stream(pin, name, words, frame, kind);
+        let id = self.push_stream(pin, name, words, frame, kind, Label::Source(None));
         Ok(Binding::Stream(id, None))
     }
 
@@ -1927,20 +1946,18 @@ impl<'g> Builder<'g> {
         prefix.append(&mut self.path, &port.name);
         let labels = AieMemoryPort::CHANNEL_NAMES;
         for ((pin, channel), bits) in memory.pins().into_iter().zip(labels).zip(widths) {
-            let Some((mover, pin, index)) = pin else {
+            let Some((mover, pin, _)) = pin else {
                 continue;
             };
             let pl = pin.resolve(graph, mover, bits)?;
             let name = [self.path.as_str(), "_", channel].concat();
             let words = pl.width / u32::BITS;
             let kind = AieStreamKind::plio(pl.cat.is_output_stream(), words);
-            if name.contains("__")
-                || (self.top.fifos.get(&name).is_some_and(|f| f.depth.is_some())
-                    && self.declarations.exact(&graph.top, &name).is_none())
-            {
-                self.private_plios.push((index, true));
-            }
-            self.push_stream(name.clone(), name, words, None, kind);
+            let reserved = name.contains("__")
+                || self.top.fifos.contains_key(&name)
+                || self.declarations.exact(&graph.top, &name).is_some();
+            let source = Label::Mover { reserved };
+            self.push_stream(name.clone(), name, words, None, kind, source);
         }
         Ok(memory)
     }
@@ -1952,9 +1969,9 @@ impl<'g> Builder<'g> {
         words: u32,
         frame: Option<u32>,
         kind: AieStreamKind,
+        source: Label,
     ) -> usize {
         let fifo = fifo.into();
-        let source = (!self.source.is_empty()).then(|| [self.source.as_str(), "/", &fifo].concat());
         let stream = AieStream {
             name,
             fifo,
@@ -1977,7 +1994,7 @@ impl<'g> Builder<'g> {
     ) -> Binding<'g> {
         let mut push = |plio, words, frame, role| {
             let kind = AieStreamKind::plio(input, words);
-            let index = self.push_stream(plio, name, words, frame, kind);
+            let index = self.push_stream(plio, name, words, frame, kind, Label::Source(None));
             self.streams[index].0.ring = Some(role);
             index
         };
@@ -2026,7 +2043,7 @@ impl<'g> Builder<'g> {
             if def.level == TaskLevel::Lower {
                 let kernel = self.kernel(def, &scope)?;
                 let source = (self.source != kernel.name).then(|| self.source.clone());
-                self.kernels.push((kernel, source));
+                self.kernels.push((kernel, Label::Source(source)));
                 Ok(None)
             } else {
                 self.bind_nets(def, &mut scope)?;
@@ -2060,6 +2077,7 @@ impl<'g> Builder<'g> {
                 words,
                 frame,
                 AieStreamKind::net(fifo_name, fifo.stream_depth(), words)?,
+                Label::Source(Some([self.source.as_str(), "/", fifo_name].concat())),
             );
             scope.local.insert(fifo_name, Binding::Stream(stream, None));
         }
