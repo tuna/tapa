@@ -174,13 +174,11 @@ fn assign_wires<'a>(
     // Placed queues and frame views keep their storage names in either
     // declaration order. A ring's element buffer has no placement key.
     let is_ring = |fifo: &FifoBindings<'_>| fifo.port.is_some_and(|p| p.ring.is_some());
+    let placed = wires.floorplan.as_ref().map(|plan| plan.regions);
     let fixed_storage = |name: &str, fifo: &FifoBindings<'_>| {
         fifo.definition.depth.is_some()
-            || fifo.frame.is_some() && is_ring(fifo)
-            || wires
-                .floorplan
-                .as_ref()
-                .is_some_and(|plan| plan.regions.contains_key(name))
+            || fifo.frame.is_some()
+                && (is_ring(fifo) || placed.is_some_and(|p| p.contains_key(name)))
     };
     // Fixed declarations have first claim. Preserve the ring's usual
     // name ahead of unplaced frame storage, regardless of key order.

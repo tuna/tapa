@@ -644,8 +644,8 @@ A Vitis ring uses the same private signals for the mover, storage and
 child. The mover and controller share the completion wire even when a
 scalar or child owns `out_drained`. The planner leaves a ring's element
 FIFO unplaced. It can use its private bundle if a declaration or another
-instance owns its usual name. A frame view keeps its storage beside the
-connected task.
+instance owns its usual name, even when a placed task shares the ring's
+logical name. A frame view keeps its storage beside the connected task.
 AI Engine rings also keep their data and count PLIOs separate.
 
 When two internal queues have the same RTL spelling, an indexed lane

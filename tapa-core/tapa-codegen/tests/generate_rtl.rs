@@ -3079,6 +3079,7 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
     for (pin, child, storage) in [
         ("count", "copy_0", "out_fifo"),
         ("out_fifo", "copy_0", "__tapa_q0_fifo"),
+        ("out_fifo", "out", "__tapa_q0_fifo"),
         ("out_ring_read_addr__din", "out_fifo", "__tapa_q0_fifo"),
     ] {
         let ports = [
@@ -3094,8 +3095,15 @@ fn bridge_fifos_keep_scalar_child_and_ring_requests_separate() {
         let scalars = format!("input wire [63:0] {pin}, out_ring_offset");
         let source = module_src("top", &[HANDSHAKE, &scalars]);
         let graph = design("top", "xilinx-vitis", [top, copy]);
-        let manifest = run_manifest(graph, &[&source, &leaf]);
+        let state = prepare(graph, &[&source, &leaf]);
+        let manifest = generate_manifest(&state);
         let rtl = rtl_file(&manifest, "top.v");
+        // A key for the child named out leaves the ring's element buffer movable.
+        let mut plan = empty_floorplan("u280", (2, 1));
+        plan.regions.insert(child.into(), tapa_ir::Coor::slot(0, 0));
+        let placed = render_rtl(&state, Some(&plan)).unwrap();
+        rtl_file(&placed, "top.v")
+            .assert_contains(&[&format!("copy {child} ("), &format!(") {storage} (")]);
         let address = |port: &str| rtl.rsplit_once(port).unwrap().1.split_once(')').unwrap().0;
         let read = address(".mem_read_addr_s_din(");
         let write = address(".write_addr_din(");
