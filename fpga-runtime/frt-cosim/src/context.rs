@@ -119,14 +119,20 @@ impl CosimContext {
     /// Check the final queue bindings and settle the address map before
     /// emitting either testbench or passing the configuration to DPI.
     pub fn prepare_buffers(&mut self, spec: &KernelSpec) -> Result<()> {
+        self.stream_roles()?;
+        self.place_buffers(spec, false)
+    }
+
+    /// Include direct simulator streams when checking ring pump bindings.
+    pub fn stream_roles(&self) -> Result<StreamRoles<'_>> {
         // Manual setup can name queues that will exist only at attachment.
         let mut roles = StreamRoles::default();
         for (name, stream) in &self.streams {
             if let Ok(file) = std::fs::metadata(&stream.path) {
-                roles.check(name, stream.dir, &file)?;
+                roles.check(name, stream.dir, (&file).into())?;
             }
         }
-        self.place_buffers(spec, false)
+        Ok(roles)
     }
 
     fn place_buffers(&mut self, spec: &KernelSpec, resume: bool) -> Result<()> {

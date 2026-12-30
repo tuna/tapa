@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use frt_shm::config::{QueueId, StreamDir, StreamRoles};
 use frt_shm::SharedMemoryQueue;
 
 use crate::error::{FrtError, Result};
@@ -17,13 +18,13 @@ use crate::error::{FrtError, Result};
 /// or a device counter, again.
 pub const POLL: Duration = Duration::from_micros(100);
 
-/// The pump opens a new binding on first use. Rebinding a path starts
-/// a fresh transmission, even if the path itself has not changed.
+/// Binding pauses the old transmission. Launch activates all replacements
+/// after checking the final reader and writer of every queue.
 enum Binding {
     Unbound,
     Pending(String),
-    // Retain the last end flag until rebind.
-    Open(SharedMemoryQueue, bool),
+    // The first transfer initializes the end flag. A rebind always resets it.
+    Open(SharedMemoryQueue, QueueId, Option<bool>),
 }
 
 /// One stream argument the device moves frames of.
@@ -49,6 +50,46 @@ impl FrameQueue {
     /// Binds the host queue at `path` for the next run.
     pub fn bind(&self, path: &str) {
         *self.bound.lock().expect("bound queue") = Binding::Pending(path.to_owned());
+    }
+
+    /// A failed check leaves each path pending. No worker can consume a
+    /// new queue before all its roles have been checked.
+    pub fn activate<'a>(
+        mut roles: StreamRoles<'a>,
+        ports: impl Clone + IntoIterator<Item = (&'a Self, u32, bool)>,
+    ) -> Result<()> {
+        let changes = ports
+            .clone()
+            .into_iter()
+            .filter(|(port, _, _)| {
+                !matches!(*port.bound.lock().expect("bound queue"), Binding::Open(..))
+            })
+            .count();
+        if changes == 0 {
+            return Ok(());
+        }
+        let mut pending = Vec::with_capacity(changes);
+        for (port, index, input) in ports {
+            let dir = if input { StreamDir::In } else { StreamDir::Out };
+            let bound = port.bound.lock().expect("bound queue");
+            match &*bound {
+                Binding::Pending(path) => {
+                    let queue = roles.open(&port.name, dir, path)?;
+                    pending.push((bound, queue));
+                }
+                Binding::Open(_, id, _) => roles.check(&port.name, dir, *id)?,
+                Binding::Unbound => {
+                    return Err(FrtError::Xrt(format!(
+                        "the stream argument {index} (`{}`) was never bound",
+                        port.name
+                    )))
+                }
+            }
+        }
+        for (mut slot, (queue, id)) in pending {
+            *slot = Binding::Open(queue, id, None);
+        }
+        Ok(())
     }
 
     pub fn is_bound(&self) -> bool {
@@ -94,26 +135,19 @@ impl FrameQueue {
     ) -> Result<bool> {
         self.until(|| {
             let mut bound = self.bound.lock().expect("bound queue");
-            let fresh = if let Binding::Pending(path) = &*bound {
-                let queue = SharedMemoryQueue::open(path)?;
-                if queue.width() <= self.element_bytes {
-                    return Err(FrtError::Xrt(format!(
-                        "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
-                        self.name, queue.width(), self.element_bytes
-                    )));
-                }
-                *bound = Binding::Open(queue, false);
-                true
-            } else {
-                false
+            let Binding::Open(queue, _, closed) = &mut *bound else {
+                return Ok(false);
             };
-            let Binding::Open(queue, closed) = &mut *bound else {
+            let fresh = closed.is_none();
+            if fresh && queue.width() <= self.element_bytes {
                 return Err(FrtError::Xrt(format!(
-                    "the stream argument `{}` was never bound",
-                    self.name
+                    "the host stream of `{}` has {}-byte slots, too narrow for {}-byte elements",
+                    self.name,
+                    queue.width(),
+                    self.element_bytes
                 )));
-            };
-            Ok(step(queue, closed, fresh))
+            }
+            Ok(step(queue, closed.get_or_insert(false), fresh))
         })
     }
 
@@ -165,6 +199,7 @@ mod tests {
     fn bound(queue: &SharedMemoryQueue) -> FrameQueue {
         let frames = FrameQueue::new("g".into(), 8);
         frames.bind(&queue.path().to_string_lossy());
+        FrameQueue::activate(StreamRoles::default(), [(&frames, 0, true)]).expect("activate");
         frames
     }
 
@@ -202,6 +237,7 @@ mod tests {
 
         // The next invocation can bind the same host stream again.
         frames.bind(&queue.path().to_string_lossy());
+        FrameQueue::activate(StreamRoles::default(), [(&frames, 0, true)]).expect("activate");
         queue.try_push(&slot([7, 8], false)).expect("push");
         queue.try_push(&slot([9, 10], false)).expect("push");
         let (send, recv) = std::sync::mpsc::channel();

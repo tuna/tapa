@@ -33,6 +33,7 @@ use crate::device::{Device, ExecutionState, HostBuffer};
 use crate::error::{FrtError, Result};
 use crate::host_frames::{FrameQueue, POLL};
 use frt_cosim::metadata::scalar_word;
+use frt_shm::config::StreamRoles;
 use tapa_ir::aie::package::{HostStream, TopArguments};
 
 /// The run thread owns the graph until its final XRT call. A GMIO
@@ -177,12 +178,11 @@ impl XrtAieTopDevice {
         // A failed spawn leaves earlier pumps running. Retry only the
         // remaining GMIOs so each host queue has exactly one worker.
         let pending = &self.pumps[self.threads.len()..];
-        if let Some(pump) = pending.iter().find(|pump| !pump.frames.is_bound()) {
-            return Err(FrtError::Xrt(format!(
-                "the stream argument {} (`{}`) was never bound",
-                pump.index, pump.frames.name
-            )));
-        }
+        FrameQueue::activate(
+            StreamRoles::default(),
+            self.pumps.iter().map(|p| (&p.frames, p.index, p.input)),
+        )?;
+        self.state = ExecutionState::Idle;
         for pump in pending {
             let native = &self.graph.native;
             let (api, gmio, device) = (native.api(), self.gmio, Arc::clone(native.device()));
@@ -266,7 +266,6 @@ impl Device for XrtAieTopDevice {
                 )));
             }
         }
-        self.state = ExecutionState::Idle;
         self.start_pumps()?;
         let graph = Arc::clone(&self.graph);
         graph.set_drains(false)?;
@@ -575,6 +574,19 @@ mod tests {
         let first = top.threads[0].thread().id();
         top.pumps.push(pending);
 
+        // A retry must check the new file against the already running
+        // pump, including when the two paths differ.
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("same");
+        std::os::unix::fs::symlink(inputs[0].path(), &link).unwrap();
+        top.set_stream_arg(1, &link.to_string_lossy()).unwrap();
+        let err = top.exec().expect_err("second reader").to_string();
+        assert!(err.contains("both readers"), "{err}");
+        assert_eq!(top.threads.len(), 1);
+        assert_eq!(fake.count("graph_run"), 0);
+
+        top.set_stream_arg(1, &inputs[1].path().to_string_lossy())
+            .unwrap();
         top.exec().expect("retry");
         assert_eq!(top.threads.len(), inputs.len());
         assert_eq!(top.threads[0].thread().id(), first);

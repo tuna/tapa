@@ -90,7 +90,7 @@ impl DpiContext {
         let mut streams = Vec::with_capacity(cfg.streams.len());
         let mut roles = StreamRoles::default();
         for (name, entry) in &cfg.streams {
-            let q = roles.open(name, entry.dir, &entry.path)?;
+            let (q, _) = roles.open(name, entry.dir, &entry.path)?;
             // Every PLIO maps TLAST to a beat boundary, even when a
             // whole element fits in one beat. Ordinary streams carry EoT.
             let bytes = if entry.plio {

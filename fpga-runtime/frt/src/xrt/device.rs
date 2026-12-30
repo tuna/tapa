@@ -12,6 +12,7 @@ use crate::error::{FrtError, Result};
 use frt_cosim::metadata::kernel_xml::{self, XclbinTarget};
 use frt_cosim::metadata::{scalar_register, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
+use frt_shm::config::StreamRoles;
 use frt_shm::env_non_empty;
 use std::collections::HashMap;
 use std::ffi::{c_int, CStr, CString};
@@ -520,6 +521,7 @@ impl Device for XrtDevice {
                 }
             }
         }
+        XrtRing::activate(&self.rings, StreamRoles::default())?;
         // The graph runs first: it consumes the PL kernel's streams.
         let started = self
             .start_graph()

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use frt_cosim::metadata::{ArgKind, ArgSpec};
+use frt_shm::config::StreamRoles;
 
 use crate::error::{FrtError, Result};
 use crate::host_frames::FrameQueue;
@@ -150,6 +151,15 @@ impl<A: RingAccess> Ring<A> {
 
     pub fn bind(&self, path: &str) {
         self.pump.frames.bind(path);
+    }
+
+    pub fn activate<'a>(rings: &'a [Self], roles: StreamRoles<'a>) -> Result<()> {
+        FrameQueue::activate(
+            roles,
+            rings
+                .iter()
+                .map(|r| (&r.pump.frames, r.pump.layout.index, r.pump.layout.input)),
+        )
     }
 
     pub fn has_worker(&self) -> bool {
@@ -355,6 +365,7 @@ mod tests {
         // SAFETY: access owns the bytes. The register mutex orders all slot handoffs.
         let mut ring = unsafe { Ring::new(layout, "test".into(), start, access, memory) };
         ring.bind(&queue.path().to_string_lossy());
+        Ring::activate(std::slice::from_ref(&ring), StreamRoles::default()).expect("activate");
         ring.start().expect("pump");
         ring
     }
@@ -387,6 +398,8 @@ mod tests {
             first.try_push(&[41, 0]).expect("partial frame");
             wait(|| first.is_empty());
             running.bind(&next.path().to_string_lossy());
+            Ring::activate(std::slice::from_ref(&running), StreamRoles::default())
+                .expect("activate");
             next.try_push(&[count, 0]).expect("first element");
             next.try_push(&[52, 0]).expect("second element");
             wait(|| running.pump.host_frames() == u32::from(count));

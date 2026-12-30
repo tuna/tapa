@@ -151,7 +151,7 @@ impl AieSimDevice {
             } else {
                 StreamDir::Out
             };
-            let queue = roles.open(&plio.name, dir, path)?;
+            let (queue, _) = roles.open(&plio.name, dir, path)?;
             // A host slot carries the words followed by its end flag and padding.
             if queue.width() <= plio.element_words.get() as usize * 4 {
                 return Err(FrtError::AieSim(format!(

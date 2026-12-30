@@ -1889,13 +1889,21 @@ An input pump fills its next frame before waiting for a free slot. An
 output pump drains the synchronized slot directly. The kernel can reuse
 that slot only after the pump advances the host counter.
 
+At launch, FRT checks each ring and GMIO queue for at most one reader
+and one writer. One argument in each direction can share a feedback
+queue. The check uses the opened file's identity, including for pumps
+retained across launches. For simulated rings it also checks the
+direct simulator streams at their configured paths.
+
 XRT retains pumps across launches and restores each host counter on close.
 Rebind an XRT ring only between runs. The queue stays bound even after
 PL completion while the pump drains its final output frame.
 An input pump can keep a partial frame between launches. Explicitly
 rebinding its stream starts a new transmission, even at the same queue
 path. The pump discards any partial input frame and retains completed
-frames and counters.
+frames and counters. A replacement waits for launch. FRT opens and
+checks the final bindings before any pump can use a replacement.
+An invalid path or a conflict leaves the new queues untouched.
 
 If a pump fails, polls and waits report an error while the kernel is
 still running or the pump has undelivered output.

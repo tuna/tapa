@@ -592,6 +592,7 @@ impl Device for CosimDevice {
             .map(|ring| ring.open(&self.ctx))
             .collect::<Result<Vec<_>>>()?;
         if let Some(control) = &self.ctx.control {
+            RunningRing::activate(&rings, self.ctx.stream_roles()?)?;
             control.reopen();
         }
         let simulation = runner.spawn(&self.spec, &self.ctx, &self.tb_dir)?;
@@ -1104,6 +1105,19 @@ mod tests {
         }
         assert_eq!(dev.ctx.buffers["buf0"].segment.path(), path);
         assert!(dev.bindings.buffers.is_empty());
+    }
+
+    #[test]
+    fn a_ring_and_a_direct_output_require_distinct_host_queues() {
+        let mut spec = output_ring();
+        spec.args.truncate(1);
+        spec.args.push(stream32(1, "direct", StreamDir::Out, 2));
+        append_controls(&mut spec, "");
+        let mut dev = device(spec, 0.0);
+        let path = dev.ctx.streams["direct"].path.clone();
+        dev.set_stream_arg(0, &path).unwrap();
+        let err = dev.exec().expect_err("two writers").to_string();
+        assert!(err.contains("both writers"), "{err}");
     }
 
     #[test]

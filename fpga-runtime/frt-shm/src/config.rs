@@ -52,13 +52,23 @@ pub struct StreamEntry<Q = ()> {
     pub queue: Q,
 }
 
+/// File identity survives queue renames and unlinks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QueueId(u64, u64);
+
+impl From<&Metadata> for QueueId {
+    fn from(file: &Metadata) -> Self {
+        Self(file.dev(), file.ino())
+    }
+}
+
 /// One reader and one writer per queue, even through different paths.
 #[derive(Default)]
-pub struct StreamRoles<'a>(HashMap<(u64, u64, StreamDir), &'a str>);
+pub struct StreamRoles<'a>(HashMap<(QueueId, StreamDir), &'a str>);
 
 impl<'a> StreamRoles<'a> {
-    pub fn check(&mut self, name: &'a str, dir: StreamDir, file: &Metadata) -> io::Result<()> {
-        if let Some(first) = self.0.insert((file.dev(), file.ino(), dir), name) {
+    pub fn check(&mut self, name: &'a str, dir: StreamDir, file: QueueId) -> io::Result<()> {
+        if let Some(first) = self.0.insert((file, dir), name) {
             let role = if dir == StreamDir::In {
                 "readers"
             } else {
@@ -70,16 +80,18 @@ impl<'a> StreamRoles<'a> {
         Ok(())
     }
 
-    /// A name can change between setup and simulation. Check the mapped file.
+    /// Check the mapped file. A persistent pump retains its identity even
+    /// after the path starts naming a different queue.
     pub fn open(
         &mut self,
         name: &'a str,
         dir: StreamDir,
         path: &str,
-    ) -> io::Result<SharedMemoryQueue> {
+    ) -> io::Result<(SharedMemoryQueue, QueueId)> {
         let (segment, file) = MmapSegment::open_file(path)?;
-        self.check(name, dir, &file.metadata()?)?;
-        SharedMemoryQueue::from_segment(segment)
+        let id = QueueId::from(&file.metadata()?);
+        self.check(name, dir, id)?;
+        Ok((SharedMemoryQueue::from_segment(segment)?, id))
     }
 }
 

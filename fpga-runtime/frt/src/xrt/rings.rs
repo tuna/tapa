@@ -231,6 +231,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{mmap, scalar};
     use crate::xrt::fake::{Fake, API};
+    use frt_shm::config::StreamRoles;
     use frt_shm::SharedMemoryQueue;
 
     #[test]
@@ -304,6 +305,7 @@ mod tests {
         fake.set_register(ring.pump.layout.kernel_frames, 1);
         let queue = SharedMemoryQueue::create(4, 1).expect("queue");
         ring.bind(&queue.path().to_string_lossy());
+        XrtRing::activate(std::slice::from_ref(&ring), StreamRoles::default()).expect("activate");
         ring.start().expect("start");
         let (delivered, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
