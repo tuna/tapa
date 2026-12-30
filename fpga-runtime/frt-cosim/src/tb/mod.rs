@@ -84,6 +84,8 @@ impl Pin<'_> {
 struct Dut<'src> {
     ports: IndexMap<&'src str, verilog::Port<'src>>,
     parameters: HashMap<&'src str, u32>,
+    /// Elaborated pins, if present. HLS data widths still require the source.
+    header: Option<verilator::Header<'src>>,
 }
 
 impl<'src> Dut<'src> {
@@ -120,7 +122,11 @@ impl<'src> Dut<'src> {
             }
         });
         ports.retain(|_, pin| !pin.header_only);
-        Self { ports, parameters }
+        Self {
+            ports,
+            parameters,
+            header: None,
+        }
     }
 
     fn parameter(&self, name: &str) -> Option<u32> {
@@ -128,10 +134,18 @@ impl<'src> Dut<'src> {
     }
 
     fn width(&self, name: &str) -> Option<usize> {
-        self.pin(name.trim_start_matches('\\').trim_end())?.bits
+        self.source_pin(name.trim_start_matches('\\').trim_end())?
+            .bits
     }
 
-    fn pin(&self, name: &str) -> Option<Pin<'src>> {
+    fn pin(&self, name: &str) -> Option<Pin<'_>> {
+        self.header
+            .as_ref()
+            .and_then(|h| h.pin(name))
+            .or_else(|| self.source_pin(name))
+    }
+
+    fn source_pin(&self, name: &str) -> Option<Pin<'src>> {
         let (&name, pin) = self.ports.get_key_value(name)?;
         let bits = pin.bits(|key| self.parameter(key));
         Some(Pin {
@@ -432,7 +446,7 @@ pub(crate) fn resolve_interfaces(
                 }
             }
             check_axis(base, *width, *dir == StreamDir::Out, &mut pin, |name| {
-                dut.pin(name)
+                dut.source_pin(name)
             })?;
         }
     }
@@ -476,12 +490,7 @@ fn data_bytes(name: &str, bits: u32) -> Result<usize> {
         .ok_or_else(|| CosimError::Metadata(format!("zero data width for argument {name:?}")))
 }
 
-fn classify_args<'a>(
-    spec: &'a KernelSpec,
-    ctx: &CosimContext,
-    dut: &Dut,
-    backend: Backend,
-) -> Result<Arguments<'a>> {
+fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Result<Arguments<'a>> {
     let hls = spec.mode == Mode::Hls;
     let controls: Vec<_> = if hls {
         spec.control_args(None).collect()
@@ -497,7 +506,7 @@ fn classify_args<'a>(
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
-            if let Some(pin) = backend.pin(dut, name) {
+            if let Some(pin) = dut.pin(name) {
                 pin.check(name, dir, AxiWidth::Fixed(1), 0)?;
             }
         }
@@ -559,7 +568,7 @@ fn classify_args<'a>(
                     } else {
                         Cow::Owned(dut.direct_offset(&arg.name, &pins)?)
                     };
-                    if let Some(pin) = backend.pin(dut, &offset) {
+                    if let Some(pin) = dut.pin(&offset) {
                         pin.check(&offset, PortDir::Input, AxiWidth::Address, base_addr)?;
                     }
                     offset.into_owned()
@@ -607,7 +616,7 @@ fn classify_args<'a>(
                     (Cow::Owned(stem.to_owned()), bits)
                 } else {
                     // Conditional pins become definite at elaboration.
-                    if let Backend::Verilator(header) = backend {
+                    if let Some(header) = &dut.header {
                         check_axis(base, *width, writes, &mut axis_name, |name| {
                             header.pin(name)
                         })?;
@@ -669,16 +678,12 @@ struct Testbench<'a> {
     spec: &'a KernelSpec,
     /// The host reads and writes registers during the run (rings).
     control: bool,
-    backend: Backend<'a>,
+    native: bool,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
 }
 
 impl Testbench<'_> {
-    fn native(&self) -> bool {
-        matches!(self.backend, Backend::Verilator(_))
-    }
-
     /// Identify address pins and active channels with fixed width checks.
     /// `XSim` connects unused pins for waveforms. Addresses have separate
     /// reach checks, and `ARVALID` and `RREADY` stay driven even when idle.
@@ -691,7 +696,7 @@ impl Testbench<'_> {
                     "ARADDR" | "ARREADY" | "RVALID" | "RDATA" => self.control,
                     _ => true,
                 };
-                if !active && self.native() {
+                if !active && self.native {
                     return None;
                 }
                 let pin = tapa_protocol::m_axi_ports()
@@ -703,64 +708,44 @@ impl Testbench<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Backend<'a> {
-    Xsim,
-    Verilator(&'a verilator::Header<'a>),
-}
-
-impl Backend<'_> {
-    fn pin<'a>(&'a self, dut: &Dut<'a>, name: &str) -> Option<Pin<'a>> {
-        match self {
-            Self::Xsim => None,
-            Self::Verilator(h) => h.pin(name),
-        }
-        .or_else(|| dut.pin(name))
-    }
-
-    fn render<T>(
-        self,
-        spec: &KernelSpec,
-        ctx: &CosimContext,
-        render: impl FnOnce(&Testbench<'_>) -> askama::Result<T>,
-    ) -> Result<T> {
-        crate::metadata::check_arg_ids(&spec.args)?;
-        // Keep only resolved pin widths while rendering the testbench.
-        let args;
-        let testbench = {
-            let top;
-            let dut = match self {
-                Self::Verilator(pins) if spec.mode == Mode::Vitis && !pins.ports.is_empty() => {
-                    Dut::default()
-                }
-                Self::Xsim | Self::Verilator(..) => {
-                    top = Dut::read(spec);
-                    Dut::parse(&top)
-                }
-            };
-            args = classify_args(spec, ctx, &dut, self)?;
-            let required_control_width = args.required_control_width;
-            let width = self
-                .pin(&dut, "s_axi_control_AWADDR")
-                .and_then(|pin| pin.bits);
-            if let Some(width) = width.filter(|&width| {
-                spec.mode == Mode::Vitis && width < required_control_width as usize
-            }) {
-                return Err(CosimError::Metadata(format!(
-                    "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
-                )));
-            }
-            Testbench {
-                module: names::testbench(spec, matches!(self, Self::Verilator(_))),
-                spec,
-                control: !spec.rings.is_empty(),
-                backend: self,
-                args: &args,
-                buses: mmap_buses(&args, &dut, &spec.mode, self)?,
-            }
+fn render<T>(
+    spec: &KernelSpec,
+    ctx: &CosimContext,
+    header: Option<verilator::Header<'_>>,
+    render: impl FnOnce(&Testbench<'_>) -> askama::Result<T>,
+) -> Result<T> {
+    crate::metadata::check_arg_ids(&spec.args)?;
+    // Release source and elaborated pins before rendering the testbench.
+    let args;
+    let testbench = {
+        // Only Verilator has a header. During setup it has no pins yet.
+        let native = header.is_some();
+        let header = header.filter(|h| !h.ports.is_empty());
+        let top = (spec.mode == Mode::Hls || header.is_none()).then(|| Dut::read(spec));
+        let dut = Dut {
+            header,
+            ..top.as_deref().map(Dut::parse).unwrap_or_default()
         };
-        render(&testbench).map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
-    }
+        args = classify_args(spec, ctx, &dut)?;
+        let required_control_width = args.required_control_width;
+        let width = dut.pin("s_axi_control_AWADDR").and_then(|pin| pin.bits);
+        if let Some(width) = width
+            .filter(|&width| spec.mode == Mode::Vitis && width < required_control_width as usize)
+        {
+            return Err(CosimError::Metadata(format!(
+                "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
+            )));
+        }
+        Testbench {
+            module: names::testbench(spec, native),
+            spec,
+            control: !spec.rings.is_empty(),
+            native,
+            args: &args,
+            buses: mmap_buses(&args, &dut, &spec.mode)?,
+        }
+    };
+    render(&testbench).map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
 }
 
 /// One mmap argument as both testbench templates see it.
@@ -806,12 +791,7 @@ struct MmapBus<'a> {
     regions: Vec<&'a MmapArg<'a>>,
 }
 
-fn mmap_buses<'a>(
-    args: &'a Arguments<'a>,
-    dut: &Dut,
-    mode: &Mode,
-    backend: Backend,
-) -> Result<Vec<MmapBus<'a>>> {
+fn mmap_buses<'a>(args: &'a Arguments<'a>, dut: &Dut, mode: &Mode) -> Result<Vec<MmapBus<'a>>> {
     // Emit buses in the order of their first argument.
     let mut groups: IndexMap<_, Vec<_>> = IndexMap::new();
     for arg in &args.mmaps {
@@ -845,9 +825,9 @@ fn mmap_buses<'a>(
             // declaration even when Verilator also supplied a header.
             let data = matches!(rule, AxiWidth::Data | AxiWidth::Strobe);
             let source = if data && *mode == Mode::Hls {
-                dut.pin(&name)
+                dut.source_pin(&name)
             } else {
-                backend.pin(dut, &name)
+                dut.pin(&name)
             };
             let Some(declared) = source else { continue };
             declared.check(&name, pin.direction, rule, last)?;
@@ -884,7 +864,7 @@ fn mmap_buses<'a>(
             bytes,
             read_id: widths.ids[0],
             write_id: widths.ids[1],
-            explicit: xsim::explicit_pins(dut, backend, &port.axi),
+            explicit: xsim::explicit_pins(dut, &port.axi),
             regions,
         });
     }
@@ -927,7 +907,7 @@ mod tests {
     }
 
     fn classify<'a>(spec: &'a KernelSpec, dut: &Dut) -> crate::error::Result<super::Arguments<'a>> {
-        classify_args(spec, &CosimContext::default(), dut, super::Backend::Xsim)
+        classify_args(spec, &CosimContext::default(), dut)
     }
 
     fn scalar_offset(spec: &KernelSpec) -> crate::error::Result<u32> {
@@ -1001,21 +981,17 @@ mod tests {
         spec.verilog_files.push(rtl.path().to_owned());
         super::resolve_interfaces(&mut spec, None).unwrap();
         spec.args[0].register = crate::metadata::Register::Decoded(0x10);
-        let pins = super::verilator::Header::default();
-        for backend in [super::Backend::Xsim, super::Backend::Verilator(&pins)] {
-            let args = classify_args(&spec, &CosimContext::default(), &Dut::default(), backend)
-                .expect("arguments");
-            assert_eq!(args.mmaps[0].host.name, "data");
-            assert_eq!(args.mmaps[0].axi, "m_axi_gmem");
-            assert_eq!(args.inputs[0].host.name, "a.b");
-            // Both conventional escapes of a.b are themselves queue names.
-            let tb = backend
-                .render(&spec, &CosimContext::default(), |tb| {
-                    Ok(tb.as_wrapper().to_string())
-                })
-                .unwrap();
+        for header in [None, Some(super::verilator::Header::default())] {
+            let tb = super::render(&spec, &CosimContext::default(), header, |tb| {
+                assert_eq!(tb.args.mmaps[0].host.name, "data");
+                assert_eq!(tb.args.mmaps[0].axi, "m_axi_gmem");
+                assert_eq!(tb.args.inputs[0].host.name, "a.b");
+                Ok(tb.as_wrapper().to_string())
+            })
+            .unwrap();
             assert!(tb.contains(".rx_TDATA("));
             assert!(tb.contains(".sink_TDATA("));
+            // Both conventional escapes of a.b are themselves queue names.
             for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
                 let binding = format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#);
                 assert!(tb.contains(&binding), "{binding}");
@@ -1105,8 +1081,7 @@ mod tests {
         let measure = |spec: &KernelSpec, code: &str| {
             let dut = Dut::parse(code);
             let args = classify(spec, &dut)?;
-            super::mmap_buses(&args, &dut, &spec.mode, super::Backend::Xsim)
-                .map(|buses| buses[0].bytes)
+            super::mmap_buses(&args, &dut, &spec.mode).map(|buses| buses[0].bytes)
         };
         for (mode, range, bytes) in [
             (Mode::Hls, "127:0", 16),
@@ -1231,7 +1206,7 @@ mod tests {
         );
         let dut = Dut::parse(&ports);
         let args = classify(&spec, &dut).unwrap();
-        let Err(err) = super::mmap_buses(&args, &dut, &spec.mode, super::Backend::Xsim) else {
+        let Err(err) = super::mmap_buses(&args, &dut, &spec.mode) else {
             panic!("shared AXI scalar")
         };
         assert!(err.to_string().contains(pin), "{err}");

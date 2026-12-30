@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use crate::context::CosimContext;
 use crate::error::Result;
 use crate::metadata::KernelSpec;
-use crate::tb::{Backend, Pin, PortDir};
+use crate::tb::{Pin, PortDir};
 
 #[derive(Default)]
 pub(super) struct Header<'a> {
@@ -45,7 +45,7 @@ fn render(tb: &super::Testbench<'_>) -> askama::Result<Testbench> {
 
 /// Render from the packaged RTL without running Verilator.
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<Testbench> {
-    Backend::Verilator(&Header::default()).render(spec, ctx, render)
+    super::render(spec, ctx, Some(Header::default()), render)
 }
 
 /// Read elaborated port widths and spellings from the top header emitted by `--cc`.
@@ -92,7 +92,7 @@ pub(crate) fn bind_header(
             pins.ports.insert(raw, (bits as usize, direction));
         }
     }
-    Backend::Verilator(&pins).render(spec, ctx, render)
+    super::render(spec, ctx, Some(pins), render)
 }
 
 #[cfg(test)]

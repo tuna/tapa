@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::{names, simulated, Backend, Dut};
+use crate::tb::{names, simulated, Dut};
 
 impl super::Testbench<'_> {
     // All imports of one DPI function must have identical signatures.
@@ -24,11 +24,7 @@ impl super::Testbench<'_> {
 
 /// A bare bus uses the active macro, plus any declared waveform
 /// outputs. A complete bare bus needs only the full macro.
-pub(super) fn explicit_pins(
-    dut: &Dut,
-    backend: Backend,
-    bus: &str,
-) -> Option<Vec<&'static AxiPort>> {
+pub(super) fn explicit_pins(dut: &Dut, bus: &str) -> Option<Vec<&'static AxiPort>> {
     use tapa_protocol::m_axi_ports;
 
     let escaped = names::axi_prefix(bus).is_none();
@@ -36,11 +32,9 @@ pub(super) fn explicit_pins(
     let mut declared = |pin: &AxiPort| {
         name.truncate(bus.len());
         name.push_str(pin.suffix);
-        match backend {
-            Backend::Verilator(header) if !header.ports.is_empty() => {
-                header.pin(&name).and_then(|p| p.direction) == Some(pin.direction)
-            }
-            Backend::Xsim | Backend::Verilator(_) => {
+        match &dut.header {
+            Some(header) => header.pin(&name).and_then(|p| p.direction) == Some(pin.direction),
+            None => {
                 dut.ports.is_empty()
                     || dut.ports.get(name.as_str()).and_then(|p| p.direction) == Some(pin.direction)
             }
@@ -96,7 +90,7 @@ pub struct XsimOptions {
 }
 
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
-    Backend::Xsim.render(spec, ctx, |tb| tb.as_wrapper().render())
+    super::render(spec, ctx, None, |tb| tb.as_wrapper().render())
 }
 
 pub(crate) fn tb_path(spec: &KernelSpec, tb_dir: &Path) -> PathBuf {

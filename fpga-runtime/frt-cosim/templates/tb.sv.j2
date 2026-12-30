@@ -1,5 +1,4 @@
 {%- let hls = spec.mode == Mode::Hls -%}
-{%- let native = self.native() -%}
 `timescale 1ns/1ps
 {% let memory %}{{ module }}$axi{% endlet -%}
 {% if !buses.is_empty() %}
