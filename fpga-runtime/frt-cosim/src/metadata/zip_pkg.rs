@@ -10,10 +10,7 @@ pub(crate) fn fifo_bindings(spec: &KernelSpec) -> Result<HlsFifos> {
     struct Bindings(#[serde(deserialize_with = "tapa_ir::named_map")] HlsFifos);
 
     if spec.mode == Mode::Hls {
-        if let Some(top) = spec.verilog_files.iter().find(|file| {
-            file.file_stem()
-                .is_some_and(|name| name == spec.top_name.as_str())
-        }) {
+        if let Some(top) = spec.top_file() {
             let path = top.with_extension(tapa_ir::port::FIFO_BINDINGS_EXTENSION);
             if path.try_exists()? {
                 return serde_json::from_slice(&std::fs::read(path)?)

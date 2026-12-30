@@ -215,6 +215,15 @@ impl KernelSpec {
         }
     }
 
+    /// Prefer the module over headers and ROMs with the same stem.
+    pub(crate) fn top_file(&self) -> Option<&Path> {
+        self.verilog_files
+            .iter()
+            .filter(|p| p.file_stem() == Some(self.top_name.as_ref()))
+            .min_by_key(|p| crate::has_ext(p, &["vh", "svh", "dat"]))
+            .map(PathBuf::as_path)
+    }
+
     /// Without a projected Vitis shell, the XML or ZIP lists the parameters.
     fn control_names(&self) -> ControlNames<'_> {
         ControlNames::new(self.args.iter().filter_map(|arg| {

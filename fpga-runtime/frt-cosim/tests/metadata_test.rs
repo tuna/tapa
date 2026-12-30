@@ -533,7 +533,12 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
     let mut spec = spec_from_task_graph(&graph).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let rtl = dir.path().join("vadd.v");
-    spec.verilog_files.push(rtl.clone());
+    // A same-stem header must not redirect the FIFO report lookup.
+    let inc = dir.path().join("inc");
+    std::fs::create_dir_all(&inc).unwrap();
+    let header = inc.join("vadd.svh");
+    std::fs::write(&header, "").unwrap();
+    spec.verilog_files.extend([header, rtl.clone()]);
     for (data, peek) in [("q_s", "q_peek"), ("f", "p")] {
         if data == "f" {
             std::fs::write(
