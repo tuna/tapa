@@ -4,9 +4,10 @@ use super::*;
 use camino::Utf8Path;
 use clap::Parser;
 
-fn globals(flags: &[&str]) -> GlobalArgs {
-    GlobalArgs::try_parse_from(std::iter::once("tapa").chain(flags.iter().copied()))
-        .expect("parse global options")
+fn load(flags: &[&str]) -> Result<Option<RemoteConfig>> {
+    let args = GlobalArgs::try_parse_from(std::iter::once("tapa").chain(flags.iter().copied()))
+        .expect("parse global options");
+    build_remote_config(&args)
 }
 
 fn write_taparc(path: &Path, body: &str) {
@@ -61,24 +62,12 @@ macro_rules! config_test {
     };
 }
 
-config_test!(missing_taparc_and_no_cli_returns_none, |_| {
-    let cfg = build_remote_config(&globals(&[])).unwrap();
-    assert!(cfg.is_none(), "no taparc + no --remote-host => None");
-});
-
-config_test!(taparc_without_host_returns_none, |path| {
-    write_taparc(path, "remote:\n  user: alice\n");
-    let cfg = build_remote_config(&globals(&[])).unwrap();
-    assert!(
-        cfg.is_none(),
-        "taparc without `host` must yield None to match current",
-    );
-});
-
-config_test!(taparc_with_no_remote_section_returns_none, |path| {
-    write_taparc(path, "unrelated: yes\n");
-    let cfg = build_remote_config(&globals(&[])).unwrap();
-    assert!(cfg.is_none(), "no [remote] section => None");
+config_test!(no_remote_host_keeps_tools_local, |path| {
+    assert_eq!(load(&[]).unwrap(), None);
+    for file in ["remote:\n  user: alice\n", "unrelated: yes\n"] {
+        write_taparc(path, file);
+        assert_eq!(load(&[]).unwrap(), None, "{file}");
+    }
 });
 
 config_test!(taparc_defaults_flow_through, |path| {
@@ -88,7 +77,7 @@ config_test!(taparc_defaults_flow_through, |path| {
          key_file: ~/.ssh/id_ed25519\n  \
          xilinx_settings: /opt/xilinx/settings64.sh\n",
     );
-    let cfg = build_remote_config(&globals(&[]))
+    let cfg = load(&[])
         .unwrap()
         .expect("config must be Some when taparc has host");
     assert_eq!(cfg.host, "fpga01.example.com");
@@ -111,22 +100,22 @@ config_test!(cli_remote_host_overrides_taparc, |path| {
         path,
         "remote:\n  host: from-file.example.com\n  user: file-user\n  port: 22\n",
     );
-    let args = globals(&["--remote-host=cli-user@cli-host.example.com:2200"]);
-    let cfg = build_remote_config(&args).unwrap().unwrap();
+    let args = ["--remote-host=cli-user@cli-host.example.com:2200"];
+    let cfg = load(&args).unwrap().unwrap();
     assert_eq!(cfg.host, "cli-host.example.com");
     assert_eq!(cfg.user, "cli-user");
     assert_eq!(cfg.port, 2200);
 
     // Host overrides precede field validation, including invalid file values.
-    std::fs::write(path, "remote:\n  host: []\n  user: null\n  port: invalid\n").unwrap();
-    assert_eq!(build_remote_config(&args).unwrap().unwrap(), cfg);
+    write_taparc(path, "remote:\n  host: []\n  user: null\n  port: invalid\n");
+    assert_eq!(load(&args).unwrap().unwrap(), cfg);
 });
 
 config_test!(
     cli_remote_host_without_taparc_constructs_fresh_config,
     |_| {
-        let args = globals(&["--remote-host=fpga.example.com"]);
-        let cfg = build_remote_config(&args).unwrap().unwrap();
+        let args = ["--remote-host=fpga.example.com"];
+        let cfg = load(&args).unwrap().unwrap();
         assert_eq!(cfg.host, "fpga.example.com");
         // No user/port in the CLI spec => fall back to defaults.
         assert_eq!(cfg.port, 22);
@@ -134,42 +123,53 @@ config_test!(
     }
 );
 
-config_test!(cli_overrides_take_precedence_for_individual_flags, |path| {
+config_test!(cli_overrides_apply_with_or_without_a_host, |path| {
     write_taparc(
         path,
-        "remote:\n  host: h\n  user: u\n  \
-         key_file: /from/file/key\n  \
-         xilinx_settings: /from/file/settings.sh\n  \
-         ssh_control_dir: /from/file/ctl\n  \
-         ssh_control_persist: 4h\n  \
+        "remote:\n  host: file-host\n  user: file-user\n  port: 2222\n  \
+         key_file: /file/key\n  \
+         xilinx_settings: /file/settings.sh\n  \
+         ssh_control_dir: /file/ctl\n  \
+         ssh_control_persist: 1h\n  \
          ssh_multiplex: true\n",
     );
-    let args = globals(&[
+    let mut args = [
+        "--remote-host=cli-user@cli-host:3333",
         "--remote-key-file=~/cli-key",
-        "--remote-xilinx-settings=/from/cli/settings.sh",
+        "--remote-xilinx-settings=/cli/settings.sh",
         "--remote-ssh-control-dir=~/cli-ctl",
-        "--remote-ssh-control-persist=15m",
+        "--remote-ssh-control-persist=5m",
         "--remote-disable-ssh-mux",
-    ]);
-    let cfg = build_remote_config(&args).unwrap().unwrap();
+    ];
+    let file_host = load(&args[1..]).unwrap().unwrap();
+    assert_eq!(file_host.host, "file-host");
+    assert_eq!(file_host.user, "file-user");
+    assert_eq!(file_host.port, 2222);
     assert_eq!(
-        cfg.key_file.as_deref(),
-        Some(Utf8Path::new("/home/alice/cli-key")),
-        "CLI --remote-key-file must override and tilde-expand",
+        file_host.key_file.as_deref(),
+        Some(Utf8Path::new("/home/alice/cli-key"))
     );
     assert_eq!(
-        cfg.xilinx_settings.as_deref(),
-        Some("/from/cli/settings.sh"),
-        "CLI --remote-xilinx-settings must override the file value",
+        file_host.xilinx_settings.as_deref(),
+        Some("/cli/settings.sh")
     );
     assert_eq!(
-        cfg.ssh_control_dir.as_deref(),
-        Some(Utf8Path::new("/home/alice/cli-ctl")),
+        file_host.ssh_control_dir.as_deref(),
+        Some(Utf8Path::new("/home/alice/cli-ctl"))
     );
-    assert_eq!(cfg.ssh_control_persist, "15m");
-    assert!(
-        !cfg.ssh_multiplex,
-        "--remote-disable-ssh-mux must clobber file ssh_multiplex=true",
+    assert_eq!(file_host.ssh_control_persist, "5m");
+    assert!(!file_host.ssh_multiplex);
+    args[1] = "--remote-key-file=/home/alice/cli-key";
+    args[3] = "--remote-ssh-control-dir=/home/alice/cli-ctl";
+
+    assert_eq!(
+        load(&args).unwrap(),
+        Some(RemoteConfig {
+            host: "cli-host".into(),
+            user: "cli-user".into(),
+            port: 3333,
+            ..file_host
+        })
     );
 });
 
@@ -199,8 +199,7 @@ fn parse_remote_host_spec_variants() {
 
 config_test!(malformed_taparc_errors_with_path, |path| {
     write_taparc(path, "remote: : :\nkey: [unterminated\n");
-    let err = build_remote_config(&globals(&[]))
-        .expect_err("malformed taparc must error, never be silently dropped");
+    let err = load(&[]).expect_err("malformed taparc must error, never be silently dropped");
     assert!(
         matches!(err, CliError::RemoteConfigParse { .. }),
         "malformed taparc must surface as RemoteConfigParse: {err:?}",
@@ -211,11 +210,7 @@ config_test!(malformed_taparc_errors_with_path, |path| {
 config_test!(
     cli_does_not_read_remote_env_vars,
     |_| {
-        let cfg = build_remote_config(&globals(&[])).unwrap();
-        assert!(
-            cfg.is_none(),
-            "CLI assembly must not consume REMOTE_* env vars"
-        );
+        assert_eq!(load(&[]).unwrap(), None);
     },
     ("REMOTE_HOST", "env-host.example.com"),
     ("REMOTE_USER", "env-user")
@@ -226,45 +221,13 @@ config_test!(taparc_explicit_values_override_defaults, |path| {
         path,
         "remote:\n  host: h\n  user: u\n  port: 2222\n  work_dir: /custom/work\n",
     );
-    let cfg = build_remote_config(&globals(&[])).unwrap().unwrap();
+    let cfg = load(&[]).unwrap().unwrap();
     assert_eq!(cfg.host, "h");
     assert_eq!(cfg.user, "u");
     assert_eq!(cfg.port, 2222);
     assert_eq!(cfg.work_dir, "/custom/work");
     assert_eq!(cfg.ssh_control_persist, "30m");
     assert!(cfg.ssh_multiplex);
-});
-
-config_test!(precedence_taparc_then_cli_overrides, |path| {
-    write_taparc(
-        path,
-        "remote:\n  host: file-host\n  user: file-user\n  port: 2222\n  \
-         key_file: /file/key\n  \
-         xilinx_settings: /file/settings.sh\n  \
-         ssh_control_dir: /file/ctl\n  \
-         ssh_control_persist: 1h\n  \
-         ssh_multiplex: true\n",
-    );
-    let args = globals(&[
-        "--remote-host=cli-user@cli-host:3333",
-        "--remote-key-file=/cli/key",
-        "--remote-xilinx-settings=/cli/settings.sh",
-        "--remote-ssh-control-dir=/cli/ctl",
-        "--remote-ssh-control-persist=5m",
-        "--remote-disable-ssh-mux",
-    ]);
-    let cfg = build_remote_config(&args).unwrap().unwrap();
-    assert_eq!(cfg.host, "cli-host");
-    assert_eq!(cfg.user, "cli-user");
-    assert_eq!(cfg.port, 3333);
-    assert_eq!(cfg.key_file.as_deref(), Some(Utf8Path::new("/cli/key")));
-    assert_eq!(cfg.xilinx_settings.as_deref(), Some("/cli/settings.sh"));
-    assert_eq!(
-        cfg.ssh_control_dir.as_deref(),
-        Some(Utf8Path::new("/cli/ctl"))
-    );
-    assert_eq!(cfg.ssh_control_persist, "5m");
-    assert!(!cfg.ssh_multiplex);
 });
 
 #[test]
@@ -286,6 +249,6 @@ fn malformed_remote_section_errors_with_path() {
 
 config_test!(invalid_remote_fields_error_with_taparc_path, |path| {
     write_taparc(path, "remote:\n  host: example.com\n  port: invalid\n");
-    let err = build_remote_config(&globals(&[])).expect_err("invalid port type must error");
+    let err = load(&[]).expect_err("invalid port type must error");
     assert_error_path(&err, path, "source file, not `<merged>`");
 });
