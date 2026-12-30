@@ -14,6 +14,7 @@
 
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
+#include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include "classify.h"
@@ -134,10 +135,10 @@ struct Instance {
 };
 
 // A FIFO inside an upper task: either a declared `tapa::stream`/`tapa::streams`
-// (depth set) or a top-level stream port bound to a child (no depth) whose
-// other endpoint is the kernel boundary.
+// or a top-level stream port with one endpoint at the kernel boundary.
 struct StreamDecl {
-  std::optional<uint64_t> depth;
+  uint32_t depth = 0;                 // A boundary FIFO has no local storage.
+  clang::SourceLocation declaration;  // Cleared at FIFO validation.
   std::optional<Endpoint> produced_by = std::nullopt;
   std::optional<Endpoint> consumed_by = std::nullopt;
 };

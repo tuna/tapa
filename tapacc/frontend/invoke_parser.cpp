@@ -427,8 +427,6 @@ struct UpperTaskContext {
   const bool is_top;
   clang::ASTContext& ctx = func->getASTContext();
   TaskBody& body = *task.body;
-  // Stream nodes stay put until validation. Locations never leave this TU.
-  llvm::DenseMap<const StreamDecl*, clang::SourceLocation> stream_locs{};
   uint32_t position = 0;
   llvm::SmallDenseSet<unsigned> handed_on{};
 
@@ -496,21 +494,20 @@ void CollectStreamDecls(UpperTaskContext& uc, const clang::DeclStmt* decls,
     }
     if (StreamAlias(var)) continue;
     const bool array = IsChannelArray(kind);
-    const int64_t depth = StreamDepth(var, kind);
+    int64_t depth = StreamDepth(var, kind);
     // A zero-depth FIFO would block its writer forever.
     if (depth < 1 || depth > std::numeric_limits<uint32_t>::max()) {
       DeclError(var,
                 "stream '%0' has depth %1; a stream holds 1 to "
                 "2^32 - 1 elements")
           << name << static_cast<uint64_t>(depth);
+      depth = 0;
     }
     const uint32_t n = array ? ArraySize(var, "channel count") : 1;
     if (uc.HasFatalError()) return;
-    for (uint32_t i = 0; i < n; ++i) {
-      auto& stream = uc.body.streams[array ? ArrayNameAt(name, i) : name];
-      stream = StreamDecl{static_cast<uint64_t>(depth)};
-      uc.stream_locs.try_emplace(&stream, var->getBeginLoc());
-    }
+    const StreamDecl stream{static_cast<uint32_t>(depth), var->getBeginLoc()};
+    for (uint32_t i = 0; i < n; ++i)
+      uc.body.streams.emplace(array ? ArrayNameAt(name, i) : name, stream);
   }
 }
 
@@ -699,22 +696,22 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
 
 // Prune unused FIFOs and report unbalanced producer/consumer pairs.
 void ValidateStreams(UpperTaskContext& uc) {
+  const bool report = !uc.HasFatalError();
   for (auto it = uc.body.streams.begin(); it != uc.body.streams.end();) {
-    const auto& [name, stream] = *it;
-    if (!stream.depth || (stream.produced_by && stream.consumed_by)) {
-      ++it;
+    auto current = it++;
+    auto& [name, stream] = *current;
+    const auto loc = std::exchange(stream.declaration, {});
+    if (!report || loc.isInvalid() ||
+        (stream.produced_by && stream.consumed_by))
       continue;
-    }
-    const auto loc = uc.stream_locs.lookup(&stream);
     if (!stream.produced_by && !stream.consumed_by) {
       WarningAt(uc.ctx, loc, "stream '%0' is declared but never used") << name;
-      it = uc.body.streams.erase(it);
+      uc.body.streams.erase(current);
       continue;
     }
     ErrorAt(uc.ctx, loc, "stream '%0' is %1 but never %2")
         << name << (stream.consumed_by ? "consumed" : "produced")
         << (stream.consumed_by ? "produced" : "consumed");
-    ++it;
   }
 }
 
@@ -806,7 +803,7 @@ bool ProgramBuilder::ParseTaskBody(const TuIndex::Binding& source) {
   }
   // Only live AI Engine routes need the bindings after the one-use check.
   if (!stream_closes_ || !task.issues_calls) uc.body.forwarded.clear();
-  if (!uc.HasFatalError()) ValidateStreams(uc);
+  ValidateStreams(uc);
   return !uc.HasFatalError();
 }
 

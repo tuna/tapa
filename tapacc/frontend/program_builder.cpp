@@ -1145,7 +1145,7 @@ static void to_json(json& j, const Endpoint& endpoint) {
 
 static void to_json(json& j, const StreamDecl& stream) {
   // An absent depth identifies an external FIFO on the kernel boundary.
-  if (stream.depth) j["depth"] = *stream.depth;
+  if (stream.depth) j["depth"] = stream.depth;
   if (stream.produced_by) j["produced_by"] = *stream.produced_by;
   if (stream.consumed_by) j["consumed_by"] = *stream.consumed_by;
 }
