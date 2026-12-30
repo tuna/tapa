@@ -123,10 +123,8 @@ pub enum AiePortKind {
     Streams {
         input: bool,
         channels: AieChannels,
-        /// 32-bit words per element.
-        words: u32,
-        /// `[[tapa::frame(N)]]` elements per frame.
-        frame: Option<u32>,
+        /// Frame size in 32-bit words at this kernel end, if framed.
+        frame_words: Option<u32>,
     },
     /// A top argument supplied at run time or a literal fixed at the invoke site.
     Scalar {
@@ -397,16 +395,6 @@ impl AieStream {
     /// 32-bit words per frame, or `None` for an unframed stream.
     pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
         frame_words(&self.name, self.frame, self.words)
-    }
-}
-
-impl AieKernelPort {
-    /// 32-bit words per frame, or `None` for a parameter without frames.
-    pub fn frame_words(&self) -> Result<Option<u32>, AieError> {
-        let AiePortKind::Streams { frame, words, .. } = self.kind else {
-            return Ok(None);
-        };
-        frame_words(&self.name, frame, words)
     }
 }
 
@@ -1207,10 +1195,9 @@ impl AiePartition {
                     AiePortKind::Streams {
                         input,
                         channels,
-                        frame,
-                        ..
+                        frame_words,
                     } => {
-                        let data = frame.map_or(ChannelRole::Stream, |_| ChannelRole::Frame);
+                        let data = frame_words.map_or(ChannelRole::Stream, |_| ChannelRole::Frame);
                         match channels {
                             AieChannels::Single { stream, count } => {
                                 bind(*stream, *input, data)?;
@@ -2039,11 +2026,11 @@ impl<'g> Builder<'g> {
                     let (stream, count) = bind(&port.name)?;
                     AieChannels::Single { stream, count }
                 };
+                let words = port.aie_transfer_words(task_name)?;
                 AiePortKind::Streams {
                     input: port.cat.is_input_stream(),
                     channels,
-                    words: port.aie_transfer_words(task_name)?,
-                    frame: port.frame,
+                    frame_words: frame_words(&port.name, port.frame, words)?,
                 }
             } else if port.cat.is_scalar() {
                 let Some(&Binding::Scalar(value)) = bindings.get(port.name.as_str()) else {

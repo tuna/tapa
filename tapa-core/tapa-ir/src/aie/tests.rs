@@ -290,13 +290,11 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
                     stream: i,
                     count: None
                 },
-                words,
-                frame
+                frame_words
             }
         );
         // Both the host transfer and ADF kernel parameter must fit in words.
         assert_eq!(stream.frame_words(), Ok(frame_words), "{name}");
-        assert_eq!(port.frame_words(), Ok(frame_words), "{name}");
     }
     assert_eq!(
         kernel.ports[2].kind,
@@ -316,11 +314,11 @@ fn boundary_streams_become_plios_and_scalars_runtime_parameters() {
     g.tasks.get_mut("Add").unwrap().ports[0].frame = huge;
     let top = g.tasks.get_mut("Top").unwrap();
     top.fifos.get_mut("a_q").unwrap().depth = huge;
-    let p = partition_of(&g);
-    p.streams[0].frame_words().expect_err("host frame overflow");
-    p.kernels[0].ports[0]
-        .frame_words()
-        .expect_err("kernel frame overflow");
+    let error = derive_gmio(&g).expect_err("kernel frame overflow");
+    assert!(
+        error.0.contains("frame on `a`") && error.0.contains("exceeding the representable size"),
+        "{error}"
+    );
 }
 
 #[test]

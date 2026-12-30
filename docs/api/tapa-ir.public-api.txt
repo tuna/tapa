@@ -301,9 +301,8 @@ pub tapa_ir::aie::AiePortKind::Scalar::value: tapa_ir::instance::ArgSource
 pub tapa_ir::aie::AiePortKind::Scalar::width: u32
 pub tapa_ir::aie::AiePortKind::Streams
 pub tapa_ir::aie::AiePortKind::Streams::channels: tapa_ir::aie::AieChannels
-pub tapa_ir::aie::AiePortKind::Streams::frame: core::option::Option<u32>
+pub tapa_ir::aie::AiePortKind::Streams::frame_words: core::option::Option<u32>
 pub tapa_ir::aie::AiePortKind::Streams::input: bool
-pub tapa_ir::aie::AiePortKind::Streams::words: u32
 impl core::clone::Clone for tapa_ir::aie::AiePortKind
 pub fn tapa_ir::aie::AiePortKind::clone(&self) -> tapa_ir::aie::AiePortKind
 impl core::cmp::Eq for tapa_ir::aie::AiePortKind
@@ -653,8 +652,6 @@ pub fn tapa_ir::aie::AieKernel::from(T) -> T
 pub struct tapa_ir::aie::AieKernelPort
 pub tapa_ir::aie::AieKernelPort::kind: tapa_ir::aie::AiePortKind
 pub tapa_ir::aie::AieKernelPort::name: alloc::string::String
-impl tapa_ir::aie::AieKernelPort
-pub fn tapa_ir::aie::AieKernelPort::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::clone(&self) -> tapa_ir::aie::AieKernelPort
 impl core::cmp::Eq for tapa_ir::aie::AieKernelPort
@@ -3947,9 +3944,8 @@ pub tapa_ir::AiePortKind::Scalar::value: tapa_ir::instance::ArgSource
 pub tapa_ir::AiePortKind::Scalar::width: u32
 pub tapa_ir::AiePortKind::Streams
 pub tapa_ir::AiePortKind::Streams::channels: tapa_ir::aie::AieChannels
-pub tapa_ir::AiePortKind::Streams::frame: core::option::Option<u32>
+pub tapa_ir::AiePortKind::Streams::frame_words: core::option::Option<u32>
 pub tapa_ir::AiePortKind::Streams::input: bool
-pub tapa_ir::AiePortKind::Streams::words: u32
 impl core::clone::Clone for tapa_ir::aie::AiePortKind
 pub fn tapa_ir::aie::AiePortKind::clone(&self) -> tapa_ir::aie::AiePortKind
 impl core::cmp::Eq for tapa_ir::aie::AiePortKind
@@ -4995,8 +4991,6 @@ pub fn tapa_ir::aie::AieKernel::from(T) -> T
 pub struct tapa_ir::AieKernelPort
 pub tapa_ir::AieKernelPort::kind: tapa_ir::aie::AiePortKind
 pub tapa_ir::AieKernelPort::name: alloc::string::String
-impl tapa_ir::aie::AieKernelPort
-pub fn tapa_ir::aie::AieKernelPort::frame_words(&self) -> core::result::Result<core::option::Option<u32>, tapa_ir::aie::AieError>
 impl core::clone::Clone for tapa_ir::aie::AieKernelPort
 pub fn tapa_ir::aie::AieKernelPort::clone(&self) -> tapa_ir::aie::AieKernelPort
 impl core::cmp::Eq for tapa_ir::aie::AieKernelPort

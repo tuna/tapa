@@ -1927,6 +1927,10 @@ constructors and nets from the same ordered connections. The GMIO burst choice
 and simulator transfers use the same checked frame length.
 For PLIOs, GMIOs and rings, the AI Engine leaf determines the frame size
 even when upper tasks forward the stream.
+The partition records the checked size of each kernel buffer in
+`AiePortKind::Streams::frame_words`. The two ends of an internal net
+can have different framing. The stream keeps the element width and
+frame length for transfers outside the kernel.
 `AiePortKind::Streams` uses `AieChannels::Array` for the tuple passed to
 an array parameter, including a one-lane array. `AieChannels::Single`
 holds one stream index and, for an output ring, the index of its

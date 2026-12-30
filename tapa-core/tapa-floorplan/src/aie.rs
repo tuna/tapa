@@ -251,8 +251,7 @@ mod tests {
                             stream: i,
                             count: None,
                         },
-                        words: 4,
-                        frame: Some(16),
+                        frame_words: Some(64),
                     },
                 });
             }

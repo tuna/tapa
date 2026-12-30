@@ -371,11 +371,11 @@ impl<'a> Wrapper<'a, '_> {
             invoke.push_str(", ");
             match &port.kind {
                 AiePortKind::Streams {
-                    input, channels, ..
+                    input,
+                    channels,
+                    frame_words,
                 } => {
-                    let words = port
-                        .frame_words()
-                        .map_err(|err| XilinxError::AieGraph(err.0))?;
+                    let words = *frame_words;
                     match channels {
                         AieChannels::Single { stream, count } => {
                             let drain = self.graph.drain;
@@ -618,8 +618,7 @@ pub(crate) mod tests {
                 },
                 _ => AieChannels::Array(streams),
             },
-            words: 4,
-            frame,
+            frame_words: frame.map(|n| n * 4),
         }
     }
 
@@ -1100,7 +1099,7 @@ pub(crate) mod tests {
         assert!(graph.contains("const size_t bytes = expected * words * 4;"));
         assert!(graph.contains("adf::stack_size(k_Pass_0) = 4294968320;"));
 
-        partition.kernels[0].ports[1].kind = streams(false, vec![1], Some(1 << 30));
+        partition.streams[1].frame = Some(1 << 30);
         let error = render_graph(&partition, &options).expect_err("frame exceeds u32 words");
         assert!(
             error
