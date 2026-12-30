@@ -689,19 +689,26 @@ impl Testbench<'_> {
         matches!(self.backend, Backend::Verilator(_))
     }
 
-    /// Standalone Verilator designs can omit read channels and responses
-    /// the host never samples. Keep ARVALID and RREADY low when idle.
-    fn control_signals(&self) -> impl Iterator<Item = &'static str> + '_ {
+    /// Identify address pins and active channels with fixed width checks.
+    /// `XSim` connects unused pins for waveforms. Addresses have separate
+    /// reach checks, and `ARVALID` and `RREADY` stay driven even when idle.
+    fn control_ports(&self) -> impl Iterator<Item = (&'static AxiPort, bool, bool)> + '_ {
         tapa_protocol::S_AXI_LITE_CTRL_PORTS
             .iter()
-            .copied()
-            .filter(|signal| {
-                !self.native()
-                    || match *signal {
-                        "RRESP" | "BRESP" => false,
-                        "ARADDR" | "ARREADY" | "RVALID" | "RDATA" => self.control,
-                        _ => true,
-                    }
+            .filter_map(|&signal| {
+                let active = match signal {
+                    "RRESP" | "BRESP" => false,
+                    "ARADDR" | "ARREADY" | "RVALID" | "RDATA" => self.control,
+                    _ => true,
+                };
+                if !active && self.native() {
+                    return None;
+                }
+                let pin = tapa_protocol::m_axi_ports()
+                    .find(|pin| pin.suffix.strip_prefix('_') == Some(signal))
+                    .expect("AXI-Lite is a subset of AXI");
+                let address = matches!(pin.width_rule(), AxiWidth::Address);
+                Some((pin, address, active && !address))
             })
     }
 }

@@ -22,16 +22,6 @@ impl super::Testbench<'_> {
     }
 }
 
-/// The testbench drives the AXI-Lite master. It shares the catalog's
-/// direction and width rules, with 32-bit offsets and data.
-pub(super) fn control_port(signal: &str) -> (&'static AxiPort, impl fmt::Display) {
-    let port = tapa_protocol::m_axi_ports()
-        .find(|port| port.suffix.strip_prefix('_') == Some(signal))
-        .expect("AXI-Lite is a subset of AXI");
-    let width = port.width(32, 32, 1);
-    (port, range((width != 1).then_some(width), ""))
-}
-
 /// A bare bus uses the active macro, plus any declared waveform
 /// outputs. A complete bare bus needs only the full macro.
 pub(super) fn explicit_pins(
@@ -69,26 +59,18 @@ pub(super) fn explicit_pins(
     Some(m_axi_ports().filter(explicit).collect())
 }
 
-fn range(bits: Option<u32>, symbolic: &'static str) -> impl fmt::Display {
-    fmt::from_fn(move |f| match bits {
-        Some(width) => write!(f, "[{}:0] ", width - 1),
-        None => f.write_str(symbolic),
-    })
-}
-
 /// The memory model counts bytes in N and ID bits in R and W.
 /// Its local wires take their actual widths from the DUT.
-pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display {
-    let symbolic = match pin.width_rule() {
-        AxiWidth::Data => "[8*N-1:0] ",
-        AxiWidth::Strobe => "[N-1:0] ",
-        AxiWidth::Id { write: true } => "[W-1:0] ",
-        AxiWidth::Id { write: false } => "[R-1:0] ",
+pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match pin.width_rule() {
+        AxiWidth::Data => f.write_str("[8*N-1:0] "),
+        AxiWidth::Strobe => f.write_str("[N-1:0] "),
+        AxiWidth::Id { write: true } => f.write_str("[W-1:0] "),
+        AxiWidth::Id { write: false } => f.write_str("[R-1:0] "),
         AxiWidth::Fixed(_) | AxiWidth::Address => {
-            return range(Some(pin.width(0, AXI_ADDR_WIDTH, 1)), "");
+            write!(f, "[{}:0] ", pin.width(0, AXI_ADDR_WIDTH, 1) - 1)
         }
-    };
-    range(None, symbolic)
+    })
 }
 
 #[derive(Template)]
@@ -258,10 +240,13 @@ mod tests {
         ctx.scalars.insert(0, vec![0; 8]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
-        assert!(tb.contains("reg [31:0] s_axi_control_AWADDR"));
-        // XSim leaves unused high input bits at Z without a size cast.
+        // XSim leaves undriven high input bits at Z.
         for port in ["s_axi_control_AWADDR", "s_axi_control_ARADDR"] {
+            assert!(tb.contains(&format!("reg [31:0] {port} = 0;")));
             assert!(tb.contains(&format!(".{port}($bits(dut.{port})'({port}))")));
+        }
+        for port in ["s_axi_control_WDATA", "s_axi_control_WSTRB"] {
+            assert!(tb.contains(&format!("reg [$bits(dut.{port})-1:0] {port} = 0;")));
         }
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
         assert!(tb.contains("$fatal(1, \"register offsets require 9 bits"));

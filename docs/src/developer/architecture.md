@@ -1658,6 +1658,12 @@ for one quiet rising edge.
 
 #### AXI-Lite register transfers
 
+The AXI-Lite master transfers 32-bit words on the low four byte lanes.
+Before the first transfer, the wrapper checks the active handshake pins
+for one bit each and the data and strobe pins for at least 32 and four
+bits respectively. It zero-extends writes on wider pins and reads the
+low word of a wider response.
+
 The wrapper programs the kernel from a table of address and data pairs.
 The first request runs that table. Later requests service the host's ring
 commands. Each write holds the address, data and response channels until

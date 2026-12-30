@@ -189,12 +189,13 @@ endtask
 {% endif %}
 
 {% if !hls %}
-{% for signal in control_signals() -%}
-{% let (port, width) = xsim::control_port(signal) -%}
-{% let drive = port.direction == tapa_protocol::PortDir::Output -%}
-{% if drive %}reg{% else %}wire{% endif %} {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }}{% if drive %} = 0{% endif %};
-{% endfor -%}
-
+// Keep 32-bit offsets until the DUT boundary. Other signals use the
+// full physical width so no data or strobe lane is left undriven.
+{% for (pin, address, _) in control_ports() -%}
+{% let name %}{{ tapa_protocol::S_AXI_NAME }}{{ pin.suffix }}{% endlet -%}
+{% let drive = pin.direction == tapa_protocol::PortDir::Output -%}
+{% if drive %}reg{% else %}wire{% endif %} {% if address %}[31:0]{% else %}[$bits(dut.{{ name }})-1:0]{% endif %} {{ name }}{% if drive %} = 0{% endif %};
+{% endfor %}
 // Sample the slave at each rising edge. A two-state bit accepts only a
 // known one. Change the master between edges, one channel at a time.
 bit aw_ready, w_ready, b_valid;
@@ -208,7 +209,7 @@ bit reply_pending = 0, programmed = 0;
   b_valid = s_axi_control_BVALID;
 {% if control %}  ar_ready = s_axi_control_ARREADY;
   r_valid = s_axi_control_RVALID;
-  if (s_axi_control_RREADY && r_valid) read_data = s_axi_control_RDATA;
+  if (s_axi_control_RREADY && r_valid) read_data = 32'(s_axi_control_RDATA);
 {% endif %}end
 
 // Use a table so elaboration needs just one copy of the write logic.
@@ -220,8 +221,9 @@ localparam command_t startup [0:COMMANDS-1] = '{
 int unsigned word_index = 0;
 
 task automatic ctrl_write(input command_t command);
-  {s_axi_control_AWADDR, s_axi_control_WDATA} = command;
-  s_axi_control_WSTRB = 4'hF;
+  s_axi_control_AWADDR = command[63:32];
+  s_axi_control_WDATA = $bits(s_axi_control_WDATA)'(command[31:0]);
+  s_axi_control_WSTRB = $bits(s_axi_control_WSTRB)'(4'hF);
   s_axi_control_AWVALID = 1;
   s_axi_control_WVALID = 1;
   s_axi_control_BREADY = 1;
@@ -421,9 +423,9 @@ end
   .ap_ready(ap_ready){% if !native %},
   .ap_idle(ap_idle){% endif %}
 {% else %}
-{% for signal in control_signals() %}
-{%- let port %}{{ tapa_protocol::S_AXI_NAME }}_{{ signal }}{% endlet -%}
-  .{{ port }}({% if signal.ends_with("ADDR") %}$bits(dut.{{ port }})'({{ port }}){% else %}{{ port }}{% endif %}),
+{% for (pin, address, _) in control_ports() %}
+{%- let port %}{{ tapa_protocol::S_AXI_NAME }}{{ pin.suffix }}{% endlet -%}
+  .{{ port }}({% if address %}$bits(dut.{{ port }})'({{ port }}){% else %}{{ port }}{% endif %}),
 {% endfor %}  .ap_clk(ap_clk),
   .ap_rst_n(ap_rst_n),
   .interrupt(interrupt)
@@ -436,6 +438,12 @@ initial begin
 {% if !hls %}
   if ($bits(dut.s_axi_control_AWADDR) < {{ args.required_control_width }})
     $fatal(1, "register offsets require {{ args.required_control_width }} bits on s_axi_control_AWADDR");
+  // Padded data lanes are legal. Each handshake must be one bit.
+{% for (pin, _, check) in control_ports() %}{% if check -%}
+{% let name %}{{ tapa_protocol::S_AXI_NAME }}{{ pin.suffix }}{% endlet -%}
+{% let bits = pin.width(32, 32, 1) %}  if ($bits(dut.{{ name }}) {% if bits == 1 %}!={% else %}<{% endif %} {{ bits }})
+    $fatal(1, "{{ name }} requires {% if bits != 1 %}at least {{ bits }} bits{% else %}one bit{% endif %}");
+{% endif %}{% endfor -%}
 {% endif %}
 {% for bus in buses %}{% let index = loop.index0 %}{% for region in bus.regions %}
   tapa_axi_bind({{ names::dpi_port(region.host) }}, {{ index }}, 64'h{{ "{:016x}"|format(region.base_addr) }});

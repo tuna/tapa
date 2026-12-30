@@ -396,11 +396,18 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
 }
 
 #[test]
-fn xsim_vitis_tb_contains_control_sequence() {
-    let tb = xsim(&vitis_spec(), 7);
-    tb.require("task automatic ctrl_write");
-    tb.require("ctrl_write(startup[word_index]);");
-    tb.require("{ 32'h00, 32'h00000001 }");
+fn vitis_tb_programs_complete_control_words() {
+    let spec = vitis_spec();
+    let tb = xsim(&spec, 7);
+    let native = verilator(&spec);
+    for sv in [&tb, &native.wrapper] {
+        sv.require("task automatic ctrl_write");
+        sv.require("ctrl_write(startup[word_index]);");
+        sv.require("{ 32'h00, 32'h00000001 }");
+        sv.require("if ($bits(dut.s_axi_control_AWREADY) != 1)");
+        sv.require("if ($bits(dut.s_axi_control_WDATA) < 32)");
+        sv.require("if ($bits(dut.s_axi_control_WSTRB) < 4)");
+    }
     tb.require("wait (ap_rst_n && interrupt === 1'b1);");
     tb.require("repeat (2) @(posedge ap_clk);");
     assert!(!tb.contains("simulation timeout"));
