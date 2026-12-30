@@ -43,31 +43,56 @@ pub struct VerilatorRunner {
     pub dpi_lib: PathBuf,
 }
 
-fn resolve_verilator_bin(
-    verilator_bin: Option<PathBuf>,
-    runfiles_root: Option<PathBuf>,
-) -> Result<PathBuf> {
-    let Some(bin) = verilator_bin else {
-        return which("verilator").map_err(|_e| CosimError::ToolNotFound("verilator".into()));
+fn resolve_verilator(
+    bin: Option<PathBuf>,
+    runfiles: Option<PathBuf>,
+    root: Option<PathBuf>,
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    // Both passes run in a private directory. Keep the launcher's spelling
+    // of symlinks so a wrapper still sees its own runfiles and headers.
+    let bin = match bin {
+        None => which("verilator").map_err(|_e| CosimError::ToolNotFound("verilator".into()))?,
+        Some(bin) if bin.is_absolute() => bin,
+        Some(bin) => {
+            let path = runfiles
+                .map(|dir| dir.join(&bin))
+                .filter(|p| p.exists())
+                .unwrap_or(bin);
+            if path.exists() {
+                std::path::absolute(path)?
+            } else {
+                path
+            }
+        }
     };
-    if bin.is_absolute() {
-        return Ok(bin);
-    }
-    if let Some(path) = runfiles_root
-        .map(|root| root.join(&bin))
-        .filter(|p| p.exists())
-    {
-        // Build steps change directory. Preserve the selected runfiles tree.
-        return Ok(std::path::absolute(path)?);
-    }
-    let path = std::env::current_dir()?.join(&bin);
-    Ok(if path.exists() { path } else { bin })
+    let root = root
+        .map(std::path::absolute)
+        .transpose()?
+        .or_else(|| verilator_root_from_layout(&bin));
+    Ok((bin, root))
 }
 
-fn verilator_root_env(verilator_bin: &Path) -> Option<PathBuf> {
-    std::env::var_os("VERILATOR_ROOT")
-        .map(PathBuf::from)
-        .or_else(|| verilator_root_from_layout(verilator_bin))
+impl VerilatorRunner {
+    /// Select the executable and headers once. Each call to the returned
+    /// function starts a fresh command with the same settings.
+    pub fn commands() -> Result<impl Fn() -> Command> {
+        let path = |key| std::env::var_os(key).map(PathBuf::from);
+        let (bin, root) = resolve_verilator(
+            path("VERILATOR_BIN"),
+            path("RUNFILES_DIR").or_else(|| path("TEST_SRCDIR")),
+            path("VERILATOR_ROOT"),
+        )?;
+        Ok(move || {
+            let mut command = Command::new(&bin);
+            // The Perl frontend uses VERILATOR_BIN to select its backend.
+            // Pointing it at the frontend itself would recurse.
+            command.env_remove("VERILATOR_BIN");
+            if let Some(root) = &root {
+                command.env("VERILATOR_ROOT", root);
+            }
+            command
+        })
+    }
 }
 
 /// The root implied by the binary's install layout: the candidate holding
@@ -149,18 +174,12 @@ impl SimRunner for VerilatorRunner {
     fn spawn(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<Simulation> {
         let (staging, files) = stage(spec, tb_dir, &self.dpi_lib)?;
         let work = staging.path();
-        let runfiles_root = std::env::var_os("RUNFILES_DIR")
-            .or_else(|| std::env::var_os("TEST_SRCDIR"))
-            .map(PathBuf::from);
-        let verilator_bin = resolve_verilator_bin(
-            std::env::var_os("VERILATOR_BIN").map(PathBuf::from),
-            runfiles_root,
-        )?;
+        let command = Self::commands()?;
         #[cfg(unix)]
         let _build_lock = lock_verilator_build()?;
 
         let verilate = |top: &str| {
-            let mut verilate = Command::new(&verilator_bin);
+            let mut verilate = command();
             verilate.args([
                 "-Iinclude",
                 "-y",
@@ -187,9 +206,6 @@ impl SimRunner for VerilatorRunner {
                 "-Wno-TIMESCALEMOD",
                 "-Wno-MULTIDRIVEN",
             ]);
-            if let Some(root) = verilator_root_env(&verilator_bin) {
-                verilate.env("VERILATOR_ROOT", root);
-            }
             verilate.args(&files);
             verilate
         };
@@ -218,6 +234,7 @@ impl SimRunner for VerilatorRunner {
         run_status(&mut build, work)?;
         let output = work.join(output);
         let mut make = Command::new("make");
+        make.env_remove("VERILATOR_BIN");
         make.env("TAPA_DPI_LIBRARY", &self.dpi_lib);
         make.args(["-j", &num_cpus_str(), "-f", &format!("{model}.mk"), &model]);
         run_status(&mut make, &output)?;
@@ -236,18 +253,8 @@ impl SimRunner for VerilatorRunner {
     }
 }
 
-/// Run a Verilator build step in `tb_dir` and require exit success.
-///
-/// `VERILATOR_BIN` is stripped from the child: Verilator's own Perl
-/// frontend consumes that variable to pick its backend binary, so
-/// leaving it pointed at a wrapper makes the wrapper re-exec itself
-/// forever (a fork bomb). Compiled binaries ignore it, and a wrapper
-/// self-selects its backend correctly without it.
 fn run_status(cmd: &mut Command, tb_dir: &Path) -> Result<()> {
-    let status = cmd
-        .env_remove("VERILATOR_BIN")
-        .current_dir(tb_dir)
-        .status()?;
+    let status = cmd.current_dir(tb_dir).status()?;
     if !status.success() {
         return Err(CosimError::SimFailed(status));
     }
@@ -477,10 +484,8 @@ mod tests {
     #[test]
     fn resolve_verilator_bin_prefers_env_override() {
         let bin = PathBuf::from("/tmp/custom/verilator");
-        assert_eq!(
-            resolve_verilator_bin(Some(bin.clone()), None).expect("resolve bin"),
-            bin
-        );
+        let cfg = resolve_verilator(Some(bin.clone()), None, None).unwrap();
+        assert_eq!(cfg.0, bin);
     }
 
     #[test]
@@ -491,15 +496,15 @@ mod tests {
         let bin = tmp.path().join(&relative);
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, []).unwrap();
-        assert_eq!(
-            resolve_verilator_bin(Some(relative), Some(tmp.path().into())).unwrap(),
-            bin
-        );
+        let cfg = resolve_verilator(Some(relative), Some(tmp.path().into()), None).unwrap();
+        assert_eq!(cfg.0, bin);
 
-        // Exercise a relative root with an existing file, without changing
-        // directory for concurrent tests.
-        let local = resolve_verilator_bin(Some("Cargo.toml".into()), Some(".".into())).unwrap();
-        assert_eq!(local, std::env::current_dir().unwrap().join("Cargo.toml"));
+        // A relative runfiles tree and header override refer to the launch directory.
+        let here = std::env::current_dir().unwrap();
+        let relative = Some(PathBuf::from("."));
+        let paths =
+            resolve_verilator(Some("Cargo.toml".into()), relative.clone(), relative).unwrap();
+        assert_eq!(paths, (here.join("Cargo.toml"), Some(here)));
 
         let headers = |dir: &Path| {
             std::fs::create_dir_all(dir.join("include")).unwrap();

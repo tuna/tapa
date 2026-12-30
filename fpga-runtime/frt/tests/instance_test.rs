@@ -1,4 +1,5 @@
 use frt::{BufferAccess, HostBuffer, Simulator};
+use frt_cosim::runner::verilator::VerilatorRunner;
 #[cfg(target_os = "linux")]
 use frt_cosim::{context::CosimContext, metadata::KernelSpec};
 #[cfg(target_os = "linux")]
@@ -19,27 +20,19 @@ fn workspace_root() -> PathBuf {
 }
 
 fn ensure_verilator() -> bool {
+    let status =
+        VerilatorRunner::commands().and_then(|tool| Ok(tool().arg("--version").status()?));
     if let Some(bin) = std::env::var_os("VERILATOR_BIN") {
-        // env_remove: Verilator's Perl frontend consumes VERILATOR_BIN to
-        // pick its backend; pointed at a wrapper it re-execs itself forever.
-        let status = Command::new(&bin)
-            .arg("--version")
-            .env_remove("VERILATOR_BIN")
-            .status()
-            .unwrap_or_else(|error| {
-                panic!("failed to run VERILATOR_BIN={}: {error}", bin.display())
-            });
+        let status = status.as_ref().unwrap_or_else(|error| {
+            panic!("failed to run VERILATOR_BIN={}: {error}", bin.display())
+        });
         assert!(
             status.success(),
             "VERILATOR_BIN={} exited with {status}",
             bin.display()
         );
-        return true;
     }
-    let found = Command::new("verilator")
-        .arg("--version")
-        .status()
-        .is_ok_and(|s| s.success());
+    let found = status.is_ok_and(|s| s.success());
     if !found {
         eprintln!("skipping: verilator not found in PATH");
     }
@@ -302,19 +295,8 @@ fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> R
     let tmp = tempfile::tempdir().expect("testbench directory");
     let tb_path = tmp.path().join("tb.sv");
     std::fs::write(&tb_path, tb).expect("write Xsim testbench");
-    let verilator =
-        std::env::var_os("VERILATOR_BIN").map_or_else(|| PathBuf::from("verilator"), PathBuf::from);
-    let verilator_root = std::env::var_os("VERILATOR_ROOT")
-        .map(PathBuf::from)
-        .or_else(|| {
-            verilator
-                .parent()?
-                .parent()
-                .filter(|root| root.join("include/verilated.h").exists())
-                .map(PathBuf::from)
-        });
-    let verilator = std::fs::canonicalize(&verilator).unwrap_or(verilator);
-    let mut build = Command::new(verilator);
+    let verilator = VerilatorRunner::commands().expect("configured Verilator");
+    let mut build = verilator();
     build
         .args([
             "--binary",
@@ -333,12 +315,6 @@ fn run_xsim_testbench(spec: &KernelSpec, ctx: &CosimContext, monitor: &str) -> R
         .args(["-LDFLAGS", "-Wl,--export-dynamic"])
         .arg(&tb_path)
         .args(&spec.verilog_files)
-        .env_remove("VERILATOR_BIN")
-        .envs(
-            verilator_root
-                .into_iter()
-                .map(|root| ("VERILATOR_ROOT", root)),
-        )
         .current_dir(tmp.path());
     if let Some(dist) = std::env::var_os("FRT_XSIM_LLVM_DIST") {
         use_staged_libcxx(&mut build, Path::new(&dist));
@@ -440,7 +416,7 @@ const CONTROL_REPLIES: [Reply; 2] = [Reply::Value(2), Reply::Done];
 
 #[cfg(target_os = "linux")]
 fn run_testbench(spec: &KernelSpec, ctx: &CosimContext, xsim: bool) -> Result<(), String> {
-    use frt_cosim::runner::{verilator::VerilatorRunner, SimRunner};
+    use frt_cosim::runner::SimRunner;
 
     if xsim {
         return run_xsim_testbench(spec, ctx, "");
