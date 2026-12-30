@@ -189,11 +189,9 @@ pub const SUPPORT_MODULES: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TaskGraph {
-    /// Producer schema version, stamped by `tapacc`. Absent means a
-    /// pre-versioning (v1) producer, whose invoke-site constants this
-    /// schema would misread as wire names, so both directions of mismatch
-    /// are rejected with a clear regenerate message instead of a
-    /// field-level misparse.
+    /// Schema version stamped by `tapacc`. An absent stamp means v1, which
+    /// spelled invoke constants like wire names. After decoding the fields,
+    /// [`TaskGraph::validate`] rejects a mismatch before checking tasks.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// Name of the top-level task.
