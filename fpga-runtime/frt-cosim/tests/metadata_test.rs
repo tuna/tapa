@@ -511,7 +511,8 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         &state,
         xml,
         "module vadd_control_s_axi;
-        localparam ADDR_A_0_TAPA_OFFSET_DATA_0 = 7'h1c,
+        localparam ADDR_A_0_OFFSET_DATA_0 = 7'h10,
+                   ADDR_A_0_TAPA_OFFSET_DATA_0 = 7'h1c,
                    ADDR_A_0_TAPA_HOST_FRAMES_DATA_0 = 7'h28,
                    ADDR_A_0_TAPA_KERNEL_FRAMES_DATA_0 = 7'h30,
                    ADDR_A_0_TAPA_RING_SHAPE_DATA_0 = 7'h40;
@@ -532,6 +533,25 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
             .map(metadata::ArgSpec::decoded_offset),
         [Some(0x28), Some(0x30), Some(0x40)]
     );
+
+    for render in [verilator_wrapper, xsim::render_tb] {
+        let mut ctx = CosimContext::new(&spec).unwrap();
+        render(&spec, &ctx).expect("valid frame ring");
+        ctx.scalars.insert(3, 4u32.to_le_bytes().to_vec());
+        let error = render(&spec, &ctx).expect_err("host must not prefill the ring");
+        assert!(
+            error.to_string().contains("a_0_tapa_tapa_host_frames"),
+            "{error}"
+        );
+        ctx.scalars.clear();
+        let mut unclaimed = spec.clone();
+        unclaimed.rings.clear();
+        let error = render(&unclaimed, &ctx).expect_err("unclaimed ring");
+        assert!(
+            error.to_string().contains("disagree on frame rings"),
+            "{error}"
+        );
+    }
 }
 
 /// The bracket collapsing applies to every category that can carry an

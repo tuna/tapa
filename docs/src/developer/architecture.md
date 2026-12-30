@@ -1438,8 +1438,8 @@ The Vitis packager marks each ring in `kernel.xml` with its logical
 lanes keep their pointer types. The bus, bank placement and offsets follow
 the same rules for both. The marker survives linking, so XRT can find the
 ring arguments without the task graph. Cosimulation also checks the ring
-owners against the graph. For hand-written XML without markers, the graph
-identifies the rings.
+owners against the graph, including during setup and resume. For hand-written
+XML without markers, the graph identifies the rings.
 
 In argument ID order, TAPA appends one register triple per ring in memory
 argument order. Each triple contains two 32-bit counters (host, then kernel)
@@ -1794,6 +1794,11 @@ with a root `kernel.xml` uses AXI streams. Each stream needs a distinct
 host argument name and a distinct group of DUT pins, even when
 constructing a `KernelSpec` directly. Both testbenches check these
 bindings against the DUT when rendering.
+
+A direct Rust caller uses `CosimContext::new` to create live register queues
+for rings. Rendering checks ownership and rejects scalar values for the
+reserved registers. For manual Vitis register access without rings, set
+`context.control` to a shared `frt_cosim::control::Control` before rendering.
 
 During reset neither simulator accepts an interrupt or commits a
 transfer on a memory or stream port. XSim can still peek at a FIFO

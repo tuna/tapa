@@ -367,10 +367,12 @@ fn claim<'a>(seen: &mut HashSet<&'a str>, kind: &str, key: &'a str) -> Result<()
 /// when loading the package and against the pins selected for simulation.
 /// XML owns the payload, and RTL may pad it to a whole byte.
 fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
+    let mut rings = 0;
     let mut hosts = HashSet::new();
     let mut ports = HashSet::new();
     let mut name = String::new();
     for arg in &spec.args {
+        rings += usize::from(arg.is_ring());
         let ArgKind::Stream { width, dir, .. } = arg.kind else {
             continue;
         };
@@ -409,6 +411,11 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
                 )));
             }
         }
+    }
+    if rings != spec.rings.len() {
+        return Err(CosimError::Metadata(
+            "kernel and graph disagree on frame rings".into(),
+        ));
     }
     Ok(())
 }
@@ -494,6 +501,22 @@ fn data_bytes(name: &str, bits: u32) -> Result<usize> {
 
 fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Result<Arguments<'a>> {
     check_streams(spec, dut)?;
+    if !spec.rings.is_empty() {
+        let (_, registers) = crate::metadata::ring_args(&spec.args)?;
+        if ctx.control.is_none() {
+            return Err(CosimError::Metadata(
+                "missing frame ring control queues".into(),
+            ));
+        }
+        for arg in registers.as_flattened() {
+            if ctx.scalars.contains_key(&arg.id) {
+                return Err(CosimError::Metadata(format!(
+                    "scalar argument {} is reserved for ring control `{}`",
+                    arg.id, arg.name
+                )));
+            }
+        }
+    }
     let hls = spec.mode == Mode::Hls;
     let names = hls.then(|| spec.control_names());
     let controls: Vec<_> = names
@@ -735,7 +758,7 @@ fn render<T>(
         Testbench {
             module,
             spec,
-            control: !spec.rings.is_empty(),
+            control: spec.mode == Mode::Vitis && ctx.control.is_some(),
             native,
             args: &args,
             buses: mmap_buses(&args, &dut, &spec.mode)?,

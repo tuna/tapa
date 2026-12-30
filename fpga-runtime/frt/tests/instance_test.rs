@@ -523,17 +523,11 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
     if !ensure_verilator() {
         return;
     }
-    let (mut spec, _dir) =
-        frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
-    // Enable the same live register access a frame ring uses.
-    spec.rings.push(tapa_ir::Ring {
-        port: "a".into(),
-        input: true,
-        frame: 1,
-        slots: 2,
-    });
+    let (spec, _dir) = frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
     let transfer = |xsim, offset| -> Result<(), String> {
         let mut ctx = CosimContext::new(&spec).expect("create cosim context");
+        // Request live register access without inventing a frame ring.
+        ctx.control = Some(frt_cosim::control::Control::create().unwrap().into());
         ctx.resize_buffer("a", 4).expect("resize mmap");
         // A 32-bit XML bus uses the low lanes even at offset four on
         // the padded 64-bit pins.
