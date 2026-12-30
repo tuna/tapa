@@ -125,9 +125,11 @@ definitions.
   `sizeof(t.invoke(A))` or `noexcept(t.invoke(A))`, or in the body of a
   discarded lambda never runs, so the analyzer rejects it too. A comma
   expression such as `(t.invoke(A), t.invoke(B))` runs both calls.
-  Keep the bindings unchanged. For example, `(++n, t.invoke(A, n))`
-  increments `n` only in simulation, so the analyzer rejects it. Hardware
-  wires parent ports, channels and constants directly to the children.
+  Keep the bindings unchanged, even when an initializer calls a lambda
+  declared earlier. The initializer must not launch another task either.
+  In `(++n, t.invoke(A, n))`, the increment runs only in simulation, so
+  the analyzer rejects it. Hardware wires parent ports, channels and
+  constants directly to the children.
   A helper may calculate a constant, but hardware cannot call it at run
   time to prepare an argument or initialize a sequence. Move that work
   into a leaf task. This also applies to calls inside a comma expression.

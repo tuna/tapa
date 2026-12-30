@@ -857,6 +857,11 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       ~Leave();
     };
     int Twice(int n) { return 2 * n; }
+    void Hidden(int n) {}
+    constexpr auto launch = [](int n) {
+      tapa::task().invoke(Hidden, n);
+      return 0;
+    };
     void Top(int n, Counter count) {
       using Word = int;
       static_assert(sizeof(Word) == 4, "");
@@ -882,6 +887,10 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       for (int i = 0; i < n; ++i) m += i;
       Twice(m);
       tapa::seq other{(External(&n), 0)};
+      constexpr auto step = [](int& x, bool add) { return add ? ++x : 0; };
+      tapa::seq unchanged{step(n, false)};
+      tapa::seq changed{step(n, true)};
+      tapa::seq nested{launch(n)};
       tapa::seq before{(Enter(n), 0)};
       tapa::seq after{(Leave{n}, 0)};
       tapa::seq skipped{({
@@ -901,7 +910,7 @@ TEST(InvokeParser, AnUpperTaskHoldsOnlyChannelsConstantsAndInvokes) {
       return;
     }
   )cpp");
-  ASSERT_THAT(run.diags, SizeIs(14));
+  ASSERT_THAT(run.diags, SizeIs(16));
   EXPECT_THAT(run.diags,
               Each(HasSubstr("upper task 'Top' computes outside its invokes")));
   EXPECT_THAT(run.diags,

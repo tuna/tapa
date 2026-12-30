@@ -220,40 +220,81 @@ static bool RunsAtRuntime(const clang::Stmt* stmt,
 
 // Each lambda contributes its invokes when called. Collect the executable
 // sites, then splice nested bodies into their callers in execution order.
-static clang::SourceLocation CheckFlow(SourceFunction& source) {
+static clang::SourceLocation CheckFlow(SourceFunction& source,
+                                       bool returned = false) {
   using Site = const clang::Stmt*;
-  llvm::SmallDenseMap<Site, Site, 8> lambdas, effects;
+  using Scope = const clang::FunctionDecl*;
+  llvm::SmallDenseMap<Site, Scope, 8> lambdas;
   const auto& ctx = source.decl->getASTContext();
-  llvm::SmallVector<const clang::FunctionDecl*, 2> scopes;
-  VisitStatements(source.chain, [&](Site node, Site) {
+  struct Flow {
+    bool local = false;
+    Site effect = nullptr;
+  };
+  llvm::SmallMapVector<Scope, Flow, 2> scopes;
+  clang::CFG::BuildOptions options;
+  bool check_flow = false;
+  Site subtree = nullptr;
+  clang::SourceLocation invalid_chain;
+  VisitStatements(source.chain, [&](Site node, Site parent) {
     if (const auto* lambda = llvm::dyn_cast<clang::LambdaExpr>(node))
-      scopes.push_back(lambda->getCallOperator());
-    if (const auto* call = llvm::dyn_cast<clang::CallExpr>(node)) {
-      const auto* fn = call->getDirectCallee();
-      if (fn && clang::isLambdaCallOperator(fn)) {
-        lambdas[node] = llvm::cast<clang::CXXMethodDecl>(fn)
-                            ->getParent()
-                            ->getLambdaCallOperator()
-                            ->getBody();
-        return;
+      scopes[lambda->getCallOperator()].local = true;
+    if (const auto* call = TapaInvoke(node)) {
+      const auto* arg =
+          call->getNumArgs() ? call->getArg(0)->IgnoreParenImpCasts() : nullptr;
+      const auto* ref = llvm::dyn_cast_or_null<clang::DeclRefExpr>(arg);
+      source.calls.push_back(
+          {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
+                     : nullptr});
+      subtree = node;
+    } else {
+      const auto* expr = llvm::dyn_cast<clang::CallExpr>(node);
+      const auto* fn = expr ? expr->getDirectCallee() : nullptr;
+      const auto* op = clang::isLambdaCallOperator(fn)
+                           ? llvm::cast<clang::CXXMethodDecl>(fn)
+                                 ->getParent()
+                                 ->getLambdaCallOperator()
+                           : nullptr;
+      // An assertion can call a software predicate. Otherwise a named
+      // lambda declared earlier needs its own body checked, including
+      // operations absent from this expression.
+      if (op && (scopes.lookup(op).local || !IsAssertion(node, ctx))) {
+        if (scopes.try_emplace(op).second) options.setAllAlwaysAdd();
+        lambdas[node] = op;
+      } else if (ComputationSite(node, ctx)) {
+        options.setAlwaysAdd(node->getStmtClass());
+        check_flow = true;
       }
-      if (TapaInvoke(node)) return;
     }
-    if (const auto* site = ComputationSite(node, ctx);
-        site && RunsAtRuntime(node, ctx))
-      effects[node] = site;
+    // Postorder visits a parent after all its children. Carry the latest
+    // invoke up to its ancestors, even through casts and comma expressions.
+    // A conditional in an argument alone does not guard the call.
+    if (!parent || node != subtree || invalid_chain.isValid()) return;
+    subtree = parent;
+    // A plain member-call chain already visits every invoke in order.
+    check_flow |= !llvm::isa<clang::MemberExpr, clang::CXXMemberCallExpr,
+                             clang::ExprWithCleanups, clang::ParenExpr>(parent);
+    if (const auto* cond =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
+        cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
+      invalid_chain = cond->getQuestionLoc();
+    const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
+    if (op && op->isLogicalOp() && node == op->getRHS())
+      invalid_chain = op->getOperatorLoc();
   });
-  if (effects.empty() && source.calls.empty()) return {};
-  scopes.push_back(source.decl);
+  if (returned && !source.calls.empty()) {
+    source.hidden = true;
+    return source.calls.front().invoke->getBeginLoc();
+  }
+  if (invalid_chain.isValid() || (!check_flow && lambdas.empty()))
+    return invalid_chain;
+  scopes.try_emplace(source.decl);
 
   using Calls = std::list<SourceFunction::Call>;
   llvm::SmallMapVector<Site, Calls, 8> pending;
   for (const auto& call : source.calls) pending[call.invoke].push_back(call);
   Calls order;
-  clang::CFG::BuildOptions options;
-  if (!effects.empty()) options.setAllAlwaysAdd();
-  if (scopes.size() > 1) options.setAlwaysAdd(clang::Stmt::LambdaExprClass);
-  for (const auto* scope : scopes) {
+  options.setAlwaysAdd(clang::Stmt::LambdaExprClass);
+  for (auto& [scope, flow] : scopes) {
     // Analyze just this initializer or task chain. Hardware drops asserts.
     auto* body = scope == source.decl ? const_cast<clang::Stmt*>(source.chain)
                                       : scope->getBody();
@@ -261,7 +302,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
         clang::CFG::buildCFG(scope, body, &scope->getASTContext(), options);
     if (!cfg) return scope->getBeginLoc();
     clang::CFGPostDomTree dom(cfg.get());
-    Site effect = nullptr;
+
     // Components arrive in reverse topological order. Every path from the
     // entry must pass the call and no cycle may revisit it.
     for (auto it = llvm::scc_begin(cfg.get()); !it.isAtEnd(); ++it) {
@@ -278,25 +319,31 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
           // statement expression can bypass the whole task chain.
           if (scope != source.decl && llvm::isa<clang::ReturnStmt>(node))
             continue;
-          Site site = lambdas.lookup(node);
-          if (Site target = effects.lookup(node);
-              target && (target == node || !IsAssertion(node, ctx) ||
-                         IsBinding(target, source.decl, scope)))
-            effect = node;
-          else if (Site nested = effects.lookup(site);
-                   nested && RunsAtRuntime(node, ctx))
-            effect = nested;
-          auto part = pending.find(site ? site : node);
-          if (part == pending.end()) continue;
+          Scope closure = lambdas.lookup(node);
+          if (Site nested = scopes.lookup(closure).effect;
+              nested && RunsAtRuntime(node, ctx))
+            flow.effect = nested;
+          auto part = pending.find(closure ? closure->getBody() : node);
+          if (part == pending.end()) {
+            if (closure) continue;
+            if (Site target = ComputationSite(node, ctx);
+                target &&
+                (target == node || !IsAssertion(node, ctx) ||
+                 IsBinding(target, source.decl, scope)) &&
+                RunsAtRuntime(node, ctx))
+              flow.effect = node;
+            continue;
+          }
           if (part->second.empty() || it.hasCycle() ||
               !dom.dominates(block, &cfg->getEntry()))
             return stmt->getStmt()->getBeginLoc();
-          if (!site && scope != source.decl) part->second.front().scope = scope;
+          if (!closure && scope != source.decl)
+            part->second.front().scope = scope;
           order.splice(order.begin(), part->second);
         }
       }
     }
-    effects[body] = effect;
+
     if (scope != source.decl) {
       if (llvm::any_of(order,
                        [](const auto& call) { return call.invoke != nullptr; }))
@@ -309,7 +356,7 @@ static clang::SourceLocation CheckFlow(SourceFunction& source) {
     source.hidden = true;
     return site->getBeginLoc();
   }
-  source.computation = effects.lookup(source.chain);
+  source.computation = scopes.lookup(source.decl).effect;
   source.calls.assign(order.begin(), order.end());
   return {};
 }
@@ -324,7 +371,9 @@ const clang::Stmt* SourceFunction::Computation(const clang::Stmt* stmt) const {
     SourceFunction local;
     local.decl = decl;
     local.chain = expr;
-    return CheckFlow(local).isValid() ? expr : local.computation;
+    // Invokes written outside the first chain have their own diagnostic.
+    const auto invalid = CheckFlow(local);
+    return local.calls.empty() && invalid.isValid() ? expr : local.computation;
   };
   if (IsAssertion(stmt, ctx)) return inspect(stmt);
   if (const auto* decls = llvm::dyn_cast<clang::DeclStmt>(stmt)) {
@@ -366,42 +415,7 @@ bool SourceFunction::Bind(const clang::FunctionDecl* func) {
     }
   }
 
-  bool check_flow = false;
-  const clang::Stmt* subtree = nullptr;
-  VisitStatements(chain, [&](const auto* node, const auto* parent) {
-    if (const auto* call = TapaInvoke(node)) {
-      const auto* arg =
-          call->getNumArgs() ? call->getArg(0)->IgnoreParenImpCasts() : nullptr;
-      const auto* ref = llvm::dyn_cast_or_null<clang::DeclRefExpr>(arg);
-      calls.push_back(
-          {call, ref ? llvm::dyn_cast<clang::FunctionDecl>(ref->getDecl())
-                     : nullptr});
-      subtree = node;
-    } else if (!check_flow && ComputationSite(node, func->getASTContext())) {
-      check_flow = true;
-    }
-    // Postorder visits a parent after all its children. Carry the latest
-    // invoke up to its ancestors, even through casts and comma expressions.
-    // A conditional in an argument alone does not guard the call.
-    if (!parent || node != subtree || invalid_chain.isValid()) return;
-    subtree = parent;
-    // A plain member-call chain already visits every invoke in order.
-    check_flow |= !llvm::isa<clang::MemberExpr, clang::CXXMemberCallExpr,
-                             clang::ExprWithCleanups, clang::ParenExpr>(parent);
-    if (const auto* cond =
-            llvm::dyn_cast<clang::AbstractConditionalOperator>(parent);
-        cond && (node == cond->getTrueExpr() || node == cond->getFalseExpr()))
-      invalid_chain = cond->getQuestionLoc();
-    const auto* op = llvm::dyn_cast<clang::BinaryOperator>(parent);
-    if (op && op->isLogicalOp() && node == op->getRHS())
-      invalid_chain = op->getOperatorLoc();
-  });
-  if (returned && !calls.empty()) {
-    hidden = true;
-    invalid_chain = calls.front().invoke->getBeginLoc();
-  } else if (check_flow && invalid_chain.isInvalid()) {
-    invalid_chain = CheckFlow(*this);
-  }
+  if (chain) invalid_chain = CheckFlow(*this, returned);
   return true;
 }
 
