@@ -95,9 +95,9 @@ struct XmlArg<'a> {
     port: Cow<'a, str>,
     // Only the first argument on a bus declares the physical interface.
     interface_width: Option<u32>,
-    size_bytes: u64,
+    size_bytes: u32,
     offset_bytes: u64,
-    host_size_bytes: u64,
+    host_size_bytes: u32,
 }
 
 impl XmlArg<'_> {
@@ -115,7 +115,8 @@ impl XmlArg<'_> {
 
     fn register_words<'a>(&self, label: &'a str) -> impl Iterator<Item = (String, u64)> + 'a {
         let offset = self.offset_bytes;
-        (0..self.size_bytes / 4).map(move |word| (format!("{label}_{word}"), offset + word * 4))
+        (0..u64::from(self.size_bytes / 4))
+            .map(move |word| (format!("{label}_{word}"), offset + word * 4))
     }
 
     fn addr_qualifier(&self) -> u8 {
@@ -141,17 +142,18 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     let mut next = 0x10;
     for source in &kernel.ports {
         use PortCategory::{IStream, MAxi, OStream, Register, Scalar};
-        let (port, interface_width) = match source.category {
+        let (port, interface_width, bits) = match source.category {
             Scalar if !source.port.is_empty() && source.port != S_AXI_NAME => {
                 return Err(XilinxError::KernelXml(format!(
                     "scalar `{}` selects `{}` but the control port is `{S_AXI_NAME}`",
                     source.name, source.port
                 )));
             }
-            Scalar | Register { .. } => (S_AXI_NAME.into(), None),
+            Scalar | Register { .. } => (S_AXI_NAME.into(), None, source.width.max(1)),
             MAxi => {
                 let base = tapa_ir::port::rtl_array_name(source.interface());
-                (format!("{M_AXI_PREFIX}{base}").into(), Some(source.width))
+                let port = [M_AXI_PREFIX, base.as_ref()].concat();
+                (port.into(), Some(source.width), 64)
             }
             IStream | OStream => {
                 let data_width = axis_data_width(source.width).ok_or_else(|| {
@@ -160,25 +162,18 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
                         source.name, source.width
                     ))
                 })?;
-                (source.interface().into(), Some(data_width))
+                (source.interface().into(), Some(data_width), 64)
             }
         };
-        let (size_bytes, host_size_bytes) = if interface_width.is_some() {
-            (8, 8)
-        } else {
-            // HLS allocates words, while the host passes a power-of-two object.
-            let width = u64::from(source.width);
-            (
-                width.div_ceil(32).max(1) * 4,
-                width.div_ceil(8).max(1).next_power_of_two(),
-            )
-        };
+        // A memory or stream passes a 64-bit handle. HLS allocates whole
+        // words, while the host passes a power-of-two object.
+        let size_bytes = bits.div_ceil(32) * 4;
         let offset_bytes = match source.category {
             Register { offset } => offset,
             IStream | OStream => 0,
             Scalar | MAxi => {
                 let offset = next;
-                next += size_bytes + 4;
+                next += u64::from(size_bytes) + 4;
                 offset
             }
         };
@@ -188,7 +183,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
             interface_width,
             size_bytes,
             offset_bytes,
-            host_size_bytes,
+            host_size_bytes: bits.div_ceil(8).next_power_of_two(),
         });
     }
     // An explicit register can end at u64::MAX. Include its last byte
@@ -196,7 +191,7 @@ pub(crate) fn project_kernel_xml(kernel: &KernelXmlArgs) -> Result<KernelAbi<'_>
     let registers = args
         .iter()
         .filter(|arg| arg.stream_mode().is_none())
-        .map(|arg| (arg.source.name.as_str(), arg.offset_bytes, arg.size_bytes))
+        .map(|a| (a.source.name.as_str(), a.offset_bytes, a.size_bytes.into()))
         .collect();
     let control_range = tapa_protocol::control_register_end(registers)
         .map_err(XilinxError::KernelXml)?
@@ -398,7 +393,7 @@ fn serialize_args<S: serde::Serializer>(
         let entry = Argument {
             index,
             src_type: &arg.source.ctype,
-            src_size: arg.host_size_bytes * 8,
+            src_size: u64::from(arg.host_size_bytes) * 8,
             hw_refs,
         };
         (label, entry)
@@ -568,7 +563,7 @@ mod tests {
                 .count();
             assert_eq!(
                 arg.size_bytes,
-                u64::try_from(words * 4).expect("size"),
+                u32::try_from(words * 4).expect("size"),
                 "data words of `{}`",
                 arg.source.name
             );
@@ -584,7 +579,7 @@ mod tests {
             emit_kernel_xml(&explicit).unwrap(),
             emit_kernel_xml(&args).unwrap()
         );
-        let host_sizes: Vec<u64> = xml_args.iter().map(|arg| arg.host_size_bytes).collect();
+        let host_sizes: Vec<u32> = xml_args.iter().map(|arg| arg.host_size_bytes).collect();
         assert_eq!(host_sizes, [8, 16, 4, 2, 8, 2, 16]);
 
         // Vitis HLS 2025.2 places the final pointer at 0xff4 and 0x1090,
