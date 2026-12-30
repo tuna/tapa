@@ -6,7 +6,7 @@ use tapa_protocol::{AxiPort, AxiWidth, AXI_ADDR_WIDTH};
 use crate::context::CosimContext;
 use crate::error::{CosimError, Result};
 use crate::metadata::KernelSpec;
-use crate::tb::names;
+use crate::runner::xsim::XsimRunner;
 
 impl super::Testbench<'_> {
     // All imports of one DPI function must have identical signatures.
@@ -41,10 +41,8 @@ pub(super) fn pin_range(pin: &AxiPort) -> impl fmt::Display + '_ {
 struct TclTemplate<'a> {
     spec: &'a KernelSpec,
     tb_dir: &'a Path,
-    tb_sv_file: PathBuf,
-    dpi_lib: &'a Path,
-    part_num: &'a str,
-    options: XsimOptions,
+    runner: &'a XsimRunner,
+    module: &'a str,
 }
 
 /// How the simulation is run, as opposed to what is simulated.
@@ -58,31 +56,32 @@ pub struct XsimOptions {
     pub start_gui: bool,
 }
 
+impl XsimRunner {
+    /// Render the wrapper and its matching `XSim` launch script together.
+    pub fn render(
+        &self,
+        spec: &KernelSpec,
+        ctx: &CosimContext,
+        tb_dir: &Path,
+    ) -> Result<(String, String)> {
+        super::render(spec, ctx, None, |tb| {
+            let script = TclTemplate {
+                spec,
+                tb_dir,
+                runner: self,
+                module: &tb.module,
+            };
+            Ok((tb.as_wrapper().render()?, script.render()?))
+        })
+    }
+}
+
 pub fn render_tb(spec: &KernelSpec, ctx: &CosimContext) -> Result<String> {
     super::render(spec, ctx, None, |tb| tb.as_wrapper().render())
 }
 
 pub(crate) fn tb_path(spec: &KernelSpec, tb_dir: &Path) -> PathBuf {
     tb_dir.join(format!("tb_{}.sv", spec.top_name))
-}
-
-pub fn render_tcl(
-    spec: &KernelSpec,
-    tb_dir: &Path,
-    dpi_lib: &Path,
-    part_num: &str,
-    options: XsimOptions,
-) -> Result<String> {
-    TclTemplate {
-        spec,
-        tb_dir,
-        tb_sv_file: tb_path(spec, tb_dir),
-        dpi_lib,
-        part_num,
-        options,
-    }
-    .render()
-    .map_err(|e| CosimError::Metadata(format!("template render failed: {e}")))
 }
 
 // xelab passes -sv_root unquoted to the linker as a search directory.
@@ -136,14 +135,19 @@ mod tests {
         let mut spec = KernelSpec::new("Top".into(), Mode::Vitis, vec![]);
         spec.verilog_files.push("/x/a b/Top.v".into());
         spec.tcl_files.push("/x/a b/[ip]\ninit\r.tcl".into());
-        let render = |lib| {
-            render_tcl(
-                &spec,
-                Path::new("/work/my run $1;{x}"),
-                lib,
-                "xcu55c-fsvh2892-2L-e",
-                XsimOptions::default(),
-            )
+        let render = |lib: &Path| {
+            let runner = XsimRunner {
+                dpi_lib: lib.into(),
+                part_num_override: Some("xcu55c-fsvh2892-2L-e".into()),
+                options: XsimOptions::default(),
+            };
+            runner
+                .render(
+                    &spec,
+                    &CosimContext::default(),
+                    Path::new("/work/my run $1;{x}"),
+                )
+                .map(|(_, tcl)| tcl)
         };
         let tcl = render(Path::new("/tmp/my libs (x)/libfrt_dpi_xsim.so")).expect("render Tcl");
         let bad = std::ffi::OsStr::from_bytes(b"/tmp/\xff/libfrt_dpi_xsim.so");

@@ -1660,7 +1660,15 @@ Verilator writes the wrapper in `tb.sv` and drives its clock from
 Its usual name is `tb_<top>`. The Verilator wrapper omits leading
 underscores from the kernel part of this name. A conflict in the
 packaged RTL adds enough trailing `x` characters to keep the wrapper
-and its AXI interface distinct.
+and its AXI interface distinct. Each render inspects the HDL files in
+order for name conflicts. When it needs a DUT declaration, it uses
+the first match from that same pass.
+
+With an `XsimRunner`, Rust callers use
+`runner.render(&spec, &context, tb_dir)` to get the matching
+`(wrapper, script)` strings.
+`frt_cosim::tb::xsim::render_tb(&spec, &context)` renders just the
+SystemVerilog.
 
 The testbench escapes the DUT module name and direct HLS scalar pin
 names so SystemVerilog keywords can identify Verilog modules and ports.

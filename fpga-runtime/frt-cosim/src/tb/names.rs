@@ -3,21 +3,30 @@ use tapa_ir::port::is_ascii_identifier;
 
 /// Reserve the wrapper and its AXI interface together. A packaged child
 /// or custom IP can already use the conventional testbench name.
-pub(super) fn testbench(spec: &KernelSpec, native: bool) -> String {
+pub(super) fn testbench(
+    spec: &KernelSpec,
+    native: bool,
+    read_dut: bool,
+) -> (String, Option<String>) {
     // Verilator 5.044 mangles adjacent underscores in --top-module.
     let mut top = spec.top_name.as_str();
     if native {
         top = top.trim_start_matches('_');
     }
     let mut name = format!("tb_{top}");
-    for text in super::sources(spec) {
-        if text.contains(&name) {
-            let names =
-                tapa_protocol::verilog::words(&text).map(|(word, _)| word.trim_start_matches('\\'));
-            name = tapa_ir::port::private_prefix_with(&name, 'x', names).into_owned();
-        }
-    }
-    name
+    let mut files = super::sources(spec)
+        .filter(|text| text.contains(top))
+        .inspect(|text| {
+            if text.contains(&name) {
+                let names = tapa_protocol::verilog::words(text)
+                    .map(|(word, _)| word.trim_start_matches('\\'));
+                name = tapa_ir::port::private_prefix_with(&name, 'x', names).into_owned();
+            }
+        });
+    let dut = read_dut.then(|| super::Dut::find(&mut files, &spec.top_name));
+    // Other modules can reserve a wrapper name even after the DUT.
+    files.for_each(drop);
+    (name, dut)
 }
 
 /// Render the host's UTF-8 lookup key independently of the physical pin.

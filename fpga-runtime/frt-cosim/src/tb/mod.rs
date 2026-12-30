@@ -96,10 +96,6 @@ struct Dut<'src> {
 }
 
 impl<'src> Dut<'src> {
-    fn read(spec: &KernelSpec) -> String {
-        Self::find(sources(spec), &spec.top_name)
-    }
-
     fn find(files: impl IntoIterator<Item = String>, top: &str) -> String {
         for mut file in files.into_iter().filter(|text| text.contains(top)) {
             let Some((_, body)) = modules(&file).find(|(name, _)| *name == top) else {
@@ -424,7 +420,7 @@ pub(crate) fn resolve_interfaces(
     spec: &mut KernelSpec,
     shell: Option<ControlNames<'_>>,
 ) -> Result<()> {
-    let top = Dut::read(spec);
+    let top = Dut::find(sources(spec), &spec.top_name);
     bind_registers(spec, &top, shell)?;
     let dut = Dut::parse(&top);
     let alias = folded(dut.ports.keys().filter_map(|&pin| {
@@ -719,7 +715,8 @@ fn render<T>(
         // Only Verilator has a header. During setup it has no pins yet.
         let native = header.is_some();
         let header = header.filter(|h| !h.ports.is_empty());
-        let top = (spec.mode == Mode::Hls || header.is_none()).then(|| Dut::read(spec));
+        let (module, top) =
+            names::testbench(spec, native, spec.mode == Mode::Hls || header.is_none());
         let dut = Dut {
             header,
             ..top.as_deref().map(Dut::parse).unwrap_or_default()
@@ -735,7 +732,7 @@ fn render<T>(
             )));
         }
         Testbench {
-            module: names::testbench(spec, native),
+            module,
             spec,
             control: !spec.rings.is_empty(),
             native,

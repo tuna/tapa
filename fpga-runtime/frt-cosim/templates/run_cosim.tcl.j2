@@ -3,7 +3,10 @@
 add_files -norecurse -scan_for_includes [list{% for f in files %} {{ self::tcl_word(f)? }}{% endfor %}]
 {%- endif -%}
 {%- endmacro -%}
-{%- let module = names::testbench(spec, false) -%}
+{%- let dpi_lib = runner.dpi_lib.as_path() -%}
+{%- let part_num = runner.part_num_override.as_deref().or(spec.part_num.as_deref()).unwrap_or("xc7a100tcsg324-1") -%}
+{%- let options = runner.options -%}
+{%- let tb_sv_file = self::tb_path(spec, tb_dir) -%}
 {%- let tb_dir = self::tcl_word(tb_dir)? -%}
 {%- let dpi_root = self::dpi_root(dpi_lib) -%}
 {%- let dpi_name = dpi_lib.strip_prefix(dpi_root).unwrap_or(dpi_lib).with_extension("") -%}

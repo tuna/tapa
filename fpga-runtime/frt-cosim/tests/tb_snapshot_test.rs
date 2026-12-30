@@ -7,6 +7,7 @@ use frt_cosim::metadata::{
     ArgKind, ArgSpec, KernelSpec, Mode, Register,
     StreamDir::{In, Out},
 };
+use frt_cosim::runner::xsim::XsimRunner;
 use frt_cosim::tb::xsim::XsimOptions;
 use frt_cosim::tb::{verilator, xsim};
 use std::path::Path;
@@ -87,15 +88,15 @@ fn xsim(spec: &KernelSpec, n: u32) -> String {
     xsim::render_tb(spec, &context(spec, n)).unwrap()
 }
 
-fn tcl(spec: &KernelSpec, options: XsimOptions) -> String {
-    xsim::render_tcl(
-        spec,
-        Path::new("/tmp/tb"),
-        Path::new(DPI_LIB),
-        PART,
+fn xsim_files(spec: &KernelSpec, options: XsimOptions) -> (String, String) {
+    let runner = XsimRunner {
+        dpi_lib: DPI_LIB.into(),
+        part_num_override: Some(PART.into()),
         options,
-    )
-    .unwrap()
+    };
+    runner
+        .render(spec, &context(spec, 3), Path::new("/tmp/tb"))
+        .unwrap()
 }
 
 trait TestbenchText {
@@ -131,17 +132,20 @@ fn verilator_hls_tb_snapshot() {
 
 #[test]
 fn xsim_hls_tb_snapshot() {
-    let spec = hls_spec();
-    let tb = xsim(&spec, 3);
-    tb.require("module tb_vadd");
+    let mut spec = hls_spec();
+    // An IP after the DUT can reserve the usual wrapper name.
+    let child = tempfile::NamedTempFile::with_suffix(".sv").unwrap();
+    std::fs::write(child.path(), "module tb_vaddx(); endmodule").unwrap();
+    spec.verilog_files.push(child.path().into());
+    let (tb, tcl) = xsim_files(&spec, XsimOptions::default());
+    tb.require("module tb_vaddxx");
     tb.require("tapa_axi_beat(bus, addr, bytes, N, data, M'(WSTRB), wr)");
     tb.require("transfer(bus, name, rd.addr, rd.bytes, 0)");
     tb.require("transfer(bus, name, wr.addr, wr.bytes, 1)");
     tb.require("repeat (2) @(posedge ap_clk);");
     tb.require("tapa_completed = 1;\n  $finish;");
     assert!(!tb.contains("simulation timeout"));
-    let tcl = tcl(&spec, XsimOptions::default());
-    tcl.require("set_property top tb_vadd");
+    tcl.require("set_property top tb_vaddxx ");
     tcl.require("set_property -name xsim.elaborate.xelab.more_options");
     tcl.require("set_property XELAB.MT_LEVEL off [get_filesets sim_1]");
     tcl.require("set custom_tcl \"/tmp/tb/xsim_init.tcl\"");
@@ -155,7 +159,7 @@ fn xsim_hls_tb_snapshot() {
     tcl.require("launch_simulation -scripts_only");
     tcl.require("exec ./$step.sh");
     let write_run_idx = tcl.require("puts $custom_tcl_fd \"run all\"");
-    let check = tcl.require(r#"if {[get_value /tb_vadd/tapa_completed] ne "1"} {exit 1}"#);
+    let check = tcl.require(r#"if {[get_value /tb_vaddxx/tapa_completed] ne "1"} {exit 1}"#);
     assert!(
         write_run_idx < check && check < tcl.require("launch_simulation"),
         "{tcl}"
@@ -164,7 +168,7 @@ fn xsim_hls_tb_snapshot() {
 
 #[test]
 fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
-    let tcl = tcl(
+    let (_, tcl) = xsim_files(
         &vitis_spec(),
         XsimOptions {
             start_gui: true,
@@ -512,7 +516,7 @@ fn xsim_tcl_includes_xci_tcl_and_legacy_elab_property() {
     spec.tcl_files = vec!["setup_ip.tcl".into()];
     spec.xci_files = vec!["left.xci".into(), "right.xci".into()];
 
-    let tcl = tcl(
+    let (_, tcl) = xsim_files(
         &spec,
         XsimOptions {
             save_waveform: true,

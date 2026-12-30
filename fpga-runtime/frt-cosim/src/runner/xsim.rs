@@ -15,21 +15,14 @@ pub struct XsimRunner {
 
 impl SimRunner for XsimRunner {
     fn prepare(&self, spec: &KernelSpec, ctx: &CosimContext, tb_dir: &Path) -> Result<()> {
-        let part = self
-            .part_num_override
-            .as_deref()
-            .or(spec.part_num.as_deref())
-            .unwrap_or("xc7a100tcsg324-1");
         for file in &spec.verilog_files {
             if crate::has_ext(file, &["v", "sv"]) {
                 reset_nettype(file)?;
             }
         }
-        std::fs::write(xsim::tb_path(spec, tb_dir), xsim::render_tb(spec, ctx)?)?;
-        std::fs::write(
-            tb_dir.join("run_cosim.tcl"),
-            xsim::render_tcl(spec, tb_dir, &self.dpi_lib, part, self.options)?,
-        )?;
+        let (code, script) = self.render(spec, ctx, tb_dir)?;
+        std::fs::write(xsim::tb_path(spec, tb_dir), code)?;
+        std::fs::write(tb_dir.join("run_cosim.tcl"), script)?;
         Ok(())
     }
 
