@@ -363,9 +363,9 @@ impl AieStreamKind {
         }
     }
 
-    fn net(name: &str, fifo: &InterconnectDefinition, words: u32) -> Result<Self, AieError> {
+    fn net(name: &str, depth: Option<u32>, words: u32) -> Result<Self, AieError> {
         Ok(Self::Net {
-            depth_words: word_count("FIFO", name, fifo.depth.unwrap_or(0), words)?,
+            depth_words: word_count("FIFO", name, depth.unwrap_or(0), words)?,
         })
     }
 }
@@ -1841,7 +1841,7 @@ impl<'g> Builder<'g> {
         let kind = if let Some(fifo) = fifo {
             match pl_end(graph, fifo) {
                 Some(role) => AieStreamKind::plio(role == EndpointRole::Producer, words),
-                None => AieStreamKind::net(name, fifo, words)?,
+                None => AieStreamKind::net(name, fifo.depth, words)?,
             }
         } else {
             let input = external.is_some_and(|p| p.cat.is_input_stream());
@@ -2028,7 +2028,7 @@ impl<'g> Builder<'g> {
                 fifo_name,
                 words,
                 frame,
-                AieStreamKind::net(fifo_name, fifo.definition, words)?,
+                AieStreamKind::net(fifo_name, fifo.stream_depth(), words)?,
             );
             scope.local.insert(fifo_name, Binding::Stream(stream, None));
         }

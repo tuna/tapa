@@ -30,7 +30,8 @@ impl PortBinding<'_> {
 /// declarations omit an endpoint reference. One call can bind both ends.
 #[derive(Debug, Clone, Copy)]
 pub struct FifoBindings<'a> {
-    pub definition: &'a InterconnectDefinition,
+    /// The actual FIFO record, absent for an implicitly forwarded stream.
+    pub definition: Option<&'a InterconnectDefinition>,
     /// The corresponding parent port of an external stream, if present.
     pub port: Option<&'a Port>,
     pub producer: Option<PortBinding<'a>>,
@@ -44,7 +45,7 @@ impl FifoBindings<'_> {
     /// sends elements between the banks over a short copy FIFO.
     #[must_use]
     pub fn stream_depth(&self) -> Option<u32> {
-        let depth = self.definition.depth?;
+        let depth = self.definition?.depth?;
         Some(self.frame.map_or(depth, |_| FrameChannel::COPY_DEPTH))
     }
 }
@@ -87,7 +88,7 @@ impl<'g> PortDeclarations<'g> {
     }
 
     /// Resolve all FIFOs in name order, including external streams bound
-    /// without an entry. These receive an empty depthless definition.
+    /// without an entry. Only explicitly listed streams have a definition.
     ///
     /// Actual child arguments determine both ends. Frame views can pass
     /// through upper tasks.
@@ -118,7 +119,7 @@ impl<'g> PortDeclarations<'g> {
                 continue;
             };
             // An external stream the task takes has no depth.
-            let depth = fifo.definition.depth.unwrap_or(0);
+            let depth = fifo.definition.and_then(|d| d.depth).unwrap_or(0);
             fifo.frame = Some(FrameChannel {
                 frame: frame.get(),
                 banks: (depth / frame).max(2),
@@ -139,11 +140,6 @@ impl<'g> PortDeclarations<'g> {
         selected: impl IntoIterator<Item = (&'g String, &'g InterconnectDefinition)>,
         include_external: bool,
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
-        const EXTERNAL: InterconnectDefinition = InterconnectDefinition {
-            depth: None,
-            produced_by: None,
-            consumed_by: None,
-        };
         let fifo = |name: &str, definition| FifoBindings {
             definition,
             port: self.port(owner, name),
@@ -153,7 +149,7 @@ impl<'g> PortDeclarations<'g> {
         };
         let mut fifos: BTreeMap<_, _> = selected
             .into_iter()
-            .map(|(name, definition)| (name.as_str(), fifo(name, definition)))
+            .map(|(name, definition)| (name.as_str(), fifo(name, Some(definition))))
             .collect();
         if !include_external && fifos.is_empty() {
             return fifos;
@@ -161,7 +157,7 @@ impl<'g> PortDeclarations<'g> {
         for (arg, (name, role)) in parent.stream_arguments() {
             let stream = match fifos.entry(name) {
                 Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) if include_external => e.insert(fifo(name, &EXTERNAL)),
+                Entry::Vacant(e) if include_external => e.insert(fifo(name, None)),
                 Entry::Vacant(_) => continue,
             };
             role.select(&mut stream.producer, &mut stream.consumer)

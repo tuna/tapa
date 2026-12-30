@@ -174,7 +174,7 @@ fn assign_wires<'a>(
     let is_ring = |fifo: &FifoBindings<'_>| fifo.port.is_some_and(|p| p.ring.is_some());
     let placed = wires.floorplan.as_ref().map(|plan| plan.regions);
     let fixed_storage = |name: &str, fifo: &FifoBindings<'_>| {
-        fifo.definition.depth.is_some()
+        fifo.stream_depth().is_some()
             || fifo.frame.is_some()
                 && (is_ring(fifo) || placed.is_some_and(|p| p.contains_key(name)))
     };
@@ -208,7 +208,7 @@ fn assign_wires<'a>(
         );
     };
     for (&name, fifo) in bindings {
-        if fifo.definition.depth.is_some() {
+        if fifo.stream_depth().is_some() {
             add(name, false, interfaces.resolve_fifo_width(fifo, name)?);
         } else if wires.top {
             let buffered = fifo.frame.is_some() || is_ring(fifo);
@@ -221,7 +221,7 @@ fn assign_wires<'a>(
                     crate::stream_wire_width(name, port.width)?
                 };
                 add(name, buffered && !fixed_storage(name, fifo), width);
-            } else if fifo.port.is_none() && (buffered || task.fifos.contains_key(name)) {
+            } else if fifo.port.is_none() && (buffered || fifo.definition.is_some()) {
                 return Err(CodegenError::FifoWidthUnresolved(name.into()));
             }
         }

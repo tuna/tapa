@@ -62,7 +62,7 @@ pub(super) fn frame_layout(
         return Err(invalid(format!(
             "its depth {} holds {} frames of {}, and a frame channel holds \
                  at most {}",
-            fifo.definition.depth.unwrap_or(0),
+            fifo.definition.and_then(|d| d.depth).unwrap_or(0),
             shape.banks,
             shape.frame,
             1u32 << FRAME_BANK_BITS
@@ -238,7 +238,7 @@ pub(super) fn thread_views<'a>(
     for (_, _, arg) in task.arguments().filter(|(_, _, arg)| arg.cat.is_stream()) {
         let Some(name) = arg.name() else { continue };
         let fifo = &streams[name];
-        if fifo.definition.depth.is_some() {
+        if fifo.stream_depth().is_some() {
             continue;
         }
         if let Some((port, channel)) = fifo.port.zip(fifo.frame) {

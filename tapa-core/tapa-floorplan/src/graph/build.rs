@@ -166,11 +166,10 @@ impl FloorGraphBuilder<'_> {
             // Use the same invocation as the width and frame lookup. Reject
             // contradictory references even on directly constructed graphs.
             let vertex =
-                |role, binding: Option<PortBinding<'_>>, declared: &Option<EndpointRef>| {
+                |role, binding: Option<PortBinding<'_>>, declared: Option<&EndpointRef>| {
                     let call = binding.map(|b| b.invocation);
-                    if let Some(key) = declared
-                        .as_ref()
-                        .filter(|r| !call.is_some_and(|(child, i, _)| r.matches(child, i)))
+                    if let Some(key) =
+                        declared.filter(|r| !call.is_some_and(|(child, i, _)| r.matches(child, i)))
                     {
                         return Err(GraphError::DanglingFifoEndpoint {
                             fifo: fifo_name.to_owned(),
@@ -181,8 +180,10 @@ impl FloorGraphBuilder<'_> {
                     }
                     Ok(call.map(|(child, i, _)| self.task_offsets[child] + i))
                 };
-            let src = vertex("producer", fifo.producer, &fifo.definition.produced_by)?;
-            let dst = vertex("consumer", fifo.consumer, &fifo.definition.consumed_by)?;
+            let producer = fifo.definition.and_then(|d| d.produced_by.as_ref());
+            let consumer = fifo.definition.and_then(|d| d.consumed_by.as_ref());
+            let src = vertex("producer", fifo.producer, producer)?;
+            let dst = vertex("consumer", fifo.consumer, consumer)?;
             // Resolving the width required at least one bound endpoint.
             let host = dst.or(src).expect("bound stream");
             if let Some(channel) = fifo.frame {

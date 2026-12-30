@@ -113,18 +113,15 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
             return Ok(());
         }
 
+        // A declared FIFO includes the EoT bit. An unlisted external
+        // binding starts with the first resolved data pin instead.
+        let declared = binding.filter(|b| b.definition.is_some());
+        let data_width = fifo
+            .map(|f| f.width)
+            .or_else(|| tapa_protocol::stream_data_wire_width(declared?.port?.width));
         for pin in stream_ports(output) {
             let suffix = pin.suffix;
-            // A declared FIFO includes the EoT bit. Without a FIFO
-            // record, the first measured pin sets the width for the rest.
-            let mut width = if pin.is_data {
-                fifo.map(|f| f.width).or_else(|| {
-                    source?.task?.fifos.get(parent)?;
-                    tapa_protocol::stream_data_wire_width(binding?.port?.width)
-                })
-            } else {
-                Some(1)
-            };
+            let mut width = if pin.is_data { data_width } else { Some(1) };
             let mut bind = |module: Option<&ModulePorts<'rtl>>, name: &str, peek: bool| {
                 let Some(module) = module else {
                     return Ok(None);
@@ -140,16 +137,17 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
                 width = module.check_pin(p, pin.direction, width, false)?.or(width);
                 Ok(Some(p.name.as_str()))
             };
-            let signal = if let Some(pin) = bind(source, parent, false)? {
-                module.claim_pin(pin)?;
-                Cow::Borrowed(pin)
-            } else {
-                Cow::Owned(format!("{}{suffix}", rtl_array_name(parent)))
-            };
+            let primary = bind(source, parent, false)?;
             let port = bind(self.ports, child, false)?.map_or_else(
                 || stream_port_name(&rtl_array_name(child), suffix),
                 str::to_owned,
             );
+            let signal = if let Some(wire) = primary {
+                crate::passes::fifos::bind_pin(module, wire, *pin, data_width)?;
+                Cow::Borrowed(wire)
+            } else {
+                Cow::Owned(format!("{}{suffix}", rtl_array_name(parent)))
+            };
             port_args.push(PortArg::signal(port, signal.as_ref()));
             if !output && pin.direction == PortDir::Input {
                 if let Some(port) = bind(self.ports, child, true)? {

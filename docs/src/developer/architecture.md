@@ -1007,11 +1007,13 @@ Their ports supply element widths and frame sizes, including on forwarded
 streams without explicit references. The external declaration gives the
 direction for matching the HLS pins.
 
-A bound external stream can omit its FIFO entry. The compiler infers
-a depthless binding from the child arguments. Nested tasks forward the
-pins, including frame views. The kernel still instantiates any frame
-banks, ring movers and AXIS adapters the stream needs. An ordinary HLS
-stream without an entry uses the measured pins directly.
+A bound external stream can omit its FIFO entry. In that case
+`FifoBindings::definition` is `None` and the compiler infers a depthless
+binding from the child arguments. Nested tasks forward the pins,
+including frame views. The kernel still instantiates any frame banks,
+ring movers and AXIS adapters the stream needs. An ordinary HLS stream
+without an entry uses the measured pins directly. For a flattened design,
+the FIFO entry in the physical projection determines this choice.
 
 #### Identify the AI Engine entry point
 

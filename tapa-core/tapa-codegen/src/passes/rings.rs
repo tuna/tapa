@@ -58,10 +58,11 @@ pub(super) fn instantiate_rings(
         // The argument's frame channel, or for an AI Engine top's PL kernel
         // the argument's PLIO.
         let key = ring.port.as_str();
-        let channel = wires.bindings.get(key).zip(wires.streams.get(key));
+        let binding = wires.bindings.get(key);
+        let channel = binding.zip(wires.streams.get(key));
         let width = match channel {
             Some((_, private)) => private.payload_width(),
-            None if graph.tasks[&graph.top].fifos.contains_key(&ring.port) => {
+            None if binding.is_some_and(|f| f.definition.is_some()) => {
                 return Err(CodegenError::FifoWidthUnresolved(ring.port.clone()));
             }
             None => interfaces

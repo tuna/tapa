@@ -419,7 +419,7 @@ impl Task {
         streams: &BTreeMap<&str, crate::FifoBindings<'_>>,
     ) -> BTreeMap<String, String> {
         let views = streams.iter().enumerate().filter_map(|(i, (&name, fifo))| {
-            (fifo.definition.depth.is_none() && fifo.frame.is_some()).then_some((i, name))
+            (fifo.stream_depth().is_none() && fifo.frame.is_some()).then_some((i, name))
         });
         let mut aliases = BTreeMap::new();
         self.assign_fifo_names(&mut aliases, Self::storage_conflicts(views));

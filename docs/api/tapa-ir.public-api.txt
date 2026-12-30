@@ -886,7 +886,7 @@ pub type tapa_ir::aie::StreamEndpoints = (core::option::Option<(usize, tapa_ir::
 pub mod tapa_ir::bindings
 pub struct tapa_ir::bindings::FifoBindings<'a>
 pub tapa_ir::bindings::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
-pub tapa_ir::bindings::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
+pub tapa_ir::bindings::FifoBindings::definition: core::option::Option<&'a tapa_ir::interconnect::InterconnectDefinition>
 pub tapa_ir::bindings::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
 pub tapa_ir::bindings::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
 pub tapa_ir::bindings::FifoBindings::producer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
@@ -5760,7 +5760,7 @@ pub fn tapa_ir::interconnect::EndpointRef::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::interconnect::EndpointRef where T: for<'de> serde_core::de::Deserialize<'de>
 pub struct tapa_ir::FifoBindings<'a>
 pub tapa_ir::FifoBindings::consumer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>
-pub tapa_ir::FifoBindings::definition: &'a tapa_ir::interconnect::InterconnectDefinition
+pub tapa_ir::FifoBindings::definition: core::option::Option<&'a tapa_ir::interconnect::InterconnectDefinition>
 pub tapa_ir::FifoBindings::frame: core::option::Option<tapa_ir::graph::FrameChannel>
 pub tapa_ir::FifoBindings::port: core::option::Option<&'a tapa_ir::port::Port>
 pub tapa_ir::FifoBindings::producer: core::option::Option<tapa_ir::bindings::PortBinding<'a>>

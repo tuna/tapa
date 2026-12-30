@@ -145,16 +145,11 @@ fn axis_adapter(
         if !plio && !mm.has_port(&wire) {
             return Err(CodegenError::MissingAxisPin(wire));
         }
-        mm.require_port(Port::new(
-            &wire,
-            pin.direction.into(),
-            Width::bits(pin.width(axis_width)),
-        ))?;
+        bind_pin(mm, &wire, pin, Some(axis_width))?;
         // Incoming PLIO TLAST ends an element, never the stream.
         let value = if plio && input && pin.suffix == "_TLAST" {
             Expr::lit("1'b0")
         } else {
-            mm.claim_pin(&wire)?;
             Expr::ident(wire)
         };
         let pin = format!("{axis_side}_axis{}", pin.suffix.to_ascii_lowercase());
@@ -231,7 +226,8 @@ pub(super) fn instantiate_fifos(
         BTreeMap::new()
     };
     for (&name, fifo) in &aliases.bindings {
-        if !aliases.top && fifo.definition.depth.is_none() && fifo.frame.is_some() {
+        let depth = fifo.stream_depth();
+        if !aliases.top && depth.is_none() && fifo.frame.is_some() {
             if fifo.port.is_none() {
                 return Err(CodegenError::FrameChannel {
                     fifo: name.to_owned(),
@@ -245,7 +241,7 @@ pub(super) fn instantiate_fifos(
         }
         let route = aliases.floorplan.as_ref().and_then(|p| p.streams.get(name));
         let level = route
-            .zip(fifo.stream_depth())
+            .zip(depth)
             .map(|(route, depth)| super::handshake_level(route, depth))
             .transpose()?;
         let ring = aliases.top && fifo.port.is_some_and(|p| p.ring.is_some());
@@ -265,7 +261,7 @@ pub(super) fn instantiate_fifos(
             } else if ring {
                 Some((RING_FIFO_DEPTH, None))
             } else {
-                fifo.definition.depth.map(|depth| (depth, level))
+                depth.map(|depth| (depth, level))
             };
             if let Some((depth, level)) = storage {
                 mm.add_instance(build_fifo_instance(binding, depth, floorplanned, level));
@@ -276,11 +272,7 @@ pub(super) fn instantiate_fifos(
                 }
             }
         }
-        // Direct child binding already claimed any implicit external pins.
-        if !ring
-            && fifo.definition.depth.is_none()
-            && (private.is_some() || task.fifos.contains_key(name))
-        {
+        if !ring && depth.is_none() && (private.is_some() || fifo.definition.is_some()) {
             adapters.extend(connect_external(
                 parent.as_deref_mut().zip(modules.get(task_name)),
                 &mut wires,
@@ -362,6 +354,21 @@ pub(super) fn stream_wires<'a>(
     stream_signals(name, pins).map(move |(wire, pin)| (wire, pin.width(width)))
 }
 
+/// A declared external pin must match both its header and its storage.
+pub(super) fn bind_pin(
+    module: &mut Declarations<'_>,
+    name: &str,
+    pin: StreamPort,
+    width: Option<u32>,
+) -> Result<(), tapa_rtl::BuilderError> {
+    module.claim_pin(name)?;
+    if let Some(width) = width {
+        let bits = Width::bits(pin.width(width));
+        module.require_port(Port::new(name, pin.direction.into(), bits))?;
+    }
+    Ok(())
+}
+
 /// Resolve the element side of a depthless stream. An AXIS adapter
 /// owns its private bundle. Native HLS binds each pin independently.
 fn connect_external(
@@ -394,18 +401,14 @@ fn connect_external(
         return Ok(Some(adapter));
     }
     let width = crate::stream_wire_width(name, port.width)?;
+    // The child has already bound a direct native connection.
+    if private.is_none() && (fifo.producer.is_some() || fifo.consumer.is_some()) {
+        return Ok(None);
+    }
     let mut physical = [""; ISTREAM_PORTS.len()];
     for (pin, slot) in stream_ports(!input).iter().zip(&mut physical) {
-        let p = source.required_stream_pin(name, pin.suffix)?;
-        if private.is_some() || fifo.producer.is_none() && fifo.consumer.is_none() {
-            mm.claim_pin(&p.name)?;
-        }
-        *slot = &p.name;
-        mm.require_port(Port::new(
-            &p.name,
-            pin.direction.into(),
-            Width::bits(pin.width(width)),
-        ))?;
+        *slot = &source.required_stream_pin(name, pin.suffix)?.name;
+        bind_pin(mm, slot, *pin, Some(width))?;
     }
     if let Some(frame) = private {
         let pins = physical.map(str::to_owned);

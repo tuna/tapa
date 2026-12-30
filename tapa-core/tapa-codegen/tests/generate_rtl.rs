@@ -788,6 +788,21 @@ fn stream_wire_widths_must_fit_before_rtl_mutation() {
         &["consumer", "in_data_dout", "width 33", "width 32"],
     );
 
+    // Only a listed external FIFO imposes the declared payload plus EoT.
+    // Removing that record from the projection leaves matching native pins.
+    let q = port("istream", "q", "int", 32);
+    let [mut top, reader] = bound_tasks("reader", [q.clone()], [(q, "q")], 1);
+    top.1["fifos"]["q"] = json!({});
+    let headers = ["top", "reader"].map(|name| module_src(name, &[&stream_input("q", 31)]));
+    let mut projected = flattened(prepare(
+        hls([top, reader]),
+        &headers.each_ref().map(String::as_str),
+    ));
+    reject(&projected, None, &["top", "q_dout", "width 32", "width 33"]);
+    let flat = &mut projected.flat_projection.as_mut().unwrap().flat;
+    flat.tasks.get_mut("top").unwrap().fifos.clear();
+    rtl_file(&generate_manifest(&projected), "top.v").assert_contains(&[".q_dout(q_dout)"]);
+
     for (target, width) in [("xilinx-vitis", u32::MAX - 6), ("xilinx-hls", u32::MAX)] {
         let top = task("top", "upper", |t| {
             t["ports"] = json!([port("ostream", "out", "T", width)]);
