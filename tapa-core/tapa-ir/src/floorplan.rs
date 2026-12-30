@@ -1004,17 +1004,39 @@ impl FloorplanResult {
         let root = checked.resolve_controls(global.copied(), origins, owners)?;
         // An unrouted child shares the final controller slot, including
         // any narrowing by its siblings. Only declared endpoints count.
+        // Without a global placement, follow links between overlapping
+        // regions. Shorten each chain on lookup. A single slot is final.
+        let mut joined = BTreeMap::<&str, (&str, &Pin)>::new();
         for (name, fifo) in top.into_iter().flat_map(|t| &t.fifos) {
             if fifo.depth.is_none() || checked.streams.contains_key(name.as_str()) {
                 continue;
             }
-            let [src, dst] = endpoints(fifo).map(|p| {
-                let (name, pin, true) = p? else { return None };
-                root.filter(|_| !checked.controls.contains_key(name))
-                    .or_else(|| pin.get())
-            });
-            if src.zip(dst).is_some_and(|(a, b)| a.distance(b) > 0) {
+            let [Some((a, left, x)), Some((b, right, y))] = endpoints(fifo).map(|p| {
+                let (mut name, mut pin, true) = p? else {
+                    return None;
+                };
+                while let Some(&parent) = joined.get(name) {
+                    if let Some(&next) = joined.get(parent.0) {
+                        joined.insert(name, next);
+                    }
+                    (name, pin) = parent;
+                }
+                let region = root
+                    .filter(|_| !checked.controls.contains_key(name))
+                    .or_else(|| pin.get())?;
+                Some((name, pin, region))
+            }) else {
+                continue;
+            };
+            let Some(shared) = x.intersection(y) else {
                 return Err(format!("cross-slot stream `{name}` is missing its route"));
+            };
+            if root.is_none() && a != b {
+                left.set(Some(shared));
+                right.set(Some(shared));
+                if shared.atomic_slot().is_none() {
+                    joined.insert(a, (b, right));
+                }
             }
         }
         Ok(checked)

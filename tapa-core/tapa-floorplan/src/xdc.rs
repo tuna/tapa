@@ -994,6 +994,32 @@ if {[llength $tapa_reset_nets]} {
     }
 
     #[test]
+    fn unrouted_streams_need_a_common_slot_across_a_chain() {
+        use crate::graph::fixtures::{connect, design};
+        let mut graph = design("Top", &["A", "B", "C", "D"].map(|n| (n, Area::default())));
+        // The middle link is checked first, before either end fixes its slot.
+        for (fifo, a, b) in [("q", "B", "C"), ("r", "A", "B"), ("s", "C", "D")] {
+            connect(&mut graph, fifo, (a, "out"), (b, "in"), 32, 2);
+        }
+        let top = Some(&graph.tasks["Top"]);
+        let wide = Coor::span(0, 0, 1, 0);
+        let mut plan = placement(
+            select_device("u280", None).unwrap(),
+            &[
+                ("A_0", Coor::slot(0, 0)),
+                ("B_0", wide),
+                ("C_0", wide),
+                ("D_0", Coor::slot(1, 0)),
+            ],
+            Vec::new(),
+        );
+        let err = crate::render_xdc(&plan, top).unwrap_err();
+        assert!(err.to_string().contains("missing its route"), "{err}");
+        plan.regions.remove("B_0");
+        crate::render_xdc(&plan, top).unwrap();
+    }
+
+    #[test]
     fn a_placement_key_selects_only_its_declared_cells() {
         use crate::graph::fixtures;
         let mut graph = fixtures::design("Top", &[("A", Area::default()), ("B", Area::default())]);

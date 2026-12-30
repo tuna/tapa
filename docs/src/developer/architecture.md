@@ -1168,9 +1168,10 @@ scope leaves the child's own policy intact.
 
 For streams, the known producer region must contain the first slot and
 the known consumer region the last. Disjoint placements require a route.
-Two endpoints assigned to the same single slot cannot have one. A FIFO's
-own region identifies its storage. Missing or ambiguous task placements
-stay unknown. Loading a checkpoint leaves the plan intact so
+Two endpoints assigned to the same single slot cannot have a route.
+Tasks linked by unrouted streams must have a slot in common. A missing
+or ambiguous task placement breaks the chain. A FIFO's own region
+identifies its storage. Loading a checkpoint leaves the plan intact so
 `tapa floorplan` can replace it.
 
 Ordinary FIFOs and pipeline tails share the storage selection in `fifo.v`.
