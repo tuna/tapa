@@ -254,57 +254,31 @@ impl Coor {
         u64::from(self.ur_y.saturating_sub(self.dl_y)) + 1
     }
 
-    /// `self` sits directly *south* of `other` (shares `other`'s bottom edge)
-    /// with overlapping x-extent.
-    #[must_use]
-    pub fn is_south_neighbor_of(&self, other: &Self) -> bool {
-        self.ur_y.checked_add(1) == Some(other.dl_y)
-            && self.dl_x.max(other.dl_x) <= self.ur_x.min(other.ur_x)
-    }
-
-    /// `self` sits directly *north* of `other`.
-    #[must_use]
-    pub fn is_north_neighbor_of(&self, other: &Self) -> bool {
-        other.is_south_neighbor_of(self)
-    }
-
-    /// `self` sits directly *east* of `other`.
-    #[must_use]
-    pub fn is_east_neighbor_of(&self, other: &Self) -> bool {
-        other.is_west_neighbor_of(self)
-    }
-
-    /// `self` sits directly *west* of `other`.
-    #[must_use]
-    pub fn is_west_neighbor_of(&self, other: &Self) -> bool {
-        self.ur_x.checked_add(1) == Some(other.dl_x)
-            && self.dl_y.max(other.dl_y) <= self.ur_y.min(other.ur_y)
-    }
-
-    /// The two regions share an edge (in any of the four directions).
-    #[must_use]
-    pub fn is_neighbor(&self, other: &Self) -> bool {
-        self.is_north_neighbor_of(other)
-            || self.is_south_neighbor_of(other)
-            || self.is_east_neighbor_of(other)
-            || self.is_west_neighbor_of(other)
-    }
-
-    // A controller and its owner occupy one slot inside both constraints.
-    fn intersection(self, other: Self) -> Option<Self> {
-        let shared = Self::span(
+    // Overlapping axes give an inclusive interval. On a separated
+    // axis the bounds are reversed and their difference is the gap.
+    fn common_bounds(self, other: Self) -> Self {
+        Self::span(
             self.dl_x.max(other.dl_x),
             self.dl_y.max(other.dl_y),
             self.ur_x.min(other.ur_x),
             self.ur_y.min(other.ur_y),
-        );
+        )
+    }
+
+    // A controller occupies one slot inside both constraints.
+    fn intersection(self, other: Self) -> Option<Self> {
+        let shared = self.common_bounds(other);
         (shared.dl_x <= shared.ur_x && shared.dl_y <= shared.ur_y).then_some(shared)
     }
 
-    /// Return whether these regions have no slot in common.
+    /// Minimum number of grid hops between two rectangles. Overlap gives
+    /// zero, a shared edge gives one and diagonal contact gives two.
+    /// At distance one, `self.ur_x < other.dl_x` places self to the west.
     #[must_use]
-    pub fn disjoint(self, other: Self) -> bool {
-        self.intersection(other).is_none()
+    pub fn distance(self, other: Self) -> u64 {
+        let bounds = self.common_bounds(other);
+        u64::from(bounds.dl_x.saturating_sub(bounds.ur_x))
+            + u64::from(bounds.dl_y.saturating_sub(bounds.ur_y))
     }
 
     /// `self` is contained within `other` (inclusive).
@@ -1001,7 +975,7 @@ impl FloorplanResult {
                 continue;
             }
             let [src, dst] = endpoints(fifo);
-            if src.zip(dst).is_some_and(|(a, b)| a.disjoint(b)) {
+            if src.zip(dst).is_some_and(|(a, b)| a.distance(b) > 0) {
                 return Err(format!("cross-slot stream `{name}` is missing its route"));
             }
         }
@@ -1255,25 +1229,17 @@ mod tests {
     }
 
     #[test]
-    fn neighbor_tests_are_directional_and_edge_sharing() {
-        let a = Coor::slot(0, 0);
-        let b = Coor::slot(0, 1); // directly north of a
-        let c = Coor::slot(1, 0); // directly east of a
-        assert!(b.is_north_neighbor_of(&a), "b is north of a");
-        assert!(a.is_south_neighbor_of(&b), "a is south of b");
-        assert!(c.is_east_neighbor_of(&a), "c is east of a");
-        assert!(a.is_west_neighbor_of(&c), "a is west of c");
-        assert!(a.is_neighbor(&b) && a.is_neighbor(&c));
-        // Diagonal slots share only a corner, so they are not neighbors.
-        assert!(!Coor::slot(0, 0).is_neighbor(&Coor::slot(1, 1)));
-
-        // The last slot still has a predecessor and never wraps to zero.
-        for (edge, previous) in [
-            (Coor::slot(u32::MAX, 0), Coor::slot(u32::MAX - 1, 0)),
-            (Coor::slot(0, u32::MAX), Coor::slot(0, u32::MAX - 1)),
+    fn distance_counts_axis_gaps_without_wrapping() {
+        let base = Coor::span(0, 0, 2, 1);
+        for (region, hops) in [
+            (Coor::span(2, 1, 3, 3), 0),
+            (Coor::span(3, 1, 4, 4), 1),
+            (Coor::span(1, 2, 3, 3), 1),
+            (Coor::slot(3, 2), 2),
+            (Coor::slot(u32::MAX, u32::MAX), 2 * u64::from(u32::MAX) - 3),
         ] {
-            assert!(edge.is_neighbor(&previous) && previous.is_neighbor(&edge));
-            assert!(!a.is_neighbor(&edge) && !edge.is_neighbor(&a));
+            assert_eq!(base.distance(region), hops, "{region}");
+            assert_eq!(region.distance(base), hops, "{region}");
         }
     }
 
