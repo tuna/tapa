@@ -180,26 +180,14 @@ pub enum GraphError {
     #[error("floorplan result is missing host vertex `{host}` for `{instance}`")]
     MissingHostRegion { instance: String, host: String },
     /// A direct mmap endpoint has no exact RTL/connectivity planner input.
-    #[error(
-        "direct M-AXI endpoint `{instance}.{port}` (top port `{top_port}`) has no memory binding"
-    )]
-    MissingMemoryInterface {
-        instance: String,
-        port: String,
-        top_port: String,
-    },
+    #[error("{0} has no memory binding")]
+    MissingMemoryInterface(AxiEndpoint),
     /// Planner input names an endpoint not present in the flattened design.
-    #[error(
-        "memory binding names unknown direct M-AXI endpoint `{instance}.{port}` (top port `{top_port}`)"
-    )]
-    UnknownMemoryInterface {
-        instance: String,
-        port: String,
-        top_port: String,
-    },
+    #[error("memory binding names unknown {0}")]
+    UnknownMemoryInterface(AxiEndpoint),
     /// The same endpoint appeared more than once in planner input.
-    #[error("direct M-AXI endpoint `{instance}.{port}` is bound more than once")]
-    DuplicateMemoryInterface { instance: String, port: String },
+    #[error("direct M-AXI endpoint `{}.{}` is bound more than once", .0.instance, .0.port)]
+    DuplicateMemoryInterface(AxiEndpoint),
     /// Shared or hierarchical memory infrastructure is not modeled.
     #[error("unsupported external memory connection `{port}`: {detail}")]
     UnsupportedMemoryInterface { port: String, detail: String },

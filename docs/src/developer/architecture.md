@@ -138,7 +138,9 @@ PLIOs use that same index. Memory passes select arguments in
 their parent and child declarations. Exact declarations take precedence
 over indexed stream channels. The hierarchy walk reuses the index for
 the same graph. A projected datapath checks both its own declarations
-and the source declarations used for RTL pins.
+and the source declarations used for RTL pins. The floorplanner reports
+missing, unknown and duplicate memory bindings as `GraphError` variants
+carrying the full `AxiEndpoint` (child instance, child port and top port).
 
 ### Plan with the physical widths
 

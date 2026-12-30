@@ -9,8 +9,8 @@ use tapa_ir::port::{rtl_array_name, rtl_identifier, ControlNames};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
-    global_controller_instance_name, local_controller_instance_name, AxiChannel, ControlChannel,
-    PortBinding,
+    global_controller_instance_name, local_controller_instance_name, AxiChannel, AxiEndpoint,
+    ControlChannel, PortBinding,
 };
 
 use crate::graph::floor_graph::{
@@ -272,30 +272,24 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         let ep = &interface.bus.endpoint;
         let key = (ep.instance.as_str(), ep.port.as_str(), ep.top_port.as_str());
         if provided.insert(key, interface).is_some() {
-            return Err(GraphError::DuplicateMemoryInterface {
-                instance: ep.instance.clone(),
-                port: ep.port.clone(),
-            });
+            return Err(GraphError::DuplicateMemoryInterface(ep.clone()));
         }
     }
     let mut matched = Vec::with_capacity(expected.len());
     for &(instance, port, top_port, task_vertex, _) in &expected {
         let Some(interface) = provided.remove(&(instance, port, top_port)) else {
-            return Err(GraphError::MissingMemoryInterface {
+            return Err(GraphError::MissingMemoryInterface(AxiEndpoint {
                 instance: instance.to_owned(),
                 port: port.to_owned(),
                 top_port: top_port.to_owned(),
-            });
+            }));
         };
         matched.push((interface, task_vertex));
     }
     if let Some(interface) = provided.into_values().next() {
-        let endpoint = &interface.bus.endpoint;
-        return Err(GraphError::UnknownMemoryInterface {
-            instance: endpoint.instance.clone(),
-            port: endpoint.port.clone(),
-            top_port: endpoint.top_port.clone(),
-        });
+        return Err(GraphError::UnknownMemoryInterface(
+            interface.bus.endpoint.clone(),
+        ));
     }
     // Both rows follow endpoint order. Check the hardware only after
     // accounting for every expected and supplied binding.
@@ -534,11 +528,7 @@ mod tests {
         let error = FloorGraph::build(&flat).expect_err("binding is required");
         assert!(matches!(
             error,
-            GraphError::MissingMemoryInterface {
-                ref instance,
-                ref port,
-                ref top_port,
-            } if instance == "Reader_0" && port == "data" && top_port == "mem"
+            GraphError::MissingMemoryInterface(ep) if ep == mmap_interface().bus.endpoint
         ));
 
         // A supplied flat projection can disagree even when the endpoint
