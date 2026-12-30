@@ -340,7 +340,7 @@ fn direct_mmap_offset_port_follows_naming_fixture() {
         let ports = module
             .as_ref()
             .map(|module| ModulePorts::new(module, None, None));
-        let (_, MmapPins::Direct(pin)) = MmapPins::resolve(ports.as_ref(), base, Mmap) else {
+        let (_, Some(pin)) = async_mmap::mmap_offset(ports.as_ref(), base, Mmap, false) else {
             panic!("plain mmap must use a direct offset");
         };
         pin

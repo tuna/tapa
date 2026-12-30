@@ -17,18 +17,13 @@ use super::{memory_channel, packed, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
 
-/// One slot per compact protocol pin, in emission order, including
-/// missing declarations. A longer bundle name cannot fill a shorter one's slot.
-pub(crate) fn declared_axi<'m, 'a>(
-    module: &'m ModulePorts<'a>,
-    interface: &str,
-) -> impl Iterator<Item = (&'static AxiPort, Option<(&'a Port, Option<u32>)>)> + 'm {
-    let mut name = master_pin(interface, "");
-    let len = name.len();
-    m_axi_compact_ports().map(move |entry| {
-        name.truncate(len);
-        name.push_str(entry.suffix);
-        (entry, module.bus_pin(&name))
+/// One bit per compact pin, in the order used for both width checks and wiring.
+pub(crate) fn compact_pins() -> impl Iterator<Item = (u64, &'static AxiPort)> {
+    (0..).zip(m_axi_compact_ports()).map(|(i, pin)| {
+        let bit = 1_u64
+            .checked_shl(i)
+            .expect("compact AXI catalog fits one word");
+        (bit, pin)
     })
 }
 

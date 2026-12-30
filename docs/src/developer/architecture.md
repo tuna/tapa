@@ -724,6 +724,9 @@ checks known pairs and can defer symbolic IDs to elaboration.
 child's `id_widths` records read and write widths in that order. A bus
 carries the wider ID, plus source bits at a crossbar. Drive unused
 request bits low and return only the matching bits to the child.
+The connection plan records the declared compact pins in protocol order.
+A direct offset selects the full bundle. Without an offset, an asynchronous
+child connects its declared AXI pins, or its FIFO bridge if there are none.
 The direct floorplan catalog requires a complete compact master or a
 generated bridge. `AxiBus::compact` in `tapa-ir` derives all five channel
 widths from those transport widths and the pins in `tapa-protocol`.

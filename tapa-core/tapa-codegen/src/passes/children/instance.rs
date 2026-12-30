@@ -13,7 +13,7 @@ use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::mutation::Declarations;
 
 use crate::instance_signals::InstanceSignals;
-use crate::passes::async_mmap::MmapPins;
+
 use crate::passes::frames::frame_wire;
 use crate::passes::{async_mmap, m_axi, memory_channel, passthrough, PrivateStream, WireNames};
 use crate::rtl_state::{child_memory_channels, Connections};
@@ -186,41 +186,39 @@ impl ChildInstance<'_, '_> {
             let prefix = pipelined.unwrap_or(&direct);
             let interface = memory_channel(&formal, channel);
             let offset = self.sig.offset(&interface);
-            let (child_port, pins) =
-                MmapPins::resolve(self.ports, &interface, slave.binding.argument.cat);
+            let category = slave.binding.argument.cat;
+            let (child_port, address) =
+                async_mmap::mmap_offset(self.ports, &interface, category, slave.declared != 0);
             let signal = |pin: &AxiPort| {
                 PortArg::new(
                     m_axi::master_pin(child_port, pin.suffix),
                     m_axi::slave_signal(parent, prefix, pin, conn.slave_id_width, slave.id_widths),
                 )
             };
-            match pins {
-                MmapPins::Direct(address) => {
-                    port_args.push(PortArg::signal(address, offset));
-                    port_args.extend(m_axi_compact_ports().map(signal));
-                }
-                MmapPins::Partial(pins) => port_args.extend(pins.into_iter().map(signal)),
-                MmapPins::Fifo => {
-                    let Some(module) = self.ports else {
-                        continue;
-                    };
-                    let wires = async_mmap::bridge_wires(prefix, &self.wires.prefix);
-                    if let Some(bridge) = async_mmap::Bridge::from_fifo(
-                        module,
-                        child_port,
-                        conn.bus_width,
-                        Some((&wires, &offset, port_args)),
-                    )? {
-                        let name = if conn.needs_crossbar() { &direct } else { bus };
-                        bridge.instantiate(
-                            parent,
-                            &wires,
-                            &direct,
-                            Some((prefix, conn.slave_id_width)),
-                            tapa_ir::async_mmap_bridge_instance_name(name),
-                            reset.clone(),
-                        )?;
-                    }
+            if let Some(address) = address {
+                port_args.push(PortArg::signal(address, offset));
+                port_args.extend(m_axi_compact_ports().map(signal));
+            } else if slave.declared != 0 {
+                let present = m_axi::compact_pins()
+                    .filter_map(|(bit, pin)| (slave.declared & bit != 0).then_some(pin));
+                port_args.extend(present.map(signal));
+            } else if let Some(module) = self.ports {
+                let wires = async_mmap::bridge_wires(prefix, &self.wires.prefix);
+                if let Some(bridge) = async_mmap::Bridge::from_fifo(
+                    module,
+                    child_port,
+                    conn.bus_width,
+                    Some((&wires, &offset, port_args)),
+                )? {
+                    let name = if conn.needs_crossbar() { &direct } else { bus };
+                    bridge.instantiate(
+                        parent,
+                        &wires,
+                        &direct,
+                        Some((prefix, conn.slave_id_width)),
+                        tapa_ir::async_mmap_bridge_instance_name(name),
+                        reset.clone(),
+                    )?;
                 }
             }
         }

@@ -48,7 +48,7 @@ fn fifo_members<'a>(child: &ModulePorts<'a>) -> FifoMembers<'a> {
         let name = sanitize_array_name(&port.name);
         if port.cat == ArgCategory::AsyncMmap {
             declared.insert(name);
-        } else if let (_, MmapPins::Direct(pin)) = MmapPins::resolve(Some(child), &name, port.cat) {
+        } else if let (_, Some(pin)) = mmap_offset(Some(child), &name, port.cat, false) {
             // A direct address can itself be named mem_read_addr_aux_offset.
             if let Some(pin) = child.pin(&pin) {
                 offsets.insert(pin.name.as_str());
@@ -140,52 +140,32 @@ pub(super) fn bridge_wires<'a>(bus: &'a str, private: &str) -> std::borrow::Cow<
 
 /// Floorplanning and child wiring must agree on which interface owns the
 /// bus, even if synthesis retains FIFO pins alongside a direct interface.
-pub enum MmapPins {
-    /// The offset selects a full compact bundle.
-    Direct(String),
-    /// An async child without an offset connects only declared AXI pins.
-    Partial(Vec<&'static tapa_protocol::AxiPort>),
-    Fifo,
-}
-
-impl MmapPins {
-    /// Return the physical master together with its selected interface.
-    /// Only the alias table looks up the original logical port.
-    pub(crate) fn resolve<'a>(
-        child: Option<&'a ModulePorts<'_>>,
-        logical: &'a str,
-        category: ArgCategory,
-    ) -> (&'a str, Self) {
-        let port = child.map_or(logical, |child| child.pins.memory(logical));
-        let direct = |pin| (port, Self::Direct(pin));
-        if let Some(pin) = child.and_then(|c| c.pin(c.pins.memory_offset(logical)?)) {
-            return direct(pin.name.clone());
-        }
-        let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
-            child.is_some_and(|child| child.bus_pin(pin).is_some())
-        }) {
-            Ok(pin) => return direct(pin),
-            Err([fallback, _]) => fallback,
-        };
-        // An upper PL shell may have escaped an address owned by a scalar.
-        if let Some(pin) = child.and_then(|child| child.address_pin(port)) {
-            return direct(pin.name.clone());
-        }
-        let alias = || child?.pins.renamed_input(port);
-        if category == ArgCategory::Mmap {
-            return direct(alias().map_or(fallback, str::to_owned));
-        }
-        let pins: Vec<_> = child
-            .into_iter()
-            .flat_map(|child| super::m_axi::declared_axi(child, port))
-            .filter_map(|(entry, pin)| pin.map(|_| entry))
-            .collect();
-        if pins.is_empty() {
-            (port, Self::Fifo)
-        } else {
-            alias().map_or((port, Self::Partial(pins)), |pin| direct(pin.to_owned()))
-        }
+pub fn mmap_offset<'a>(
+    child: Option<&'a ModulePorts<'_>>,
+    logical: &'a str,
+    category: ArgCategory,
+    has_master: bool,
+) -> (&'a str, Option<String>) {
+    let port = child.map_or(logical, |child| child.pins.memory(logical));
+    let direct = |pin| (port, Some(pin));
+    if let Some(pin) = child.and_then(|c| c.pin(c.pins.memory_offset(logical)?)) {
+        return direct(pin.name.clone());
     }
+    let fallback = match tapa_protocol::direct_offset_port(port, |pin| {
+        child.is_some_and(|child| child.bus_pin(pin).is_some())
+    }) {
+        Ok(pin) => return direct(pin),
+        Err([fallback, _]) => fallback,
+    };
+    // An upper PL shell may have escaped an address owned by a scalar.
+    if let Some(pin) = child.and_then(|child| child.address_pin(port)) {
+        return direct(pin.name.clone());
+    }
+    let alias = || child?.pins.renamed_input(port).map(str::to_owned);
+    if category == ArgCategory::Mmap {
+        return direct(alias().unwrap_or(fallback));
+    }
+    (port, has_master.then(alias).flatten())
 }
 
 // A child may omit EoT or expose the alignment above it. Only payload

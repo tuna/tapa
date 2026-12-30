@@ -77,6 +77,8 @@ pub struct MMapSlave<'g> {
     pub threads: u32,
     /// Read and write ID widths presented by this child.
     pub id_widths: [u32; 2],
+    /// Declared physical pins in compact protocol order.
+    pub(crate) declared: u64,
 }
 
 impl MMapSlave<'_> {
@@ -168,8 +170,8 @@ impl<'g> MMapConnection<'g> {
 }
 
 type MmapPlans<'g> = BTreeMap<&'g str, Connections<'g>>;
-/// Parent-facing ID width, outstanding threads and physical data width.
-type MmapSummary = ([u32; 2], u32, Option<u32>);
+/// Parent-facing ID widths, outstanding threads, physical data width and declared pins.
+type MmapSummary = ([u32; 2], u32, Option<u32>, u64);
 
 impl<'g> crate::state::Interfaces<'g> {
     /// Child memory arguments keyed by their logical parent argument.
@@ -218,7 +220,7 @@ impl<'g> crate::state::Interfaces<'g> {
             let binding = self.declarations.binding(task_name, raw);
             let child_task_name = invocation.0;
             let key = (child_task_name, child_port_name);
-            let (id_widths, child_threads, child_bus_width) = match summaries.entry(key) {
+            let (id_widths, child_threads, child_bus_width, declared) = match summaries.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => *entry.insert(self.child_mmap_summary(key, done)?),
             };
@@ -249,6 +251,7 @@ impl<'g> crate::state::Interfaces<'g> {
                 first: conn.slave_count,
                 threads: child_threads,
                 id_widths,
+                declared,
             };
             let count = lane_count(slave.channels());
             let Some(end) = slave.first.checked_add(count) else {
@@ -295,15 +298,23 @@ impl<'g> crate::state::Interfaces<'g> {
                 (conn.id_width, conn.parent_threads(), Some(conn.bus_width))
             });
         let Some(pins) = self.get(child) else {
-            return Ok(([nested_id_width; 2], threads, bus_width));
+            return Ok(([nested_id_width; 2], threads, bus_width, 0));
         };
         let interface = pins.controls.memory(port);
         let master = pins.pins.memory(&interface);
         let invalid =
             |detail| CodegenError::InvalidMmapConnection(format!("child `{child}`: {detail}"));
         let mut widths = tapa_protocol::AxiWidths::default();
-        for (entry, pin) in crate::m_axi::declared_axi(pins, master) {
-            let Some((pin, bits)) = pin else { continue };
+        let mut probe = crate::m_axi::master_pin(master, "");
+        let len = probe.len();
+        let mut declared = 0;
+        for (bit, entry) in crate::m_axi::compact_pins() {
+            probe.truncate(len);
+            probe.push_str(entry.suffix);
+            let Some((pin, bits)) = pins.bus_pin(&probe) else {
+                continue;
+            };
+            declared |= bit;
             let name = &pin.name;
             // A generated upper interface supplies its own widths below.
             pin.check_axi(entry, bits.filter(|_| upper.is_none()))
@@ -324,7 +335,7 @@ impl<'g> crate::state::Interfaces<'g> {
             .ids
             .map(|bits| nested_id_width.max(bits.unwrap_or(1)));
         let width = widths.data_width().map_err(invalid)?;
-        Ok((id_widths, threads, bus_width.or(width)))
+        Ok((id_widths, threads, bus_width.or(width), declared))
     }
 }
 

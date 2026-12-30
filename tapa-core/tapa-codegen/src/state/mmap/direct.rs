@@ -9,7 +9,7 @@ use tapa_ir::task::TaskLevel;
 use tapa_ir::{AxiBus, AxiEndpoint};
 
 use crate::error::CodegenError;
-use crate::passes::async_mmap::{Bridge, MmapPins};
+use crate::passes::async_mmap::{mmap_offset, Bridge};
 use crate::state::mmap::{Connections, MMapConnection};
 
 impl crate::state::Interfaces<'_> {
@@ -54,10 +54,10 @@ impl crate::state::Interfaces<'_> {
                 connection.slave_count
             ));
         };
-        let slave = slave.binding;
-        let (child, index, call) = slave.invocation;
+        let binding = slave.binding;
+        let (child, index, call) = binding.invocation;
         let instance = call.canonical_name(child, index);
-        let parent = slave
+        let parent = binding
             .direct_mmap(&instance)
             .map_err(|e| format!("is invalid: {e}"))?;
         let task = self
@@ -70,44 +70,44 @@ impl crate::state::Interfaces<'_> {
                 "reaches upper-level child task `{child}`; catalog a flattened design"
             ));
         }
-        let port = slave.port_name;
-        let category = slave.argument.cat;
+        let port = binding.port_name;
+        let category = binding.argument.cat;
         let ports = self
             .get(child)
             .ok_or_else(|| format!("has no RTL module attached for child task `{child}`"))?;
         let data_width = connection.bus_width;
         let child_port = ports.controls.memory(port);
-        let (child_port, pins) = MmapPins::resolve(Some(ports), &child_port, category);
+        let (child_port, offset) =
+            mmap_offset(Some(ports), &child_port, category, slave.declared != 0);
         let endpoint = AxiEndpoint {
             instance: instance.into_owned(),
             port: port.to_owned(),
             top_port: parent.name.clone(),
         };
-        match pins {
-            MmapPins::Direct(_) | MmapPins::Partial(_) => {
-                // The connection plan checked each declared pin. Independent
-                // pipelines also need the complete compact interface.
-                if let Some((entry, _)) =
-                    crate::m_axi::declared_axi(ports, child_port).find(|(_, pin)| pin.is_none())
-                {
-                    let pin = crate::m_axi::master_pin(child_port, entry.suffix);
-                    return Err(format!(
-                        "is missing required child RTL port `{child}.{pin}`"
-                    ));
-                }
-                AxiBus::compact(endpoint, data_width, connection.id_width)
+        let bus = if offset.is_some() || slave.declared != 0 {
+            // The connection plan checked each declared pin. Independent
+            // pipelines also need the complete compact interface.
+            if let Some((_, entry)) =
+                crate::m_axi::compact_pins().find(|(bit, _)| slave.declared & bit == 0)
+            {
+                let pin = crate::m_axi::master_pin(child_port, entry.suffix);
+                return Err(format!(
+                    "is missing required child RTL port `{child}.{pin}`"
+                ));
             }
-            MmapPins::Fifo => {
-                let bridge = Bridge::from_fifo(ports, child_port, data_width, None)
-                    .map_err(|e| format!("is invalid: {e}"))?
-                    .ok_or_else(|| format!(
-                        "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
-                    ))?;
-                let bus = crate::state::ModulePorts::memory(self.get(task_name), &parent.name);
-                AxiBus::bridge(endpoint, bridge.data_width, bridge.active, &bus)
-            }
-        }
-            .map_err(|detail| format!("has {detail}"))
+            AxiBus::compact(endpoint, data_width, connection.id_width)
+        } else {
+            let Some(bridge) = Bridge::from_fifo(ports, child_port, data_width, None)
+                .map_err(|e| format!("is invalid: {e}"))?
+            else {
+                return Err(format!(
+                    "has async mmap child `{child}.{port}` with neither FIFO-style async ports nor a compact M-AXI interface"
+                ));
+            };
+            let bus = crate::state::ModulePorts::memory(self.get(task_name), &parent.name);
+            AxiBus::bridge(endpoint, bridge.data_width, bridge.active, &bus)
+        };
+        bus.map_err(|detail| format!("has {detail}"))
     }
 }
 
