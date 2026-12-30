@@ -17,8 +17,12 @@ namespace tapa::cc {
 // The local declaration supplies type spelling and source locations.
 // Its graph port is identified by position even across translation units.
 struct PortContext : PortDecl {
-  // One graph name, or a contiguous slice of the shell's expanded lanes.
-  llvm::ArrayRef<std::string> names;
+  // Only expanded ports own generated lane names.
+  std::vector<std::string> lanes;
+  llvm::ArrayRef<std::string> Names() const {
+    if (lanes.empty()) return formal.name;
+    return lanes;
+  }
 };
 
 enum class PragmaRegion { kFunction, kLoop, kStatement };
@@ -28,10 +32,6 @@ enum class PragmaRegion { kFunction, kLoop, kStatement };
 class Backend {
  public:
   explicit Backend(const TaskDecl& task);
-  // Port views must move together with the vector that owns their strings.
-  Backend(Backend&&) = default;
-  Backend(const Backend&) = delete;
-
   void EmitPortPreamble(unsigned index, CodeSink& out) const;
   std::string GenerateWrapper() const;
 
@@ -45,7 +45,6 @@ class Backend {
   void RewriteAieTask(EditSink& edits) const;
 
   const TaskDecl task_;
-  std::vector<std::string> lanes_;
   std::vector<PortContext> ports_;
   struct Ring {
     std::string base, host, kernel, shape;

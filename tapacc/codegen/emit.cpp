@@ -9,7 +9,7 @@
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/TokenKinds.h"
 #include "edit_sink.h"
-#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include "conventions.h"
@@ -101,7 +101,7 @@ void EmitDummyStreamRW(const PortContext& port, CodeSink& out, bool qdma) {
                 : "::std::remove_reference_t<" + ElementTypeAtSite(port) + ">";
   }
   for (uint32_t lane = 0; lane < formal.channels; ++lane) {
-    const auto n = qdma ? port.names[lane] : formal.NameAt(lane);
+    const auto n = qdma ? port.Names()[lane] : formal.NameAt(lane);
     if (IsInputStream(kind)) {
       out.Line("void(", n, ".read());");
       if (!qdma) out.Line("void(", n, ".peek(nullptr));");
@@ -117,79 +117,65 @@ Backend::Backend(const TaskDecl& task) : task_(task) {
   // A forward declaration has local names and only a PL shell needs edits.
   const bool local = !task.invoker && !task.def->isThisDeclarationADefinition();
   if (local && (!task.IsUpper() || task.target != SynthTarget::HLS)) return;
-  const auto expands = [&](const Port& port) {
-    return port.HasBaseAddress() ||
-           (task.signature.host_kernel && IsStreamArrayPort(port.kind));
-  };
-  size_t lanes = 0, rings = 0;
+  size_t rings = 0;
   ports_.reserve(task.def->getNumParams());
   for (const auto* param : task.def->parameters()) {
     if (task.Omits(param)) continue;
     const auto& formal = task.signature.Parameter(param);
     ports_.push_back({{param, formal, task.invoker}, {}});
-    if (!task.IsUpper() || !expands(formal)) {
-      ports_.back().names = formal.name;
-      continue;
-    }
-    lanes += formal.channels;
+    if (!task.IsUpper()) continue;
+    if (formal.HasBaseAddress() ||
+        (task.signature.host_kernel && IsStreamArrayPort(formal.kind)))
+      ports_.back().lanes.resize(formal.channels);
     if (formal.ring) rings += formal.channels;
   }
-  if (!lanes) return;
-  lanes_.resize(lanes);
-  rings_.reserve(rings);
-  const auto name_of = [local](const PortContext& p) -> llvm::StringRef {
-    return local ? p.param->getName() : llvm::StringRef(p.formal.name);
-  };
-  llvm::StringMap<const Port*> declared;
-  for (const auto& port : ports_) {
-    const auto name = name_of(port);
-    if (!name.empty()) declared.try_emplace(name, &port.formal);
+  if (llvm::all_of(ports_, [](const auto& port) { return port.lanes.empty(); }))
+    return;
+
+  // Both spellings and port records stay fixed while we name the lanes.
+  llvm::SmallDenseMap<llvm::StringRef, PortContext*, 16> declared(
+      ports_.size());
+  for (auto& port : ports_) {
+    const auto name =
+        local ? port.param->getName() : llvm::StringRef(port.formal.name);
+    if (name.empty()) continue;
+    declared.try_emplace(name, &port);
+    for (auto [i, base] : llvm::enumerate(port.lanes))
+      base = port.formal.IsArray() ? ArrayElemName(name, i) : name.str();
   }
 
   // Controls compete only with parameters that remain in the signature.
   // AXIS lanes and address aliases must avoid all declared names.
   const auto claim = [&](std::string name, bool all = false) {
     while (const auto* param = declared.lookup(name)) {
-      if (!all && expands(*param)) break;
+      if (!all && !param->lanes.empty()) break;
       name += "_tapa";
     }
     return name;
   };
-  // Keep the numbered channels of each group together. A direct memory
-  // may be named exactly like one of them. No generated lane ends in
-  // _tapa, so only declared names can occupy a candidate alias.
-  const auto address = [&](llvm::StringRef name) {
-    const auto [group, index] = name.rsplit('_');
-    const auto* array = declared.lookup(group);
-    uint32_t lane;
-    if (array && array->HasBaseAddress() && array->IsArray() &&
-        !index.getAsInteger(10, lane) && lane < array->channels &&
-        index == std::to_string(lane)) {
-      return claim(name.str() + "_tapa", true);
+
+  // Keep the numbered addresses of each group together. A direct
+  // memory named like one of the generated lanes takes an alias.
+  for (const auto& port : ports_) {
+    if (!port.formal.IsArray() || !port.formal.HasBaseAddress()) continue;
+    for (const auto& name : port.lanes) {
+      auto* direct = declared.lookup(name);
+      if (direct && !direct->formal.IsArray() &&
+          direct->formal.HasBaseAddress())
+        direct->lanes.front() = claim(name + "_tapa", true);
     }
-    return name.str();
-  };
-  llvm::MutableArrayRef<std::string> remaining(lanes_);
+  }
+  rings_.reserve(rings);
   for (auto& port : ports_) {
-    const auto& formal = port.formal;
-    if (!expands(formal)) continue;
-    auto names = remaining.take_front(formal.channels);
-    remaining = remaining.drop_front(formal.channels);
-    port.names = names;
-    const auto first = rings_.size();
-    if (formal.ring) rings_.resize(first + formal.channels);
-    const auto name = name_of(port);
-    // Preserve the arity of unnamed parameters on forward declarations.
-    if (name.empty()) continue;
-    for (uint32_t i = 0; i < formal.channels; ++i) {
-      const auto base =
-          formal.IsArray() ? ArrayElemName(name, i) : address(name);
-      names[i] =
-          formal.HasBaseAddress() ? claim(OffsetName(base)) : claim(base, true);
-      if (formal.ring)
-        rings_[first + i] = {base, claim(RingHostFramesName(base)),
-                             claim(RingKernelFramesName(base)),
-                             claim(RingShapeName(base))};
+    for (auto& name : port.lanes) {
+      // Preserve all unnamed parameters on forward declarations.
+      auto* ring = port.formal.ring ? &rings_.emplace_back() : nullptr;
+      if (name.empty()) continue;
+      if (ring)
+        *ring = {name, claim(RingHostFramesName(name)),
+                 claim(RingKernelFramesName(name)), claim(RingShapeName(name))};
+      name = port.formal.HasBaseAddress() ? claim(OffsetName(name))
+                                          : claim(std::move(name), true);
     }
   }
 }

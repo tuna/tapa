@@ -151,13 +151,13 @@ void Backend::EmitPortPreamble(unsigned index, CodeSink& out) const {
           p.param->getType().getNonReferenceType().isConstQualified());
   } else if (host && port.ring) {
     // Emit each base address now and its counters after the last port.
-    for (const auto& control : p.names) {
+    for (const auto& control : p.Names()) {
       EmitControl(control, out, host);
       EmitDummyRead(control, out);
     }
   } else if (IsStreamInterface(port.kind)) {
     if (host) {
-      for (const auto& name : p.names)
+      for (const auto& name : p.Names())
         out.Pragma({"HLS interface axis port =", name});
     } else {
       EmitStreamFifos(port, out);
@@ -165,10 +165,10 @@ void Backend::EmitPortPreamble(unsigned index, CodeSink& out) const {
     if (task_.IsUpper()) EmitDummyStreamRW(p, out, host);
   } else if (task_.IsUpper()) {
     // Scalars and memory addresses share the shell's control interface.
-    for (const auto& control : p.names) EmitControl(control, out, host);
+    for (const auto& control : p.Names()) EmitControl(control, out, host);
     const bool is_const =
         !IsMmapArray(port.kind) && p.param->getType().isConstQualified();
-    for (const auto& control : p.names) EmitDummyRead(control, out, is_const);
+    for (const auto& control : p.Names()) EmitDummyRead(control, out, is_const);
   } else if (IsAsyncMmap(port.kind)) {
     EmitStreamFifos(port, out);
   } else if (IsMmapArray(port.kind)) {
@@ -191,7 +191,8 @@ std::string Backend::GenerateWrapper() const {
     EmitPortPreamble(index, sink);
     const auto& formal = port.formal;
     if (task_.IsUpper() && IsMmapInterface(formal.kind)) {
-      for (const auto& name : port.names) params.push_back("uint64_t " + name);
+      for (const auto& name : port.Names())
+        params.push_back("uint64_t " + name);
     } else {
       const auto frame =
           task.IsAieKernel() ? formal.FrameAttribute() : std::nullopt;
@@ -253,14 +254,14 @@ void Backend::RewriteSignature(EditSink& edits,
       // excludes leading qualifiers on the view.
       if (!formal.HasBaseAddress()) range.setBegin(param->getBeginLoc());
       edits.ReplaceText(range, type);
-      if (formal.HasBaseAddress() && !port.names.front().empty())
-        edits.ReplaceText(param->getLocation(), port.names.front());
+      if (formal.HasBaseAddress() && !port.Names().front().empty())
+        edits.ReplaceText(param->getLocation(), port.Names().front());
       continue;
     }
     // The host passes one argument per lane. An HLS array of AXIS streams
     // can fail synthesis, so give each lane its own named parameter.
     std::string text;
-    for (const auto& name : port.names) {
+    for (const auto& name : port.Names()) {
       if (!text.empty()) text += ", ";
       text += type + named(name);
     }
@@ -473,7 +474,7 @@ void Backend::EmitShellPragmas(CodeSink& out) const {
   if (task_.target != SynthTarget::HLS || !task_.IsUpper()) return;
   for (const auto& port : ports_) {
     for (const auto* attr : port.param->attrs()) {
-      for (const auto& control : port.names) {
+      for (const auto& control : port.Names()) {
         const auto pragma = FormatDeclPragma(*attr, control);
         if (!pragma.empty()) out.Pragma({pragma});
       }
