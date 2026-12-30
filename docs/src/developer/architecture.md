@@ -1993,8 +1993,10 @@ the enclosing tasks. `ArgSource::Name` selects a top-level runtime
 parameter. ADF names each use `rtp_<argument>_<kernel>_<input>`.
 XRT reads the argument index to select the value. The kernel's position
 in the partition and its ADF input index distinguish repeated uses of
-that argument. All three indices start at zero. The runtime writes
-`rtp.txt` in the order the simulator entry point reads host arguments.
+that argument. All three indices start at zero. The ADF template uses
+this address in port declarations, connections and simulation updates.
+The drain flag has its own ADF input and no scalar argument. The runtime
+writes `rtp.txt` in the order the simulator entry point reads host arguments.
 `ArgSource::Literal` supplies the converted bits in the generated wrapper.
 
 #### Mixed PL and AI Engine partitions

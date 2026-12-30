@@ -88,12 +88,14 @@ pub struct GraphSources {
 pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<GraphSources> {
     let mut graph = AdfGraph {
         connections: Vec::with_capacity(partition.streams.len()),
+        pins: Vec::new(),
         options,
         run_forever: partition.run_forever,
         freq: options
             .plio_mhz
             .map(|mhz| format!(", {mhz}"))
             .unwrap_or_default(),
+        feed: false,
         drain: false,
         kernels: Vec::with_capacity(partition.kernels.len()),
         runtime_parameters: Vec::new(),
@@ -105,7 +107,10 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
                 stream.name
             )));
         }
-        graph.drain |= matches!(stream.kind, AieStreamKind::Gmio { input: false });
+        if let AieStreamKind::Gmio { input } = stream.kind {
+            graph.feed |= input;
+            graph.drain |= !input;
+        }
         graph.connections.push(Connection {
             stream,
             producer: None,
@@ -115,9 +120,8 @@ pub fn render_graph(partition: &AiePartition, options: &GraphOptions) -> Result<
         });
     }
 
-    let mut cpp = String::with_capacity(AdfGraph::SIZE_HINT);
     let error = |e: askama::Error| XilinxError::Template(e.to_string());
-    graph.as_header().render_into(&mut cpp).map_err(error)?;
+    let mut cpp = graph.as_header().render().map_err(error)?;
     let mut files = BTreeMap::new();
     // Reuse the invocation buffer across kernels.
     let mut invoke = String::new();
@@ -204,13 +208,11 @@ const GMIO_MBPS: u32 = 1000;
 #[derive(Default)]
 struct KernelPorts<'a> {
     function: String,
-    /// Graph inputs in declaration order, with ADF port index and PL placement.
-    /// Only the unpinned int32 drain flag has no runtime scalar type.
-    parameters: Vec<(Box<str>, usize, Option<&'static str>)>,
+    /// PL scalar argument, ADF input and wire type. Only the drain flag
+    /// has no scalar argument to read or pin.
+    parameters: Vec<(Option<u32>, usize, &'static str)>,
     /// Each output frame count gets the next ADF inout port.
     counts: Vec<&'a str>,
-    /// Only external frame buffers can be pinned to their kernel.
-    pins: Vec<Pin<'a>>,
 }
 
 /// Number arguments by declaration order to avoid name collisions, and
@@ -227,10 +229,10 @@ struct Wrapper<'a, 'g> {
 }
 
 impl<'a> Wrapper<'a, '_> {
-    fn rtp(&mut self, rtp: String, ty: Option<&'static str>, what: &str) -> &str {
-        self.ports.parameters.push((rtp.into(), self.inputs, ty));
+    fn rtp(&mut self, arg: Option<u32>, ty: &'static str, what: &str) -> &str {
+        self.ports.parameters.push((arg, self.inputs, ty));
         self.inputs += 1;
-        self.push(ty.unwrap_or("int32"), what)
+        self.push(ty, what)
     }
 
     /// Borrow the parameter name from its declaration for the call site.
@@ -277,7 +279,7 @@ impl<'a> Wrapper<'a, '_> {
             && words.is_some()
             && !matches!(connection.stream.kind, AieStreamKind::Net { .. })
         {
-            self.ports.pins.push(port);
+            graph.pins.push(port);
         }
         connection.bind(port, words.is_some())?;
         let channel = connection.stream;
@@ -302,7 +304,7 @@ impl<'a> Wrapper<'a, '_> {
         // Every output GMIO leaves a transfer posted. On the host's drain
         // run, skip the task and release one frame to retire each transfer.
         if self.graph.drain {
-            let drain = self.rtp(format!("drain_{}", kernel.name), None, "drain");
+            let drain = self.rtp(None, "int32", "drain");
             let _ = writeln!(
                 prelude,
                 "  if ({drain} != 0) {{\n{release}    return;\n  }}"
@@ -426,8 +428,8 @@ impl<'a> Wrapper<'a, '_> {
                 } => match value {
                     ArgSource::Name(arg) => {
                         let ty = rtp_type(ctype, *width)?;
-                        let rtp = self.graph.scalar_name(&kernel.name, arg, self.inputs)?;
-                        invoke.push_str(self.rtp(rtp, Some(ty), &name));
+                        let index = self.graph.scalar_index(&kernel.name, arg)?;
+                        invoke.push_str(self.rtp(Some(index), ty, &name));
                     }
                     ArgSource::Literal(value) => {
                         let _ = write!(invoke, "tapa::aie::bits{{{:#x}ULL}}", value.value);
@@ -519,6 +521,9 @@ struct AdfGraph<'s> {
     run_forever: bool,
     freq: String,
     connections: Vec<Connection<'s>>,
+    /// Only external frame buffers can be pinned to their kernels.
+    pins: Vec<Pin<'s>>,
+    feed: bool,
     drain: bool,
     kernels: Vec<(&'s AieKernel, KernelPorts<'s>)>,
     /// The simulation entry point writes each runtime parameter in graph order.
@@ -526,9 +531,7 @@ struct AdfGraph<'s> {
 }
 
 impl AdfGraph<'_> {
-    /// XRT reads the leading argument index. Kernel order and the ADF
-    /// input index distinguish every use, including repeated arguments.
-    fn scalar_name(&mut self, kernel: &str, arg: &str, input: usize) -> Result<String> {
+    fn scalar_index(&mut self, kernel: &str, arg: &str) -> Result<u32> {
         let Some(&index) = self.options.rtp_args.get(arg) else {
             return Err(XilinxError::AieGraph(format!(
                 "the AI Engine kernel `{kernel}` reads `{arg}`, which is not a scalar argument \
@@ -541,14 +544,7 @@ impl AdfGraph<'_> {
                 name: arg.to_owned(),
             });
         }
-        Ok(format!("rtp_{index}_{}_{input}", self.kernels.len()))
-    }
-
-    fn scalar_inputs(&self) -> impl Iterator<Item = (&str, &'static str)> {
-        self.kernels
-            .iter()
-            .flat_map(|(_, ports)| &ports.parameters)
-            .filter_map(|(name, _, ty)| ty.map(|ty| (name.as_ref(), ty)))
+        Ok(index)
     }
 
     /// GMIO name, direction and transfer size in declaration order.
@@ -558,10 +554,6 @@ impl AdfGraph<'_> {
             let input = matches!(channel.stream.kind, AieStreamKind::Gmio { input: true });
             Some((channel.stream.name.as_str(), input, words))
         })
-    }
-
-    fn has_gmio_input(&self) -> bool {
-        self.gmios().any(|(_, input, _)| input)
     }
 
     /// A PLIO streams one beat at a time. A GMIO transfers whole frames.

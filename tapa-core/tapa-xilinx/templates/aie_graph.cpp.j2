@@ -2,13 +2,19 @@
 #include <adf.h>
 #include <tapa/aie/frame.h>
 
-{% endblock %}{% block body %}
+{% endblock %}
+{% macro parameter_name(arg, k, ordinal, input) -%}
+  {%- if let Some(i) = arg -%}rtp_{{ i }}_{{ ordinal }}_{{ input }}
+  {%- else -%}drain_{{ k }}
+  {%- endif -%}
+{% endmacro %}
+{% block body %}
 class TapaAieGraph : public adf::graph {
  public:
-{%- for (kernel, ports) in kernels %}
+{%- for (ordinal, (kernel, ports)) in kernels.iter().enumerate() %}
   adf::kernel k_{{ kernel.name }};
-{%- for (name, _, _) in ports.parameters %}
-  adf::port<adf::input> {{ name }};
+{%- for (arg, input, _) in ports.parameters %}
+  adf::port<adf::input> {{ parameter_name(arg, kernel.name, ordinal, input) }};
 {%- endfor %}
 {%- for name in ports.counts %}
   adf::port<adf::inout> frames_{{ name }};
@@ -30,7 +36,7 @@ class TapaAieGraph : public adf::graph {
 {%- endfor %}
 
   TapaAieGraph() {
-{%- for (kernel, ports) in kernels %}
+{%- for (ordinal, (kernel, ports)) in kernels.iter().enumerate() %}
 {%- let k = kernel.name %}
     k_{{ k }} = adf::kernel::create({{ ports.function }});
     adf::source(k_{{ k }}) = "kernels/{{ k }}.cc";
@@ -41,9 +47,9 @@ class TapaAieGraph : public adf::graph {
 {%- if let Some(stack) = kernel.stack_bytes.map(self::stack_size) %}
     adf::stack_size(k_{{ k }}) = {{ stack }};
 {%- endif %}
-{%- for (name, input, ty) in ports.parameters %}
-    adf::connect<adf::parameter>({{ name }}, adf::async(k_{{ k }}.in[{{ input }}]));
-{%- if options.pl_control && ty.is_some() %}
+{%- for (arg, input, _) in ports.parameters %}
+    adf::connect<adf::parameter>({{ parameter_name(arg, k, ordinal, input) }}, adf::async(k_{{ k }}.in[{{ input }}]));
+{%- if options.pl_control && arg.is_some() %}
     adf::single_buffer(k_{{ k }}.in[{{ input }}]);
     adf::location<adf::buffer>(k_{{ k }}.in[{{ input }}]) = adf::location<adf::kernel>(k_{{ k }});
 {%- endif %}
@@ -88,10 +94,8 @@ class TapaAieGraph : public adf::graph {
 {%- endif %}
 {%- endif %}
 {%- endfor %}
-{%- for (kernel, ports) in kernels %}
-{%- for port in ports.pins %}
-    adf::location<adf::buffer>({{ port }}) = adf::location<adf::kernel>(k_{{ kernel.name }});
-{%- endfor %}
+{%- for port in pins %}
+    adf::location<adf::buffer>({{ port }}) = adf::location<adf::kernel>(k_{{ port.2 }});
 {%- endfor %}
   }
 };
@@ -105,7 +109,6 @@ TapaAieGraph {{ graph }};
 #include <cstdint>
 #include <cstring>
 #include <fstream>
-{%- let feed = self.has_gmio_input() %}
 {%- let transfer = !run_forever && (feed || drain) %}
 {%- if transfer %}
 #include <atomic>
@@ -244,8 +247,10 @@ int main() {
   {{ graph }}.update({{ graph }}.drain_{{ kernel.name }}, 0);
 {%- endfor %}
 {%- endif %}
-{%- for (rtp, ty) in self.scalar_inputs() %}
-  {{ graph }}.update({{ graph }}.{{ rtp }}, tapa_scalar<{{ ty }}>(rtp));
+{%- for (ordinal, (kernel, ports)) in kernels.iter().enumerate() %}
+{%- for (arg, input, ty) in ports.parameters if arg.is_some() %}
+  {{ graph }}.update({{ graph }}.{{ parameter_name(arg, kernel.name, ordinal, input) }}, tapa_scalar<{{ ty }}>(rtp));
+{%- endfor %}
 {%- endfor %}
 {%- if run_forever %}
   {{ graph }}.run();
