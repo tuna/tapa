@@ -2313,7 +2313,7 @@ pub unsafe fn tapa_ir::graph::TaskGraph::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for tapa_ir::graph::TaskGraph
 pub fn tapa_ir::graph::TaskGraph::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for tapa_ir::graph::TaskGraph where T: for<'de> serde_core::de::Deserialize<'de>
-pub const tapa_ir::graph::RING_SHAPE_SUFFIX: &str
+pub const tapa_ir::graph::RING_TYPE_PREFIX: &str
 pub const tapa_ir::graph::SCHEMA_VERSION: u32
 pub const tapa_ir::graph::SUPPORT_MODULES: &[&str]
 pub fn tapa_ir::graph::ring_count_plio(&str) -> alloc::string::String
@@ -2863,7 +2863,6 @@ pub fn tapa_ir::port::ControlNames<'a>::memory<'p>(&'p self, &'p str) -> alloc::
 pub fn tapa_ir::port::ControlNames<'a>::new(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::of_ports(&'a [tapa_ir::port::Port], tapa_ir::target::Target) -> Self
 pub fn tapa_ir::port::ControlNames<'a>::offset(&self, &str) -> alloc::string::String
-pub fn tapa_ir::port::ControlNames<'a>::remove(&mut self, &str)
 pub fn tapa_ir::port::ControlNames<'a>::ring_registers(&self, &str) -> [tapa_ir::graph::RingRegister; 3]
 impl<'a> core::default::Default for tapa_ir::port::ControlNames<'a>
 pub fn tapa_ir::port::ControlNames<'a>::default() -> tapa_ir::port::ControlNames<'a>

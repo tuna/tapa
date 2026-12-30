@@ -55,16 +55,15 @@ impl CosimRing {
     /// The rings of `spec`, each at its memory argument, with its registers
     /// at the offsets the control slave gives them.
     pub(super) fn of(spec: &KernelSpec) -> Result<Vec<Self>> {
-        // Only kernels with rings need to resolve register aliases in the XML.
-        let registers = std::cell::LazyCell::new(|| frt_cosim::metadata::ring_args(&spec.args));
-        spec.rings
-            .iter()
-            .map(|(id, ring)| {
-                let arg = crate::device::argument(&spec.args, *id)
-                    .ok_or_else(|| missing(&ring.port, "argument"))?;
-                let [host, kernel, _] = registers
-                    .get(id)
-                    .ok_or_else(|| missing(&ring.port, "appended control registers"))?;
+        let (_, registers) = frt_cosim::metadata::ring_args(&spec.args)?;
+        if registers.len() != spec.rings.len() {
+            return Err(FrtError::MetadataParse(
+                "kernel and graph disagree on frame rings".into(),
+            ));
+        }
+        spec.ring_ports()
+            .zip(registers)
+            .map(|((arg, ring), [host, kernel, _])| {
                 let offset = |arg: &ArgSpec| {
                     arg.decoded_offset()
                         .ok_or_else(|| missing(&arg.name, "control register"))

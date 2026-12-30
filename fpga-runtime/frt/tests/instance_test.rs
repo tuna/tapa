@@ -526,15 +526,12 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
     let (mut spec, _dir) =
         frt_cosim::metadata::load_spec(&make_manual_xo()).expect("load manual XO");
     // Enable the same live register access a frame ring uses.
-    spec.rings.push((
-        0,
-        tapa_ir::Ring {
-            port: "a".into(),
-            input: true,
-            frame: 1,
-            slots: 2,
-        },
-    ));
+    spec.rings.push(tapa_ir::Ring {
+        port: "a".into(),
+        input: true,
+        frame: 1,
+        slots: 2,
+    });
     let transfer = |xsim, offset| -> Result<(), String> {
         let mut ctx = CosimContext::new(&spec).expect("create cosim context");
         ctx.resize_buffer("a", 4).expect("resize mmap");
@@ -705,6 +702,7 @@ fn cosim_aligned_narrow_incr_bursts_use_requested_bytes_and_bus_lanes() {
         ArgKind::Mmap {
             data_width: 64,
             addr_width: 64,
+            ring: false,
         },
     );
     let mut spec = KernelSpec::new("narrow_axi_incr".into(), Mode::Hls, vec![arg]);

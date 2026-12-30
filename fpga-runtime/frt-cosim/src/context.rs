@@ -141,6 +141,7 @@ impl CosimContext {
             if let ArgKind::Mmap {
                 addr_width,
                 data_width,
+                ..
             } = arg.kind
             {
                 let name = arg.name.as_str();

@@ -132,13 +132,6 @@ impl HostBuffer {
     }
 }
 
-/// HLS emits consecutive IDs and Vitis XML may leave gaps. Both readers
-/// produce arguments in ID order, including after hiding ring registers.
-pub fn argument(args: &[ArgSpec], index: u32) -> Option<&ArgSpec> {
-    let pos = args.binary_search_by_key(&index, |arg| arg.id).ok()?;
-    args.get(pos)
-}
-
 /// A frame ring is physically memory but requires a stream binding.
 #[derive(Clone, Copy)]
 pub enum Port {

@@ -1,4 +1,4 @@
-use crate::device::{argument, Bindings, Device, HostBuffer, HostRing, Port, StreamVisitor};
+use crate::device::{Bindings, Device, HostBuffer, HostRing, Port, StreamVisitor};
 use crate::error::{FrtError, Result};
 use crate::instance::Simulator;
 use frt_cosim::context::CosimContext;
@@ -120,10 +120,8 @@ impl CosimDevice {
         // Several XML IDs may name the same physical segment, even on
         // different buses. Protect every alias of a ring from replacement.
         let mut names = HashMap::new();
-        for (at, &(id, _)) in spec.rings.iter().enumerate() {
-            if let Some(arg) = argument(&spec.args, id) {
-                names.insert(arg.name.as_str(), Port::Ring(at as u32));
-            }
+        for (at, (arg, _)) in spec.ring_ports().enumerate() {
+            names.insert(arg.name.as_str(), Port::Ring(at as u32));
         }
         Bindings::new(&spec.args, |arg, slots| {
             Ok(*names
@@ -492,21 +490,19 @@ impl Device for CosimDevice {
 
     fn visit_host_streams(&self, visit: &mut StreamVisitor<'_>) {
         // A PL top can use the same names for unrelated crossings.
-        let rings = if self.spec.ring_shell {
-            self.spec.rings.as_slice()
-        } else {
-            &[]
-        };
-        let mut plios = HashMap::with_capacity(rings.len());
-        for (arg, ring) in rings {
-            let binding = |count| HostRing {
-                arg: *arg,
-                count,
-                frame: ring.frame,
-            };
-            plios.insert(tapa_ir::ring_plio(&ring.port), binding(false));
-            if !ring.input {
-                plios.insert(tapa_ir::ring_count_plio(&ring.port), binding(true));
+        let mut plios = HashMap::new();
+        if self.spec.ring_shell {
+            plios.reserve(self.spec.rings.len());
+            for (arg, ring) in self.spec.ring_ports() {
+                let binding = |count| HostRing {
+                    arg: arg.id,
+                    count,
+                    frame: ring.frame,
+                };
+                plios.insert(tapa_ir::ring_plio(&ring.port), binding(false));
+                if !ring.input {
+                    plios.insert(tapa_ir::ring_count_plio(&ring.port), binding(true));
+                }
             }
         }
         for arg in &self.spec.args {
@@ -526,8 +522,8 @@ impl Device for CosimDevice {
             return Ok(());
         }
         match self.bindings.port(index) {
-            Some((_, Port::Ring(slot)))
-                if self.runner.is_some() && self.spec.rings[slot as usize].0 == index =>
+            Some((pos, Port::Ring(slot)))
+                if self.runner.is_some() && self.spec.args[pos].is_ring() =>
             {
                 self.rings[slot as usize].bind(shm_path);
                 return Ok(());
@@ -1016,15 +1012,16 @@ mod tests {
 
     fn output_ring() -> KernelSpec {
         let mut spec = KernelSpec::new("top".into(), Mode::Vitis, vec![buf0()]);
-        spec.rings.push((
-            0,
-            tapa_ir::Ring {
-                port: "buf0".into(),
-                input: false,
-                frame: 4,
-                slots: 2,
-            },
-        ));
+        let ArgKind::Mmap { ring, .. } = &mut spec.args[0].kind else {
+            unreachable!()
+        };
+        *ring = true;
+        spec.rings.push(tapa_ir::Ring {
+            port: "buf0".into(),
+            input: false,
+            frame: 4,
+            slots: 2,
+        });
         append_controls(&mut spec, "");
         spec
     }
@@ -1069,27 +1066,23 @@ mod tests {
         // Ordinary scalars can have all three names in a different order.
         spec.args[1].name = "buf0_kernel_frames".into();
         spec.args[2].name = "buf0_host_frames".into();
-        assert!(ring_args(&spec.args).is_empty());
+        ring_args(&spec.args).expect_err("reversed counters");
         assert!(CosimRing::of(spec).is_err());
 
         for arg in &mut spec.args {
             arg.register = frt_cosim::metadata::Register::Missing;
         }
         append_controls(spec, "_tapa");
-        let registers = ring_args(&spec.args);
-        assert_eq!(registers[&0].map(|arg| arg.id), [4, 5, 6]);
+        let (_, registers) = ring_args(&spec.args).unwrap();
+        assert_eq!(registers[0].each_ref().map(|arg| arg.id), [4, 5, 6]);
         CosimRing::of(spec).expect("use the generated counters");
 
-        // An ordinary mmap can be followed by precisely these scalars.
-        spec.args[0].host_type = "tapa::mmap<unsigned>".into();
-        assert!(ring_args(&spec.args).is_empty());
-        spec.args[0].host_type = "unsigned*".into();
         // A stream can also claim the natural shape name.
         spec.args[3] = stream32(3, "buf0_ring_shape", StreamDir::In, 2);
         CosimRing::of(spec).expect("stream forces the shape suffix");
         // Without the collisions a suffixed triple cannot identify a ring.
         spec.args.drain(1..4);
-        assert!(ring_args(&spec.args).is_empty());
+        ring_args(&spec.args).expect_err("unexpected suffix");
     }
 
     #[test]
@@ -1100,7 +1093,6 @@ mod tests {
         for arg in &mut spec.args {
             arg.id += 7;
         }
-        spec.rings[0].0 = 7;
         spec.args.insert(0, mmap(0, "buf0", 32));
         let mut dev = device(spec, 0.01);
         dev.set_stream_arg(0, "q")

@@ -276,6 +276,7 @@ fn missing_cosim_port_metadata_is_an_archive_error() {
 const PLAIN_MMAP: ArgKind = ArgKind::Mmap {
     data_width: 512,
     addr_width: 64,
+    ring: false,
 };
 const PLAIN_INPUT: ArgKind = ArgKind::Stream {
     width: 32,
@@ -304,6 +305,7 @@ fn stamped_metadata_propagates_across_fanout() {
     let bank = ArgKind::Mmap {
         data_width: 512,
         addr_width: 48,
+        ring: false,
     };
     let output = ArgKind::Stream {
         width: 32,
@@ -484,18 +486,27 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         );
         metadata::load_spec(&path).unwrap().0
     };
-    assert_eq!(load(&state, xml, "").rings, [(1, source.clone())]);
+    let spec = load(&state, xml, "");
+    assert_eq!(spec.ring_ports().next(), Some((&spec.args[1], &source)));
 
     // Moving Sink to the AI Engine lifts the FIFO onto the first alias.
     state.graph.tasks.get_mut("Sink").unwrap().synth = SynthTarget::Aie;
     let xml = r#"<kernel name="vadd">
         <arg id="0" name="a_0" addressQualifier="1" dataWidth="32"/>
-        <arg id="1" name="a_0_tapa_tapa" addressQualifier="1" dataWidth="32"/>
+        <arg id="1" name="a_0_tapa_tapa" addressQualifier="1" type="tapa::stream&lt;int&gt;" dataWidth="32"/>
         <arg id="2" name="a_0_tapa" addressQualifier="4" dataWidth="32"/>
         <arg id="3" name="a_0_tapa_tapa_host_frames" addressQualifier="0" size="0x4"/>
         <arg id="4" name="a_0_tapa_tapa_kernel_frames" addressQualifier="0" size="0x4"/>
         <arg id="5" name="a_0_tapa_tapa_ring_shape" addressQualifier="0" size="0x8"/>
     </kernel>"#;
+    // XRT sees just the XML. A pointer with these same control names is
+    // still ordinary memory, even when its element type spells a stream.
+    let controls = |xml| {
+        let kernel = metadata::kernel_xml::parse(xml).unwrap();
+        metadata::ring_args(&kernel.args).unwrap().1.len()
+    };
+    assert_eq!(controls(xml), 1);
+    assert_eq!(controls(&xml.replace("&gt;", "&gt;*")), 0);
     let spec = load(
         &state,
         xml,
@@ -506,7 +517,7 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
                    ADDR_A_0_TAPA_RING_SHAPE_DATA_0 = 7'h40;
         endmodule",
     );
-    assert_eq!(spec.rings, [(1, source)]);
+    assert_eq!(spec.ring_ports().next(), Some((&spec.args[1], &source)));
     assert!(!spec.ring_shell);
     let [HostTask::Inline { .. }, HostTask::Pl { .. }, HostTask::Aie { streams, .. }] =
         spec.host_tasks.as_slice()
@@ -516,7 +527,9 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
     assert_eq!(streams, &[Some("a_0_tapa".into())]);
     assert_eq!(spec.args[1].decoded_offset(), Some(0x1c));
     assert_eq!(
-        metadata::ring_args(&spec.args)[&1].map(metadata::ArgSpec::decoded_offset),
+        metadata::ring_args(&spec.args).unwrap().1[0]
+            .each_ref()
+            .map(metadata::ArgSpec::decoded_offset),
         [Some(0x28), Some(0x30), Some(0x40)]
     );
 }

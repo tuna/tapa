@@ -46,6 +46,7 @@ pub fn spec_from_task_graph(graph: &TaskGraph) -> Result<KernelSpec> {
             ArgCategory::Mmap | ArgCategory::AsyncMmap => ArgKind::Mmap {
                 data_width: width,
                 addr_width: required_cosim_metadata(port.mmap_addr_width, port, "mmap_addr_width")?,
+                ring: false,
             },
             ArgCategory::Istream
             | ArgCategory::Ostream

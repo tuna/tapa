@@ -5,10 +5,8 @@ pub mod zip_pkg;
 use crate::error::{CosimError, Result};
 pub use frt_shm::config::StreamDir;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use tapa_ir::graph::RING_SHAPE_SUFFIX;
 use tapa_ir::port::ControlNames;
 use tapa_ir::work_state::{WorkState, FILE_NAME};
 
@@ -39,6 +37,8 @@ pub enum ArgKind {
     Mmap {
         data_width: u32,
         addr_width: u32,
+        /// Vitis identifies an argument carried by a frame ring.
+        ring: bool,
     },
     Stream {
         width: u32,
@@ -63,8 +63,6 @@ pub struct ArgSpec {
     /// Physical interface fixed by kernel.xml, an upper task or custom RTL.
     /// The logical name still identifies the host buffer or stream queue.
     pub port: Option<String>,
-    /// C type from kernel.xml, distinguishing typed user memory from a ring.
-    pub host_type: String,
     pub register: Register,
 }
 
@@ -76,9 +74,13 @@ impl ArgSpec {
             name,
             kind,
             port: None,
-            host_type: String::new(),
             register: Register::Missing,
         }
+    }
+
+    /// A Vitis stream carried in device memory.
+    pub fn is_ring(&self) -> bool {
+        matches!(self.kind, ArgKind::Mmap { ring: true, .. })
     }
 
     pub fn decoded_offset(&self) -> Option<u32> {
@@ -129,54 +131,36 @@ pub(crate) fn check_arg_ids(args: &[ArgSpec]) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the XML names referenced by generated ports and registers.
-/// Preserve the first argument in ID order when a name is repeated.
-pub fn args_by_name<'a>(
-    args: impl IntoIterator<Item = &'a ArgSpec>,
-) -> HashMap<&'a str, &'a ArgSpec> {
-    let mut by_name = HashMap::new();
-    for arg in args {
-        by_name.entry(arg.name.as_str()).or_insert(arg);
-    }
-    by_name
-}
-
-/// The three control registers of each frame ring, keyed by memory argument ID.
+/// Split an ID-ordered signature into user arguments and the register
+/// triples (two counters and a shape) in ring argument order.
 ///
-/// TAPA appends a triple per ring after all user arguments. Verify each triple
-/// against the earlier names before accepting an escaped spelling. The
-/// matched registers form a contiguous suffix in argument ID order.
-pub fn ring_args(args: &[ArgSpec]) -> HashMap<u32, [&ArgSpec; 3]> {
-    if !args.iter().any(|arg| arg.name.ends_with(RING_SHAPE_SUFFIX)) {
-        return HashMap::new();
+/// Check the exact names and widths against the visible argument names
+/// before hiding any registers from XRT or starting a cosimulation pump.
+pub fn ring_args(args: &[ArgSpec]) -> Result<(&[ArgSpec], &[[ArgSpec; 3]])> {
+    let rings = args.iter().filter(|a| a.is_ring());
+    let count = rings.clone().count();
+    if count == 0 {
+        return Ok((args, &[]));
     }
-    // A typed user mmap keeps its arguments even when they have the
-    // names and widths of ring controls. Rings use pointer types.
-    let mut owners = args.iter().rev().filter(|arg| {
-        matches!(arg.kind, ArgKind::Mmap { .. })
-            && !(arg.host_type.starts_with("tapa::mmap<") && arg.host_type.ends_with('>'))
-    });
-    let mut rings = HashMap::new();
-    let first = args_by_name(args);
-    let mut names = ControlNames::new(first.keys().copied());
-    for registers in args.as_rchunks::<3>().1.iter().rev() {
-        // Keep an earlier claimant in a foreign XML file with repeated names.
-        for reg in registers {
-            if first.get(reg.name.as_str()) == Some(&reg) {
-                names.remove(&reg.name);
-            }
+    let start = args
+        .len()
+        .checked_sub(3 * count)
+        .ok_or_else(|| CosimError::Metadata("missing appended ring control registers".into()))?;
+    let (users, controls) = args.split_at(start);
+    let names = ControlNames::new(users.iter().map(|arg| arg.name.as_str()));
+    let controls = controls.as_chunks::<3>().0;
+    for (owner, group) in rings.zip(controls) {
+        let expected = names.ring_registers(&owner.name);
+        if !expected.iter().zip(group).all(|(reg, arg)| {
+            reg.name == arg.name && arg.kind == ArgKind::Scalar { width: reg.bits }
+        }) {
+            return Err(CosimError::Metadata(format!(
+                "the ring `{}` has no matching appended control registers",
+                owner.name
+            )));
         }
-        let Some(owner) = owners.find(|arg| {
-            let expected = names.ring_registers(&arg.name);
-            expected.iter().zip(registers).all(|(reg, actual)| {
-                actual.name == reg.name && actual.kind == ArgKind::Scalar { width: reg.bits }
-            })
-        }) else {
-            break;
-        };
-        rings.insert(owner.id, registers.each_ref());
     }
-    rings
+    Ok((users, controls))
 }
 
 #[derive(Debug, Clone)]
@@ -192,7 +176,7 @@ pub struct KernelSpec {
     /// Source-order execution ownership compiled by TAPA for hybrid runs.
     pub host_tasks: Vec<tapa_ir::HostTask>,
     /// The top's frame rings in device memory, in kernel argument ID order.
-    pub rings: Vec<(u32, tapa_ir::Ring)>,
+    pub rings: Vec<tapa_ir::Ring>,
     /// The PL kernel connects the rings of an AI Engine top to PLIOs.
     pub ring_shell: bool,
 }
@@ -215,6 +199,14 @@ impl KernelSpec {
         }
     }
 
+    /// Each ring's memory argument and graph shape, in binding order.
+    pub fn ring_ports(&self) -> impl Iterator<Item = (&ArgSpec, &tapa_ir::Ring)> {
+        self.args
+            .iter()
+            .filter(|arg| arg.is_ring())
+            .zip(&self.rings)
+    }
+
     /// Prefer the module over headers and ROMs with the same stem.
     pub(crate) fn top_file(&self) -> Option<&Path> {
         self.verilog_files
@@ -225,7 +217,7 @@ impl KernelSpec {
     }
 
     /// Without a projected Vitis shell, the XML or ZIP lists the parameters.
-    fn control_names(&self) -> ControlNames<'_> {
+    pub(crate) fn control_names(&self) -> ControlNames<'_> {
         ControlNames::new(self.args.iter().filter_map(|arg| {
             let name = arg.name.as_str();
             match arg.kind {
@@ -247,32 +239,29 @@ impl KernelSpec {
     /// Pair each argument with its HLS address pin or control register.
     pub(crate) fn control_args<'a>(
         &'a self,
-        shell: Option<ControlNames<'a>>,
+        names: &'a ControlNames<'a>,
     ) -> impl Iterator<Item = (&'a ArgSpec, Cow<'a, str>)> {
-        let names = shell.unwrap_or_else(|| self.control_names());
-        // The public register names follow the projected bus. Address
-        // decoding still uses the original HLS controls.
-        let mut registers = HashMap::new();
-        if !self.rings.is_empty() {
-            let args = ring_args(&self.args);
-            for (id, ring) in &self.rings {
-                if let Some(triple) = args.get(id) {
-                    for (arg, pin) in triple.iter().zip(names.ring_registers(&ring.port)) {
-                        registers.insert(arg.id, pin.name);
-                    }
-                }
-            }
-        }
-        self.args.iter().map(move |arg| {
-            let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
-                Cow::Owned(names.offset(&arg.name))
-            } else {
-                registers
-                    .remove(&arg.id)
-                    .map_or(Cow::Borrowed(arg.name.as_str()), Cow::Owned)
-            };
-            (arg, pin)
-        })
+        // Public register names follow the projected bus. Address decoding
+        // still uses the original HLS controls.
+        let n = self.args.len();
+        let first = n.checked_sub(self.rings.len() * 3).unwrap_or(n);
+        let (users, controls) = self.args.split_at(first);
+        let registers = self
+            .rings
+            .iter()
+            .flat_map(|ring| names.ring_registers(&ring.port))
+            .map(|reg| Cow::Owned(reg.name));
+        users
+            .iter()
+            .map(|arg| {
+                let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
+                    Cow::Owned(names.offset(&arg.name))
+                } else {
+                    Cow::Borrowed(arg.name.as_str())
+                };
+                (arg, pin)
+            })
+            .chain(controls.iter().zip(registers))
     }
 
     fn apply_state(&mut self, state: WorkState) -> Result<()> {
@@ -291,25 +280,29 @@ impl KernelSpec {
                 .map_err(|e| CosimError::Metadata(e.0))?;
         }
         let graph = pl.as_ref().unwrap_or(&state.graph);
-        let rings = graph.rings();
-        if pl.is_none() && rings.is_empty() {
+        self.rings = graph.rings();
+        if pl.is_none() && self.rings.is_empty() {
             return crate::tb::resolve_interfaces(self, None);
         }
         let controls = graph.tasks[&graph.top].control_names(graph.target);
-        if !rings.is_empty() {
-            let args = args_by_name(
-                self.args
-                    .iter()
-                    .filter(|arg| matches!(arg.kind, ArgKind::Mmap { .. })),
-            );
-            for ring in rings {
-                let name = controls.memory(&ring.port);
-                let arg = args.get(name.as_ref()).ok_or_else(|| {
-                    CosimError::Metadata(format!("the ring `{}` has no argument", ring.port))
-                })?;
-                self.rings.push((arg.id, ring));
-            }
-            self.rings.sort_unstable_by_key(|&(id, _)| id);
+        // The graph can identify rings in hand-written XML without C types.
+        // Otherwise only the marked arguments can own the rings.
+        let tagged = self.args.iter().any(ArgSpec::is_ring);
+        let mut args = self.args.iter_mut();
+        for ring in &self.rings {
+            let name = controls.memory(&ring.port);
+            let Some(marker) = args.find_map(|arg| {
+                let ArgKind::Mmap { ring, .. } = &mut arg.kind else {
+                    return None;
+                };
+                ((!tagged || *ring) && arg.name == name).then_some(ring)
+            }) else {
+                return Err(CosimError::Metadata(format!(
+                    "the ring `{}` has no argument in binding order",
+                    ring.port
+                )));
+            };
+            *marker = true;
         }
         crate::tb::resolve_interfaces(self, Some(controls))
     }

@@ -4,8 +4,7 @@
 //! Projects task ports into kernel XML, expands channel arrays, and
 //! emits bus parameters for every `m_axi` port.
 
-use std::collections::{BTreeMap, BTreeSet};
-use tapa_ir::graph::RING_SHAPE_SUFFIX;
+use std::collections::BTreeMap;
 use tapa_ir::port::{channel_index, ControlNames};
 use tapa_ir::{ArgCategory, Port, Target};
 use tapa_xilinx::{KernelXmlPort, PortCategory};
@@ -26,9 +25,6 @@ pub(super) fn build_kernel_xml_ports(
     controls: &ControlNames<'_>,
     m_axi_bases: &BTreeMap<&str, Option<u32>>,
 ) -> Vec<KernelXmlPort> {
-    let check_users =
-        target == Target::XilinxVitis && ports.iter().any(|p| p.name.ends_with(RING_SHAPE_SUFFIX));
-    let mut memory_args = Vec::new();
     let (buses, overrides) = hmap_buses(ports, controls, m_axi_bases);
     // Count live lanes only. A sparse hmap can declare u32::MAX channels.
     let live = overrides.iter().map(|r| r.len().max(1)).sum::<usize>();
@@ -44,20 +40,18 @@ pub(super) fn build_kernel_xml_ports(
             Arg::Ostream | Arg::Ostreams | Arg::Oframes => PortCategory::OStream,
         };
         let mut emit = |name: String, width: Option<u32>| {
-            if check_users && port.cat.is_mmap_like() {
-                memory_args.push(out.len());
-            }
-            let ctype = if port.ring.is_some() {
-                format!("{}*", port.ctype)
-            } else {
-                port.ctype.clone()
-            };
             out.push(KernelXmlPort {
                 name,
                 category,
                 width: width.unwrap_or(port.width),
                 port: String::new(),
-                ctype,
+                ctype: match (port.ring, target) {
+                    (Some(_), Target::XilinxVitis) => {
+                        format!("{}{}>", tapa_ir::graph::RING_TYPE_PREFIX, port.ctype)
+                    }
+                    (Some(_), _) => format!("{}*", port.ctype),
+                    (None, _) => port.ctype.clone(),
+                },
             });
         };
         if let Some(range) = overrides.get(index).filter(|r| !r.is_empty()) {
@@ -73,21 +67,6 @@ pub(super) fn build_kernel_xml_ports(
                 };
                 emit(name, width);
             }
-        }
-    }
-    // XRT has only the final argument list. Even a second memory can
-    // occupy one of a ring's natural names and force an escaped scalar.
-    if !memory_args.is_empty() {
-        let users = out.iter().map(|p| p.name.as_str()).collect::<BTreeSet<_>>();
-        memory_args.retain(|&i| {
-            tapa_ir::ring_registers(&out[i].name)
-                .iter()
-                .all(|r| users.contains(r.name.as_str()))
-        });
-        for i in memory_args {
-            let ty = &mut out[i].ctype;
-            let element = ty.strip_suffix('*').unwrap_or(ty);
-            *ty = format!("tapa::mmap<{element}>");
         }
     }
     out
@@ -250,6 +229,7 @@ mod tests {
             slots: 4,
         };
         let args = project(Target::XilinxVitis, &ports, &BTreeMap::new());
+        assert_eq!(args.last().unwrap().ctype, "tapa::stream<int>");
         let slave = "module Child;
             localparam ADDR_Q_HOST_FRAMES_R_DATA_0 = 6'h30;
             endmodule
@@ -319,7 +299,7 @@ mod tests {
             port("q_0_ring_shape", ArgCategory::Scalar, "uint64_t", 64),
         ];
         let project = |target| project(target, &ports, &BTreeMap::new());
-        assert_eq!(project(Target::XilinxVitis)[0].ctype, "tapa::mmap<int>");
+        assert_eq!(project(Target::XilinxVitis)[0].ctype, "int*");
         assert_eq!(project(Target::XilinxSlash)[0].ctype, "int*");
     }
 

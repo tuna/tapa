@@ -1423,19 +1423,19 @@ hierarchy is unambiguous without the graph.
 
 #### Distinguish rings from ordinary memory lanes
 
-Only Vitis XOs need to distinguish a user memory lane from a ring in the
-absence of the task graph. If the signature occupies all three natural
-register names for an ordinary lane, `kernel.xml` retains its logical
-`tapa::mmap<T>` type. The address qualifier, bus and offsets are unchanged.
-Rings keep pointer types. XRT and cosimulation recognize only the final
-register triples in argument ID order, one per ring in memory argument
-order. Each triple contains two 32-bit counters (host, then kernel) and
-the 64-bit shape. XRT leaves other scalars visible to the host. If the
-task graph declares a ring, cosimulation requires its triple.
+The Vitis packager marks each ring in `kernel.xml` with its logical
+`tapa::stream<T>` type and the memory address qualifier `1`. Ordinary memory
+lanes keep their pointer types. The bus, bank placement and offsets follow
+the same rules for both. The marker survives linking, so XRT can find the
+ring arguments without the task graph. Cosimulation also checks the ring
+owners against the graph. For hand-written XML without markers, the graph
+identifies the rings.
 
-The packer and runtime first check for an argument ending in
-`_ring_shape`. Even if the generated shape register needs a suffix,
-the argument that claimed its original name still has that ending.
+In argument ID order, TAPA appends one register triple per ring in memory
+argument order. Each triple contains two 32-bit counters (host, then kernel)
+and the 64-bit shape. XRT and cosimulation verify the names, order and
+widths against the ring arguments before starting the pumps. XRT leaves
+all other scalars visible to the host.
 
 #### Run the conformance test
 

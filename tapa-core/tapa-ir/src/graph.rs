@@ -104,9 +104,9 @@ pub struct RingRegister {
     pub host_writes: bool,
 }
 
-/// Every ring needs a name with this suffix, either for its shape register
-/// or for the user argument that forced the register to be renamed.
-pub const RING_SHAPE_SUFFIX: &str = "_ring_shape";
+/// Vitis represents a frame ring as device memory carrying a host
+/// stream. Ordinary memory types in the graph end in an asterisk.
+pub const RING_TYPE_PREFIX: &str = "tapa::stream<";
 
 /// The registers of the ring of the top's port `port`.
 ///
@@ -124,7 +124,7 @@ pub fn ring_registers(port: &str) -> [RingRegister; 3] {
     [
         register("_host_frames", 32, true),
         register("_kernel_frames", 32, false),
-        register(RING_SHAPE_SUFFIX, 64, false),
+        register("_ring_shape", 64, false),
     ]
 }
 

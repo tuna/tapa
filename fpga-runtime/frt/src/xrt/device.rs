@@ -14,7 +14,6 @@ use frt_cosim::metadata::{scalar_register, ArgSpec};
 use frt_cosim::runner::environ::xilinx_environ;
 use frt_shm::config::StreamRoles;
 use frt_shm::env_non_empty;
-use std::collections::HashMap;
 use std::ffi::{c_int, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -129,6 +128,8 @@ impl XrtDevice {
     pub fn open(xclbin_path: &Path, bytes: &[u8]) -> Result<Self> {
         let meta = kernel_xml::parse(extract_embedded_xml(bytes)?)
             .map_err(|e| FrtError::MetadataParse(e.to_string()))?;
+        let (args, controls) = frt_cosim::metadata::ring_args(&meta.args)
+            .map_err(|e| FrtError::MetadataParse(e.to_string()))?;
         // Some xclbin versions truncate the XML name. Use the binary
         // header only when it supplies a longer platform identifier.
         let platform = extract_platform_vbnv(bytes)
@@ -138,9 +139,8 @@ impl XrtDevice {
         let api = api()?;
 
         let (device, uuid) = load_xclbin(api, xclbin_path)?;
-        let ring_args = frt_cosim::metadata::ring_args(&meta.args);
-        let handles = api.kernel_run(&device, &uuid, &meta.top_name, !ring_args.is_empty())?;
-        let mut this = Self::from_kernel(handles, &meta.args, &ring_args)?;
+        let handles = api.kernel_run(&device, &uuid, &meta.top_name, !controls.is_empty())?;
+        let mut this = Self::from_kernel(handles, args, controls)?;
         if let Some(graph) = parse_aie_graph(bytes)? {
             let control = if meta.aie_pl_control {
                 Control::Pl(PlControl::open(api, &device, &uuid)?)
@@ -159,17 +159,18 @@ impl XrtDevice {
     fn from_kernel(
         handles: (Kernel, Owned),
         args: &[ArgSpec],
-        controls: &HashMap<u32, [&ArgSpec; 3]>,
+        controls: &[[ArgSpec; 3]],
     ) -> Result<Self> {
         // Drop the run before any opened ring if a later binding fails.
         let mut rings = Vec::with_capacity(controls.len());
         let kernel = Arc::new(handles.0);
         let run = handles.1;
-        let end = args.len() - 3 * controls.len();
-        let bindings = Bindings::new(&args[..end], |arg, slots| {
-            let Some(&regs) = controls.get(&arg.id) else {
+        let mut groups = controls.iter();
+        let bindings = Bindings::new(args, |arg, slots| {
+            if !arg.is_ring() {
                 return Ok(slots.reserve_buffer());
-            };
+            }
+            let regs = groups.next().expect("one group per ring").each_ref();
             let slot = Port::Ring(rings.len() as u32);
             rings.push(XrtRing::open(&kernel, &run, arg, regs)?);
             Ok(slot)
@@ -608,7 +609,8 @@ mod tests {
         let handles = API
             .kernel_run(&fake.device(), &[0; 16], "test", false)
             .expect("kernel");
-        XrtDevice::from_kernel(handles, args, &frt_cosim::metadata::ring_args(args)).unwrap()
+        let (args, controls) = frt_cosim::metadata::ring_args(args).unwrap();
+        XrtDevice::from_kernel(handles, args, controls).unwrap()
     }
 
     fn check_ring_release(failed: bool) {
@@ -763,10 +765,8 @@ mod tests {
     #[test]
     fn the_kernel_receives_scalar_bits_in_argument_order() {
         let fake = Fake::leak();
-        let mut sample = scalar(1, "sample", 32);
-        sample.host_type = "float".into();
         let args = [
-            sample,
+            scalar(1, "sample", 32),
             scalar(2, "signed", 12),
             scalar(3, "zero", 64),
             scalar(4, "wide", 128),

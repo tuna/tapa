@@ -318,7 +318,7 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     });
     let is_control = |arg: &ArgSpec| !matches!(arg.kind, ArgKind::Stream { .. });
     let logical: Vec<_> = spec
-        .control_args(shell)
+        .control_args(&shell.unwrap_or_else(|| spec.control_names()))
         .filter(|(arg, _)| is_control(arg))
         .map(|(_, pin)| pin.into_owned())
         .collect();
@@ -495,11 +495,11 @@ fn data_bytes(name: &str, bits: u32) -> Result<usize> {
 fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Result<Arguments<'a>> {
     check_streams(spec, dut)?;
     let hls = spec.mode == Mode::Hls;
-    let controls: Vec<_> = if hls {
-        spec.control_args(None).collect()
-    } else {
-        Vec::new()
-    };
+    let names = hls.then(|| spec.control_names());
+    let controls: Vec<_> = names
+        .iter()
+        .flat_map(|names| spec.control_args(names))
+        .collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
@@ -543,6 +543,7 @@ fn classify_args<'a>(spec: &'a KernelSpec, ctx: &CosimContext, dut: &Dut) -> Res
             ArgKind::Mmap {
                 data_width,
                 addr_width,
+                ..
             } => {
                 let registers = required(arg)?;
                 let memory = pins.memory(&arg.name);

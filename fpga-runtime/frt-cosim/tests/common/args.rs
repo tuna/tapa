@@ -10,6 +10,7 @@ pub fn mmap(id: u32, name: &str, data_width: u32) -> ArgSpec {
         ArgKind::Mmap {
             data_width,
             addr_width: 64,
+            ring: false,
         },
     )
 }

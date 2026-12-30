@@ -52,7 +52,7 @@ struct PortInfo<'a> {
 /// Raw attributes retain Vitis's distinct bit-width and byte-size units.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct RawArg {
+struct RawArg<'a> {
     #[serde(rename = "@name")]
     name: String,
     #[serde(rename = "@id", deserialize_with = "arg_id")]
@@ -77,8 +77,8 @@ struct RawArg {
     size_bytes: Option<u32>,
     #[serde(rename = "@offset", deserialize_with = "optional_size")]
     offset: Option<u32>,
-    #[serde(rename = "@type")]
-    c_type: String,
+    #[serde(rename = "@type", borrow)]
+    c_type: Cow<'a, str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -100,10 +100,10 @@ enum KernelElement<'a> {
         #[serde(rename = "port", default, borrow)]
         entries: Vec<PortInfo<'a>>,
     },
-    Arg(RawArg),
+    Arg(#[serde(borrow)] RawArg<'a>),
     Args {
-        #[serde(rename = "arg", default)]
-        entries: Vec<RawArg>,
+        #[serde(rename = "arg", default, borrow)]
+        entries: Vec<RawArg<'a>>,
     },
     #[serde(other)]
     Other,
@@ -242,6 +242,7 @@ pub fn parse(xml: &str) -> Result<KernelXml> {
         .into_iter()
         .map(|arg| resolve_arg(ports.get(arg.port.as_str()).copied(), arg))
         .collect::<Result<Vec<_>>>()?;
+    args.shrink_to_fit();
     args.sort_unstable_by_key(|arg| arg.id);
     super::check_arg_ids(&args)?;
     Ok(KernelXml {
@@ -293,7 +294,7 @@ fn stream_depth<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<
         })
 }
 
-fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
+fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg<'_>) -> Result<ArgSpec> {
     // The bus declaration takes precedence. A pointer's size does not
     // describe the width of the data it addresses.
     let width = port
@@ -307,6 +308,8 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
         1 => ArgKind::Mmap {
             data_width: width,
             addr_width: arg.addr_width.unwrap_or(AXI_ADDR_WIDTH),
+            ring: arg.c_type.starts_with(tapa_ir::graph::RING_TYPE_PREFIX)
+                && arg.c_type.ends_with('>'),
         },
         4 => ArgKind::Stream {
             width,
@@ -325,7 +328,6 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
         id: arg.id,
         kind,
         port: (!arg.port.is_empty()).then_some(arg.port),
-        host_type: arg.c_type,
         register: arg.offset.map_or(Register::Missing, Register::Declared),
     };
     if let Register::Declared(offset) = arg.register {
@@ -338,7 +340,7 @@ fn resolve_arg(port: Option<&PortInfo<'_>>, arg: RawArg) -> Result<ArgSpec> {
 /// larger (two host bytes and a four-byte register for `uint16_t`) or
 /// smaller (16 host bytes but only three words for `ap_uint<80>`). A
 /// fourth word in the latter case would overwrite the control register.
-fn scalar_width(arg: &RawArg) -> Result<u32> {
+fn scalar_width(arg: &RawArg<'_>) -> Result<u32> {
     if let Some(width) = arg.data_width {
         return Ok(width);
     }
@@ -513,7 +515,8 @@ mod tests {
             arg(&parsed, "a").kind,
             ArgKind::Mmap {
                 data_width: 512,
-                addr_width: 64
+                addr_width: 64,
+                ring: false,
             }
         );
         assert_eq!(arg(&parsed, "n").kind, ArgKind::Scalar { width: 32 });
@@ -596,7 +599,8 @@ mod tests {
                 arg(&parsed, name).kind,
                 ArgKind::Mmap {
                     data_width: width,
-                    addr_width: AXI_ADDR_WIDTH
+                    addr_width: AXI_ADDR_WIDTH,
+                    ring: false,
                 },
                 "mmap {name}"
             );

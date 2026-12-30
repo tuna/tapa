@@ -334,11 +334,11 @@ parameter, for example `[[tapa::ring(8)]] tapa::istream<float>& rows`.
   Cosimulation shares one memory segment per argument name. If another
   mmap index in `kernel.xml` names the same segment, the runtime rejects
   a host mmap binding there too.
-- If an ordinary memory `q` has user arguments named `q_host_frames`,
-  `q_kernel_frames` and `q_ring_shape`, the Vitis package records the
-  memory type as `tapa::mmap<T>`. This keeps all four arguments visible
-  to XRT. The runtime recognizes ring controls only at the end of the
-  argument list, in host counter, kernel counter and shape order.
+- Vitis records a ring's type as `tapa::stream<T>` in the XO and XCLBIN.
+  Ordinary memory keeps its pointer type, so an ordinary memory `q` and
+  user arguments named `q_host_frames`, `q_kernel_frames` and `q_ring_shape`
+  all stay visible to XRT. Rebuild frame-stream designs and host programs
+  together when updating TAPA.
 
 ### Capacity and cost
 

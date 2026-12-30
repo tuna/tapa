@@ -637,12 +637,6 @@ impl<'a> ControlNames<'a> {
         })
     }
 
-    /// Release a name provisionally reserved while reading kernel.xml.
-    /// A generated register is absent from the original signature.
-    pub fn remove(&mut self, name: &str) {
-        self.declared.remove(name);
-    }
-
     // No natural control name ends in _tapa. A lookup never needs to
     // enumerate unrelated memory channels, even for a sparse hmap.
     fn resolve(&self, mut name: String, axis: bool) -> String {
