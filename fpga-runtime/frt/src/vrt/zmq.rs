@@ -4,7 +4,7 @@
 //! independent of the libvrtd loader: opening a simulation VBIN never resolves
 //! or initializes a hardware VRT symbol.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr, OsString};
+use std::ffi::{c_char, c_int, c_void, CStr, OsStr, OsString};
 use std::ptr;
 
 use crate::dl::{dl_api, Library};
@@ -84,11 +84,9 @@ pub(super) struct ZmqTransport {
 unsafe impl Send for ZmqTransport {}
 
 impl ZmqTransport {
-    pub(super) fn connect(endpoint: &str) -> Result<Self> {
+    pub(super) fn connect(endpoint: &OsStr) -> Result<Self> {
         let api = api()?;
-        let endpoint_c = CString::new(endpoint).map_err(|error| {
-            FrtError::Vrt(format!("invalid SLASH simulation endpoint: {error}"))
-        })?;
+        let endpoint_c = super::cstring(endpoint, "SLASH simulation endpoint")?;
         // SAFETY: no arguments; the returned context is owned below.
         let context = unsafe { (api.ctx_new)() };
         api.check(!context.is_null(), "create a libzmq context")?;

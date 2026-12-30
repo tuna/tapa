@@ -9,8 +9,14 @@ mod zmq;
 
 use crate::device::Device;
 use crate::error::{FrtError, Result};
+use std::ffi::{CString, OsStr};
 use std::path::Path;
 use vbin::{Platform, Vbin};
+
+fn cstring(value: impl AsRef<OsStr>, what: &str) -> Result<CString> {
+    CString::new(value.as_ref().as_encoded_bytes())
+        .map_err(|error| FrtError::Vrt(format!("invalid {what}: {error}")))
+}
 
 /// Extract once and dispatch on the platform recorded in `system_map.xml`.
 /// Parsing and rejection happen before any attempt to load libvrtd.

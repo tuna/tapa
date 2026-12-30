@@ -9,8 +9,7 @@ use super::vbin::{MemoryTarget, Vbin};
 use crate::device::{range_fits, BufferAccess, Device};
 use crate::error::{FrtError, Result};
 use frt_shm::env_non_empty;
-use std::ffi::{c_int, CString};
-use std::path::Path;
+use std::ffi::c_int;
 use std::ptr;
 use std::time::Duration;
 
@@ -105,17 +104,6 @@ fn check(rc: c_int, action: impl std::fmt::Display) -> Result<()> {
     )))
 }
 
-fn cstring(value: &str, what: &str) -> Result<CString> {
-    CString::new(value).map_err(|error| FrtError::Vrt(format!("invalid {what}: {error}")))
-}
-
-fn path_cstring(path: &Path) -> Result<CString> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| FrtError::Vrt(format!("non-UTF-8 path `{}`", path.display())))?;
-    cstring(text, "VBIN member path")
-}
-
 /// Match libvrtd++'s board-level lookup: strip an optional PF function and
 /// prepend the default domain to a short `BB:DD` address.
 fn normalize_bdf(bdf: &str) -> String {
@@ -147,9 +135,9 @@ impl VrtDevice {
         if bdf != requested_bdf {
             tracing::warn!(requested = %requested_bdf, normalized = %bdf, "normalized VRT board BDF");
         }
-        let bdf = cstring(&bdf, "VRT BDF")?;
+        let bdf = super::cstring(&bdf, "VRT BDF")?;
         let api = api()?;
-        let socket = cstring(VRTD_SOCKET, "vrtd socket path")?;
+        let socket = super::cstring(VRTD_SOCKET, "vrtd socket path")?;
         // SAFETY: socket is a live C string; the returned descriptor is owned
         // by the VrtDevice constructed immediately below.
         let fd = unsafe { (api.connect)(socket.as_ptr()) };
@@ -173,7 +161,7 @@ impl VrtDevice {
         this.device_index = device_index;
 
         for pdi in &vbin.pdi_paths {
-            let path = path_cstring(pdi)?;
+            let path = super::cstring(pdi, "VBIN member path")?;
             tracing::info!(path = %pdi.display(), device = device_index, "programming VRT PDI");
             // SAFETY: live socket and path; vrtd closes the file it opens.
             let rc = unsafe {

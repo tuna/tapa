@@ -1581,8 +1581,8 @@ host and kernel objects linked into the executable and relink it.
   directories on kill or drop. Cleanup can retry a failed removal.
   It leaves user-specified work directories and any replacements of
   released directories untouched.
-  On Unix, FRT passes the original path bytes to XRT for the `.xclbin`
-  and to the dynamic loader for explicit XRT, libvrtd and libzmq paths.
+  On Unix, FRT preserves native path bytes for XRT's `.xclbin`, explicit
+  library paths, extracted SLASH PDI files and the simulator IPC socket.
   The C entry point requires UTF-8 artifact paths.
   FRT selects XRT on first use. GMIO calls use device and buffer handles
   from that installation, so FRT resolves their extra symbols in the same

@@ -7,6 +7,7 @@ use crate::error::{FrtError, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
@@ -85,7 +86,7 @@ impl MemoryWindows {
 struct SimProcess(Child);
 
 impl SimProcess {
-    fn spawn(executable: &Path, directory: &Path, endpoint: &str) -> Result<Self> {
+    fn spawn(executable: &Path, directory: &Path, endpoint: &OsStr) -> Result<Self> {
         let child = Command::new(executable)
             .current_dir(directory)
             .arg(endpoint)
@@ -223,12 +224,10 @@ fn validated_vpp_sim(vbin: &Vbin) -> Result<PathBuf> {
     Ok(executable)
 }
 
-fn endpoint(vbin: &Vbin) -> Result<String> {
-    let socket = vbin.extraction_dir().join("zmq.socket");
-    let socket = socket
-        .to_str()
-        .ok_or_else(|| FrtError::Vrt("non-UTF-8 SLASH simulation IPC socket path".into()))?;
-    Ok(format!("ipc://{socket}"))
+fn endpoint(directory: &Path) -> OsString {
+    let mut uri = OsString::from("ipc://");
+    uri.push(directory.join("zmq.socket"));
+    uri
 }
 
 #[derive(Serialize)]
@@ -297,11 +296,12 @@ impl<T: FrameTransport> SimDevice<T> {
 impl SimDevice<ZmqTransport> {
     pub fn open(vbin: Vbin) -> Result<Control<Self>> {
         let executable = validated_vpp_sim(&vbin)?;
-        let endpoint = endpoint(&vbin)?;
+        let directory = vbin.extraction_dir();
+        let endpoint = endpoint(directory);
         // Load/connect libzmq before creating a child. If spawning then fails,
         // transport Drop closes the socket and context without libvrtd involvement.
         let transport = ZmqTransport::connect(&endpoint)?;
-        let process = SimProcess::spawn(&executable, vbin.extraction_dir(), &endpoint)?;
+        let process = SimProcess::spawn(&executable, directory, &endpoint)?;
         Self::controller(vbin, transport, Some(process))
     }
 }
@@ -367,9 +367,11 @@ mod tests {
     use crate::vrt::vbin::{MemoryTarget, Vbin};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -687,7 +689,7 @@ mod tests {
     fn process_receives_ipc_argument_and_is_exited_and_reaped() {
         let script = br#"#!/bin/sh
 printf '%s\n' "$#" > argc.txt
-printf '%s\n' "$1" > endpoint.txt
+printf '%s' "$1" > endpoint.txt
 pwd > cwd.txt
 : > ready
 while [ ! -f exit.requested ]; do sleep 0.02; done
@@ -714,7 +716,9 @@ exit 0
             0
         );
 
-        let endpoint = endpoint(&vbin).expect("endpoint");
+        let ipc = root.join(OsStr::from_bytes(b"ipc-\xff"));
+        fs::create_dir_all(&ipc).expect("IPC directory");
+        let endpoint = endpoint(&ipc);
         let process = SimProcess::spawn(&executable, &root, &endpoint).expect("spawn fake vpp_sim");
         let pid = process.0.id();
         let transport = FakeTransport {
@@ -738,21 +742,19 @@ exit 0
             "1"
         );
         assert_eq!(
-            fs::read_to_string(root.join("endpoint.txt"))
-                .expect("argv1")
-                .trim(),
-            endpoint
+            fs::read(root.join("endpoint.txt")).expect("argv1"),
+            [
+                b"ipc://".as_slice(),
+                ipc.join("zmq.socket").as_os_str().as_bytes()
+            ]
+            .concat()
         );
-        assert_eq!(
-            Path::new(
-                fs::read_to_string(root.join("cwd.txt"))
-                    .expect("cwd")
-                    .trim()
-            )
+        let mut cwd = root
             .canonicalize()
-            .expect("canonical cwd"),
-            root.canonicalize().expect("canonical extraction dir")
-        );
+            .expect("canonical extraction dir")
+            .into_os_string();
+        cwd.push("\n");
+        assert_eq!(fs::read(root.join("cwd.txt")).expect("cwd"), cwd.as_bytes());
 
         drop(device);
         let state = Arc::into_inner(state)
