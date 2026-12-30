@@ -182,6 +182,24 @@ fn flatten_keeps_a_declared_port_lane_beside_a_local_fifo() {
     let readers = &flat.tasks["VecAdd"].tasks["B"];
     assert_eq!(readers[0].args["in"].name(), Some("fifo_VecAdd"));
     assert_eq!(readers[1].args["in"].name(), Some("fifo[0]"));
+
+    // A reader can take both an internal bank and a top-level frame
+    // whose key would otherwise name the crossing's receive bank.
+    let boundary = "fifo_VecAdd_recv";
+    let mut graph = vadd_with_input(boundary);
+    let tasks = &mut graph["tasks"];
+    tasks["B"]["ports"][1]["cat"] = "iframes".into();
+    tasks["B"]["ports"][1]["frame"] = 2.into();
+    for reader in tasks["VecAdd"]["tasks"]["B"].as_array_mut().unwrap() {
+        reader["args"]["in"]["cat"] = "iframes".into();
+    }
+    let flat = flatten(&parse(&graph)).unwrap();
+    let top = &flat.tasks["VecAdd"];
+    let readers = &top.tasks["B"];
+    let local = readers[0].args["in"].name().unwrap();
+    assert_eq!(top.tasks["A"][0].args["out"].name(), Some(local));
+    assert_eq!(readers[1].args["in"].name(), Some(boundary));
+    assert_ne!(crate::frame_channel_half_instance_names(local)[1], boundary);
 }
 
 /// A boundary port can have the same spelling as another FIFO's global name;

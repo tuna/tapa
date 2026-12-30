@@ -291,6 +291,11 @@ pub fn flatten_with_origins(graph: &TaskGraph) -> Result<FlatProjection, Transfo
     // saved floorplan is rendered without the original graph.
     let mut aliases = BTreeMap::new();
     top.assign_fifo_names(&mut aliases, top.fifo_conflicts());
+    let split = top.split_conflicts(top_name, &occurrences);
+    if !split.is_empty() {
+        let conflicts = top.local_fifos().filter(|(_, name)| split.contains(name));
+        top.assign_fifo_names(&mut aliases, conflicts);
+    }
     top.rename_fifos(aliases);
     backfill_endpoints(&mut top);
     new_tasks.insert(top_name.clone(), top);
@@ -388,6 +393,50 @@ impl Task {
             .iter()
             .enumerate()
             .filter_map(|(i, (name, fifo))| fifo.depth.map(|_| (i, name.as_str())))
+    }
+
+    // Every local queue ends in the top scope. Only reserve stems that
+    // can own a split bank, including a ring's unplaced element buffer
+    // matched by XDC's optional FIFO suffix.
+    fn split_conflicts(&self, top: &str, calls: &[TaskOccurrence]) -> HashSet<&str> {
+        let mut split = HashSet::new();
+        let frames = || {
+            self.stream_arguments()
+                .filter(|((_, _, arg), _)| arg.cat.is_frames())
+        };
+        if frames().next().is_none() {
+            return split;
+        }
+        let ends = crate::frame_channel_half_instance_names(top);
+        let target = |name: &str| ends.iter().any(|suffix| name.ends_with(suffix));
+        let mut fixed = HashSet::new();
+        for port in &self.ports {
+            if port.ring.is_some() && target(&port.name) {
+                fixed.insert(rtl_array_name(&port.name));
+            }
+        }
+        for call in calls {
+            if call.flat_index.is_some() {
+                let cell = rtl_identifier(&call.global_name);
+                if target(&cell) {
+                    fixed.insert(cell);
+                }
+            }
+        }
+        let queues = self
+            .local_fifos()
+            .map(|(_, name)| name)
+            .chain(frames().map(|(_, (name, _))| name));
+        fixed.extend(queues.filter(|n| target(n)).map(rtl_array_name));
+        if !fixed.is_empty() {
+            for (_, (name, role)) in frames() {
+                let [send, recv] = crate::frame_channel_half_instance_names(name);
+                if fixed.contains(role.select(send, recv).as_str()) {
+                    split.insert(name);
+                }
+            }
+        }
+        split
     }
 
     /// Internal queues whose default storage name belongs to an earlier

@@ -601,10 +601,17 @@ Private FIFO bundles have their own ordinals in graph key order.
 For example, `__tapa_q0_read` reads the first private queue. Both
 endpoints and the storage share the bundle, including frame views and routed copy
 streams. A queue named `q_send` keeps its own handshake when `q` uses a
-routed copy. The placement targets `q_send`, `q_recv` and `q_send_fifo`
-keep their names. A frame port exposes only the element side of its
-channel. A scalar named `out_w_buf_we0` can coexist with the writer's
-private frame strobe and storage called `out_fifo`.
+routed copy. Direct RTL generation keeps the instance names `q_send`,
+`q_recv` and `q_send_fifo`. A frame port exposes only the element side
+of its channel. A scalar named `out_w_buf_we0` can coexist with the
+writer's private frame strobe and storage called `out_fifo`.
+
+Flattening gives an internal queue a private base when its split frame
+bank would share a placement key with a task or another stream's storage.
+For example, a ring named `q_Top_recv` keeps its name while the flattened
+queue `q_Top` moves. This prevents the bank's XDC pattern from also
+selecting the ring's unplaced element FIFO. Both queue endpoints and
+the route use the new base.
 
 A Vitis ring uses the same private signals for the mover, storage and
 child. The mover and controller share the completion wire even when a
