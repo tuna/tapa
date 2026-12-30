@@ -1043,7 +1043,7 @@ as the payload.
 template <typename T, int WUser = 0, int WId = 0, int WDest = 0>
 struct axis {
   T data;
-  u<width_keep> keep;   // one bit per payload byte
+  u<width_keep> keep;
   u<width_strb> strb;
   /* user */ last; /* id */ /* dest */
 };
@@ -1053,6 +1053,13 @@ TDATA, TKEEP, TSTRB and TLAST are always present. TUSER, TID and TDEST are
 present exactly when their width is non-zero. The layout is compatible with
 `ap_axiu` for stream and mmap use. Accessing a disabled signal is inert.
 `operator==` and `operator<<` are also provided.
+
+Use `Packet::width_keep` and `Packet::width_strb` for the mask widths of
+your packet type. Both masks carry one bit per byte as counted by the
+vendor type on the same compiler. For padded integers, the compiler can
+count storage bytes or round the declared bit width up to bytes.
+With the Vitis 2025.2 headers, `tapa::axis<tapa::u<65>>` has 16 mask
+bits on GCC 15 and 9 on Clang 21.
 
 The vendor's `EnableSignals` bit field, which turns TKEEP/TSTRB/TLAST off individually, has no portable form. `ap_axiu<W, U, I, D>` always has them.
 
