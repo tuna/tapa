@@ -20,22 +20,16 @@ impl super::Testbench<'_> {
         let payload = streams.map(|stream| stream.width_bytes).max().unwrap();
         8 * (payload + 1)
     }
+}
 
-    /// The testbench drives the AXI-Lite master. It shares the catalog's
-    /// direction and width rules with the memory master, with 32-bit data.
-    pub(super) fn control_port(&self, signal: &str) -> (&'static AxiPort, impl fmt::Display) {
-        let port = tapa_protocol::m_axi_ports()
-            .find(|port| port.suffix.strip_prefix('_') == Some(signal))
-            .expect("AXI-Lite is a subset of AXI");
-        let addr_width = match self.backend {
-            Backend::Verilator(pins) if signal == "ARADDR" => pins
-                .width("s_axi_control_ARADDR")
-                .unwrap_or(self.control_addr_width),
-            Backend::Xsim | Backend::Verilator(_) => self.control_addr_width,
-        };
-        let width = port.width(32, addr_width, 1);
-        (port, range((width != 1).then_some(width), ""))
-    }
+/// The testbench drives the AXI-Lite master. It shares the catalog's
+/// direction and width rules, with 32-bit offsets and data.
+pub(super) fn control_port(signal: &str) -> (&'static AxiPort, impl fmt::Display) {
+    let port = tapa_protocol::m_axi_ports()
+        .find(|port| port.suffix.strip_prefix('_') == Some(signal))
+        .expect("AXI-Lite is a subset of AXI");
+    let width = port.width(32, 32, 1);
+    (port, range((width != 1).then_some(width), ""))
 }
 
 /// A bare bus uses the active macro, plus any declared waveform
@@ -236,22 +230,22 @@ mod tests {
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(
-            tb.contains("{ 8'h10, 32'h12345678 }"),
+            tb.contains("{ 32'h10, 32'h12345678 }"),
             "low word of the base address missing: {tb}"
         );
         assert!(
-            tb.contains("{ 8'h14, 32'hdeadbeef }"),
+            tb.contains("{ 32'h14, 32'hdeadbeef }"),
             "high word of the base address missing: {tb}"
         );
     }
 
     #[test]
-    fn widens_control_address_bus_for_large_register_map() {
+    fn control_uses_physical_width_for_large_register_maps() {
         let rtl = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(
             rtl.path(),
             concat!(
-                "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 8 + 1) ",
+                "module Top #(parameter C_S_AXI_CONTROL_ADDR_WIDTH = 8) ",
                 "(input [C_S_AXI_CONTROL_ADDR_WIDTH+6:0] s_axi_control_AWADDR, ",
                 "input [31:0] s_axi_control_ARADDR); endmodule"
             ),
@@ -264,14 +258,14 @@ mod tests {
         ctx.scalars.insert(0, vec![0; 8]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
-        assert!(tb.contains("reg [8:0] s_axi_control_AWADDR"));
+        assert!(tb.contains("reg [31:0] s_axi_control_AWADDR"));
         // XSim leaves unused high input bits at Z without a size cast.
         for port in ["s_axi_control_AWADDR", "s_axi_control_ARADDR"] {
             assert!(tb.contains(&format!(".{port}($bits(dut.{port})'({port}))")));
         }
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
         assert!(tb.contains("$fatal(1, \"register offsets require 9 bits"));
-        assert!(tb.contains("{ 9'h100"));
-        assert!(tb.contains("{ 9'h104"));
+        assert!(tb.contains("{ 32'h100"));
+        assert!(tb.contains("{ 32'h104"));
     }
 }

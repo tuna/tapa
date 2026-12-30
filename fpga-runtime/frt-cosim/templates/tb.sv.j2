@@ -190,7 +190,7 @@ endtask
 
 {% if !hls %}
 {% for signal in control_signals() -%}
-{% let (port, width) = self.control_port(signal) -%}
+{% let (port, width) = xsim::control_port(signal) -%}
 {% let drive = port.direction == tapa_protocol::PortDir::Output -%}
 {% if drive %}reg{% else %}wire{% endif %} {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }}{% if drive %} = 0{% endif %};
 {% endfor -%}
@@ -213,9 +213,9 @@ bit reply_pending = 0, programmed = 0;
 
 // Use a table so elaboration needs just one copy of the write logic.
 localparam int COMMANDS = {{ args.control_words().count() }};
-typedef bit [{{ control_addr_width + 31 }}:0] command_t;
+typedef bit [63:0] command_t;
 localparam command_t startup [0:COMMANDS-1] = '{
-{% for (offset, value) in args.control_words() %}  { {{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }} }{% if !loop.last %},{% endif %}
+{% for (offset, value) in args.control_words() %}  { 32'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }} }{% if !loop.last %},{% endif %}
 {% endfor %}};
 int unsigned word_index = 0;
 
@@ -232,7 +232,7 @@ endtask
 // Request words are {op, offset, value}. Op 0 reads, 1 writes, 2 finishes.
 task automatic serve_request();
   bit [31:0] offset;
-  int unsigned bits, bound;
+  int unsigned bits;
   bit reading;
   if (reply_pending) tapa_ctrl_reply({request[31:0] == 0 ? read_data : request[95:64], 32'd0});
   reply_pending = tapa_ctrl_request(request);
@@ -244,17 +244,15 @@ task automatic serve_request();
     offset = request[63:32];
     reading = request[31:0] == 0;
     bits = reading ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
-    bound = reading ? $bits(s_axi_control_ARADDR) : $bits(s_axi_control_AWADDR);
-    if (bits > bound) bits = bound;
     if ((offset >> bits) != 0) begin
 {% if native %}      $fdisplay(32'h8000_0002, "control offset 0x%0x exceeds %0d address bits", offset, bits);
       control_failed = 1;
       control_ack = control_request;
 {% else %}      $fatal(1, "control offset 0x%h exceeds %0d address bits", offset, bits);
 {% endif %}    end else if (reading) begin
-      s_axi_control_ARADDR = $bits(s_axi_control_ARADDR)'(offset);
+      s_axi_control_ARADDR = offset;
       s_axi_control_ARVALID = 1;
-    end else ctrl_write({ {{ control_addr_width }}'(offset), request[95:64] });
+    end else ctrl_write({offset, request[95:64]});
   end
 endtask
 {% endif %}

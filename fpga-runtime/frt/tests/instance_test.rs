@@ -567,12 +567,12 @@ fn control_handshakes_accept_independent_writes_and_concurrent_reads() {
         Ok(())
     };
     for xsim in [true, false] {
-        transfer(xsim, 0x1c).expect("control transfers");
-        // On the eight-bit read port, truncation would silently answer
-        // this request with the very same scalar.
-        let error = transfer(xsim, 0x11c).expect_err("aliased control read");
+        // Read back the scalar through a nine-bit port even though all
+        // startup writes fit eight bits. A higher bit must not alias it.
+        transfer(xsim, 0x11c).expect("control transfers");
+        let error = transfer(xsim, 0x31c).expect_err("aliased control read");
         let reason = if xsim {
-            "exceeds 8 address bits"
+            "exceeds 9 address bits"
         } else {
             "exit status: 1"
         };

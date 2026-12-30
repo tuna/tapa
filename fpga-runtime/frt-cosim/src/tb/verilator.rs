@@ -23,10 +23,6 @@ impl Header<'_> {
             direction,
         })
     }
-
-    pub(super) fn width(&self, name: &str) -> Option<u32> {
-        u32::try_from(self.pin(name)?.bits?).ok()
-    }
 }
 
 /// Select `top` in the `SystemVerilog` wrapper and compile the C++ driver
@@ -193,8 +189,8 @@ mod tests {
         ctx.scalars.insert(0, vec![0; 4]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
-        assert!(tb.wrapper.contains("reg [8:0] s_axi_control_AWADDR"));
-        assert!(tb.wrapper.contains("{ 9'h100, 32'h00000000 }"));
+        assert!(tb.wrapper.contains("reg [31:0] s_axi_control_AWADDR"));
+        assert!(tb.wrapper.contains("{ 32'h100, 32'h00000000 }"));
         let pin = |bounds| {
             bind_header(
                 &spec,

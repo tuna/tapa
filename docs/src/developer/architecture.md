@@ -1570,14 +1570,12 @@ uses the nearest parent that needs no quotes for `-sv_root`. It puts the
 remaining path without its extension in `-sv_lib`, preserving shell escapes
 inside Tcl braces.
 
-XSim uses a literal decimal control address width when available. For
-an expression such as `8 + 1`, it sizes the testbench from the register offsets.
-XSim rejects a literal width too small to address the highest register.
-It extends each read or write address to the actual DUT pin width so a
-wider slave sees zero in the high bits and can decode address zero.
-Both backends stop before a write can truncate on the elaborated AXI-Lite
-port. XSim checks the port in SystemVerilog and Verilator supplies the
-bounds in its generated header. An eight-bit address port would send a
+Both backends carry 32-bit register offsets to the DUT boundary.
+The wrapper sizes each address to the corresponding pin and checks
+the elaborated write address width before starting the kernel. This
+zero-extends addresses on wider pins. The renderer also checks the write
+port when its width is known from the RTL or Verilator header.
+An eight-bit address port would send a
 write at `0x100` to the start register at zero. Ring requests also check
 the offset against the active channel before each transfer. A narrow
 read port can serve a low counter even when writes need more bits.

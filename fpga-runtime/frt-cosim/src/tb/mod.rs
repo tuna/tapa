@@ -508,7 +508,7 @@ fn classify_args<'a>(
     };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
-    // pins need no map. Size the address port as we validate each span.
+    // pins need no map. Check address reach as we validate each span.
     let default_offset = hls.then_some(0);
     let mut registers = Vec::new();
     let mut required = |arg: &'a ArgSpec| -> Result<_> {
@@ -679,7 +679,6 @@ struct Testbench<'a> {
     spec: &'a KernelSpec,
     /// The host reads and writes registers during the run (rings).
     control: bool,
-    control_addr_width: u32,
     backend: Backend<'a>,
     args: &'a Arguments<'a>,
     buses: Vec<MmapBus<'a>>,
@@ -733,21 +732,23 @@ impl Backend<'_> {
         let args;
         let testbench = {
             let top;
-            let (dut, control_width) = match self {
+            let dut = match self {
                 Self::Verilator(pins) if spec.mode == Mode::Vitis && !pins.ports.is_empty() => {
-                    (Dut::default(), pins.width("s_axi_control_AWADDR"))
+                    Dut::default()
                 }
                 Self::Xsim | Self::Verilator(..) => {
                     top = Dut::read(spec);
-                    let dut = Dut::parse(&top);
-                    let width = dut.parameter("C_S_AXI_CONTROL_ADDR_WIDTH");
-                    (dut, width)
+                    Dut::parse(&top)
                 }
             };
             args = classify_args(spec, ctx, &dut, self)?;
             let required_control_width = args.required_control_width;
-            let width = control_width.unwrap_or_else(|| required_control_width.max(8));
-            if spec.mode == Mode::Vitis && width < required_control_width {
+            let width = self
+                .pin(&dut, "s_axi_control_AWADDR")
+                .and_then(|pin| pin.bits);
+            if let Some(width) = width.filter(|&width| {
+                spec.mode == Mode::Vitis && width < required_control_width as usize
+            }) {
                 return Err(CosimError::Metadata(format!(
                     "packaged control address port is {width} bits, but register offsets require {required_control_width} bits"
                 )));
@@ -756,7 +757,6 @@ impl Backend<'_> {
                 module: names::testbench(spec, matches!(self, Self::Verilator(_))),
                 spec,
                 control: !spec.rings.is_empty(),
-                control_addr_width: width,
                 backend: self,
                 args: &args,
                 buses: mmap_buses(&args, &dut, &spec.mode, self)?,

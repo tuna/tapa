@@ -11,7 +11,7 @@ module manual_vitis_top (
     input wire [3:0] s_axi_control_WSTRB,
     input wire s_axi_control_ARVALID,
     output wire s_axi_control_ARREADY,
-    input wire [7:0] s_axi_control_ARADDR,
+    input wire [8:0] s_axi_control_ARADDR,
     output reg s_axi_control_RVALID,
     input wire s_axi_control_RREADY,
     output reg [31:0] s_axi_control_RDATA,
@@ -186,7 +186,7 @@ module manual_vitis_top (
 
       if (s_axi_control_ARVALID && s_axi_control_ARREADY) begin
         s_axi_control_RVALID <= 1'b1;
-        s_axi_control_RDATA <= s_axi_control_ARADDR == 8'h1c ? scalar_n : 32'd0;
+        s_axi_control_RDATA <= s_axi_control_ARADDR == 9'h11c ? scalar_n : 32'd0;
         s_axi_control_RRESP <= 2'b00;
       end
       if (s_axi_control_RVALID && s_axi_control_RREADY) begin

@@ -838,11 +838,11 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         .extend([(0, vec![1]), (2, vec![2]), (3, vec![3]), (5, vec![5])]);
     ctx.buffers.get_mut("mem").unwrap().base_addr = 0x1234;
     let tb = verilator::render_tb(&spec, &ctx).unwrap().wrapper;
-    assert!(tb.contains("{ 8'h10, 32'h00000001 }"));
-    assert!(tb.contains("{ 8'h18, 32'h00000002 }"));
-    assert!(tb.contains("{ 8'h20, 32'h00000003 }"));
-    assert!(tb.contains("{ 8'h28, 32'h00001234 }"));
-    assert!(tb.contains("{ 8'h34, 32'h00000005 }"));
+    assert!(tb.contains("{ 32'h10, 32'h00000001 }"));
+    assert!(tb.contains("{ 32'h18, 32'h00000002 }"));
+    assert!(tb.contains("{ 32'h20, 32'h00000003 }"));
+    assert!(tb.contains("{ 32'h28, 32'h00001234 }"));
+    assert!(tb.contains("{ 32'h34, 32'h00000005 }"));
 
     // An extra register precludes inferring names in order. The stale
     // first comment must not override the decoded low-word address.

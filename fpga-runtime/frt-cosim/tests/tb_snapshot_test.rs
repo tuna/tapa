@@ -383,8 +383,8 @@ fn one_shared_axi_bus_routes_distinct_buffers_without_reordering_registers() {
         tb.require("`TAPA_COSIM_PIN(BUS``_ARADDR, m_axi_``ARG``_ARADDR)");
         let lower = tb.require(r#"tapa_axi_bind("result", 0, 64'h0000000000001000);"#);
         assert!(lower < tb.require(r#"tapa_axi_bind("a", 0, 64'h0000000000002000);"#));
-        tb.require("{ 8'h10, 32'h00002000 }");
-        tb.require("{ 8'h1c, 32'h00001000 }");
+        tb.require("{ 32'h10, 32'h00002000 }");
+        tb.require("{ 32'h1c, 32'h00001000 }");
     }
 
     // Direct addresses also belong to the arguments, even on one bus.
@@ -400,7 +400,7 @@ fn xsim_vitis_tb_contains_control_sequence() {
     let tb = xsim(&vitis_spec(), 7);
     tb.require("task automatic ctrl_write");
     tb.require("ctrl_write(startup[word_index]);");
-    tb.require("{ 8'h00, 32'h00000001 }");
+    tb.require("{ 32'h00, 32'h00000001 }");
     tb.require("wait (ap_rst_n && interrupt === 1'b1);");
     tb.require("repeat (2) @(posedge ap_clk);");
     assert!(!tb.contains("simulation timeout"));
