@@ -1580,7 +1580,9 @@ its ports, the packer makes that sign explicit. Vivado and XSim can
 apply one port’s sign to an entire comma group, while Verilator and
 Icarus apply it to that port alone. If a renamed signed pin depends
 on such a mixed declaration or conflicts with its storage type, packing
-reports the pin. Give that pin its own explicitly signed declaration.
+reports the pin. A port that inherits its sign from conditional storage
+declarations needs the same sign in every branch. Give the pin its own
+explicitly signed declaration if it should always be signed.
 Unrelated groups, parameters, initializers and procedural logic stay in
 source order.
 

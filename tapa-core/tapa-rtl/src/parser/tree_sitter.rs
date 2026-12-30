@@ -849,7 +849,8 @@ impl VerilogModule {
     /// Return a fresh name for a renamed input or output and `None` to keep a pin.
     /// A separate backing declaration keeps the sign inherited from its
     /// ports when they agree on the shared type. An ambiguous sign
-    /// on a renamed pin is an error. Use a named typedef for an enum
+    /// on a renamed pin is an error, including when storage branches
+    /// disagree on its inherited sign. Use a named typedef for an enum
     /// that needs both a physical and a local declaration.
     /// Parameters, internal declarations and procedural logic pass through
     /// verbatim, including initializers and unpacked arrays.
@@ -896,7 +897,7 @@ impl VerilogModule {
                         let id = identifier(name);
                         if let Some(alias) = alias(id) {
                             replace(src.substr_range(name).unwrap().into(), &ident(&alias));
-                            if self.signed_port(id) && storage.contains_key(id) {
+                            if storage.get(id).is_some_and(|&s| s || self.signed_port(id)) {
                                 renamed_signed.insert(id);
                             }
                         }

@@ -222,10 +222,17 @@ endmodule
     }
 
     #[test]
-    fn signed_alias_cannot_change_its_neighbors_sign() {
-        for declaration in ["reg [7:0] a, q;", "reg unsigned [7:0] q;"] {
+    fn alias_rejects_ambiguous_storage_signs() {
+        for (sign, declaration) in [
+            ("signed", "reg [7:0] a, q;"),
+            ("signed", "reg unsigned [7:0] q;"),
+            (
+                "",
+                "`ifdef WIDE\nreg signed [7:0] q;\n`else\nreg [7:0] q;\n`endif\n",
+            ),
+        ] {
             let module = VerilogModule::parse(&format!(
-                "module M(q, r); output signed [7:0] q; input r; {declaration} endmodule"
+                "module M(q, r); output {sign} [7:0] q; input r;\n{declaration} endmodule"
             ))
             .unwrap();
             let rename =
