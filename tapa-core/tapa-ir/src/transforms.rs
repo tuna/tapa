@@ -14,7 +14,7 @@ use std::collections::{btree_map::Entry, BTreeMap, HashSet};
 
 use crate::graph::TaskGraph;
 use crate::instance::{Arg, ArgSource, TaskInstance};
-use crate::interconnect::{EndpointRef, InterconnectDefinition};
+use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{private_prefix, rtl_array_name, rtl_identifier, sanitize_identifier_name};
 use crate::task::{visit_instances, Task, TaskLevel};
 
@@ -322,16 +322,26 @@ impl Task {
             .filter_map(|(i, (name, fifo))| fifo.depth.map(|_| (i, name.as_str())))
     }
 
+    fn frame_views(&self) -> impl Iterator<Item = (&str, EndpointRole)> {
+        self.stream_arguments()
+            .filter_map(|((_, _, arg), end)| arg.cat.is_frames().then_some(end))
+    }
+
+    /// Logical placement keys for local queues and bound frame banks.
+    /// A view needs storage even without an external FIFO record. A key
+    /// can recur when a queue and its endpoints share storage.
+    pub fn storage_keys(&self) -> impl Iterator<Item = &str> {
+        self.local_fifos()
+            .map(|(_, name)| name)
+            .chain(self.frame_views().map(|(name, _)| name))
+    }
+
     // Every local queue ends in the top scope. Only reserve stems that
     // can own a split bank, including a ring's unplaced element buffer
     // matched by XDC's optional FIFO suffix.
     fn split_conflicts(&self, top: &str, calls: &[TaskOccurrence]) -> HashSet<&str> {
         let mut split = HashSet::new();
-        let frames = || {
-            self.stream_arguments()
-                .filter(|((_, _, arg), _)| arg.cat.is_frames())
-        };
-        if frames().next().is_none() {
+        if self.frame_views().next().is_none() {
             return split;
         }
         let ends = crate::frame_channel_half_instance_names(top);
@@ -350,13 +360,13 @@ impl Task {
                 }
             }
         }
-        let queues = self
-            .local_fifos()
-            .map(|(_, name)| name)
-            .chain(frames().map(|(_, (name, _))| name));
-        fixed.extend(queues.filter(|n| target(n)).map(rtl_array_name));
+        fixed.extend(
+            self.storage_keys()
+                .filter(|n| target(n))
+                .map(rtl_array_name),
+        );
         if !fixed.is_empty() {
-            for (_, (name, role)) in frames() {
+            for (name, role) in self.frame_views() {
                 let [send, recv] = crate::frame_channel_half_instance_names(name);
                 if fixed.contains(role.select(send, recv).as_str()) {
                     split.insert(name);

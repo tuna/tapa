@@ -15,11 +15,3 @@ pub use floor_graph::{
     ControlInterface, DirectedNet, FloorGraph, GraphError, MemoryInterface, NetKind, PlacementEdge,
     Vertex,
 };
-
-/// A bound frame view requires a bank even when the flattened top omits
-/// the external FIFO declaration. An ordinary frame annotation does not.
-pub(crate) fn frame_views(call: &tapa_ir::TaskInstance) -> impl Iterator<Item = &str> {
-    call.args
-        .values()
-        .filter_map(|arg| arg.name().filter(|_| arg.cat.is_frames()))
-}

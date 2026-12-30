@@ -9,6 +9,8 @@
 //! those stream records into Head/Body/Tail handshake pipelines and pblock
 //! constraints.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
@@ -799,6 +801,12 @@ impl fmt::Display for RoutedChannel {
     }
 }
 
+// Only declared placements require other routes. Each path nevertheless
+// pins an endpoint to one slot, even in a larger or missing placement.
+type Pin = Cell<Option<Coor>>;
+type Children<'a> =
+    BTreeMap<Cow<'a, str>, (Pin, Option<&'a Coor>, Option<&'a crate::TaskInstance>)>;
+
 impl PipelineRoute {
     /// XDC assigns one register region to each emitted Body cell.
     #[must_use]
@@ -806,15 +814,16 @@ impl PipelineRoute {
         u32::try_from(self.reg_regions.len()).ok()
     }
 
-    // A controller occupies one slot, shared by all paths to that controller.
-    // Stream endpoints are independent unless the task placements are known.
-    fn check_ends(&self, ends: [(&str, &mut Option<Coor>); 2]) -> Result<(), String> {
+    fn check_ends(&self, ends: [(&str, Option<&Pin>); 2]) -> Result<(), String> {
         let [head, .., tail] = self.route.as_slice() else {
             unreachable!("checked path")
         };
         for ((role, region), &(x, y)) in ends.into_iter().zip([head, tail]) {
+            let Some(region) = region else {
+                continue;
+            };
             let pin = Coor::slot(x, y);
-            if let Some(r) = region.replace(pin).filter(|r| !pin.is_inside(r)) {
+            if let Some(r) = region.replace(Some(pin)).filter(|r| !pin.is_inside(r)) {
                 return Err(format!(
                     "{} route conflicts with {role} placement `{r}` (inconsistent direction or slot `{}`)",
                     self.channel, SlotTag((x, y))
@@ -876,16 +885,14 @@ impl FloorplanResult {
         self.regions.values().copied().chain(cells)
     }
 
-    /// Look up a child's placement given its canonical instance name in
-    /// `top`. A FIFO key places only its Tail unless the child's local
-    /// controller independently confirms the same placement.
+    /// When a key names both storage and a task, the global controller
+    /// and a colocated local controller confirm it also places the task.
     #[must_use]
-    pub fn child_region(&self, top: &crate::Task, name: &str) -> Option<Coor> {
-        let slot = *self.regions.get(name)?;
-        (!top.fifos.contains_key(name)
-            || self.regions.contains_key(global_controller_instance_name())
-                && self.regions.get(&local_controller_instance_name(name)) == Some(&slot))
-        .then_some(slot)
+    pub fn controller_confirms_child(&self, name: &str) -> bool {
+        self.regions.contains_key(global_controller_instance_name())
+            && self.regions.get(name).is_some_and(|slot| {
+                self.regions.get(&local_controller_instance_name(name)) == Some(slot)
+            })
     }
 
     fn check_grid(&self) -> Result<(), String> {
@@ -904,7 +911,8 @@ impl FloorplanResult {
     /// Check the saved paths and index them by logical channel.
     ///
     /// Supply the flattened PL top to check FIFO and control crossings.
-    /// Missing or ambiguous placements leave that endpoint unchecked.
+    /// Supplied paths must agree on each known endpoint. Requiring a
+    /// missing crossing still needs explicit, unambiguous placements.
     pub fn routed(&self, top: Option<&crate::Task>) -> Result<RoutedFloorplan<'_>, String> {
         self.route_index(top, &[])
     }
@@ -929,25 +937,33 @@ impl FloorplanResult {
     ) -> Result<RoutedFloorplan<'_>, String> {
         self.check_grid()?;
         let global = self.regions.get(global_controller_instance_name());
-        // A call can identify its join policy even when its slot is unknown.
-        // Duplicate labels prove neither the slot nor the join policy.
-        let mut placements = BTreeMap::new();
+        // A unique call identifies the binding and join policy even if
+        // it has no explicit placement. Duplicate labels prove neither.
+        let mut placements = Children::new();
         if let Some(top) = top {
             for (task, index, call) in top.invocations() {
                 let name = call.canonical_name(task, index);
-                let child = self.child_region(top, &name);
+                let declared = self.regions.get(name.as_ref());
                 placements
                     .entry(name)
-                    .and_modify(|p| *p = None)
-                    .or_insert(Some((child, call)));
+                    .and_modify(|(_, _, call)| *call = None)
+                    .or_insert_with(|| (Pin::new(declared.copied()), declared, Some(call)));
+            }
+            for key in top.storage_keys() {
+                if let Some((pin, declared, _)) = placements.get_mut(key) {
+                    if !self.controller_confirms_child(key) {
+                        pin.set(None);
+                        *declared = None;
+                    }
+                }
             }
         }
         let endpoints = |fifo: &crate::InterconnectDefinition| {
             [&fifo.produced_by, &fifo.consumed_by].map(|endpoint| {
                 let (task, index, call) = top?.invocation(endpoint.as_ref()?)?;
-                placements
-                    .get(call.canonical_name(task, index).as_ref())?
-                    .and_then(|(slot, _)| slot)
+                let (pin, declared, owner) =
+                    placements.get(call.canonical_name(task, index).as_ref())?;
+                owner.map(|_| (pin, declared.copied()))
             })
         };
         let mut checked = RoutedFloorplan {
@@ -964,8 +980,8 @@ impl FloorplanResult {
                 let Some(stream) = task.fifos.get(fifo).filter(|f| f.depth.is_some()) else {
                     return Err(format!("stream route names unknown internal FIFO `{fifo}`"));
                 };
-                let [mut src, mut dst] = endpoints(stream);
-                route.check_ends([("producer", &mut src), ("consumer", &mut dst)])?;
+                let [src, dst] = endpoints(stream).map(|end| end.map(|(pin, _)| pin));
+                route.check_ends([("producer", src), ("consumer", dst)])?;
             }
             checked.insert(route, latency)?;
         }
@@ -974,37 +990,24 @@ impl FloorplanResult {
             if fifo.depth.is_none() || checked.streams.contains_key(name.as_str()) {
                 continue;
             }
-            let [src, dst] = endpoints(fifo);
+            let [src, dst] = endpoints(fifo).map(|p| p?.1);
             if src.zip(dst).is_some_and(|(a, b)| a.distance(b) > 0) {
                 return Err(format!("cross-slot stream `{name}` is missing its route"));
             }
         }
-        checked.resolve_banks()?;
-        let mut root = checked.resolve_controls(global.copied(), origins)?;
-        if top.is_some() {
-            for &instance in checked.controls.keys() {
-                if !placements.contains_key(instance) {
-                    return Err(format!(
-                        "control route names unknown child instance `{instance}`"
-                    ));
-                }
-            }
-            for &endpoint in checked.buses.keys() {
-                let arg = match placements.get(endpoint.instance.as_str()) {
-                    Some(Some((_, call))) => call.args.get(&endpoint.port),
-                    Some(None) => continue,
-                    None => None,
-                };
-                let memory = arg.filter(|arg| arg.cat.is_mmap_like());
-                if memory.and_then(crate::Arg::name) != Some(&endpoint.top_port) {
-                    return Err(format!("AXI route names unknown {endpoint}"));
-                }
+        if top.is_none() {
+            let owners = checked.buses.keys().map(|e| e.instance.as_str());
+            for name in checked.controls.keys().copied().chain(owners) {
+                let slot = self.regions.get(name);
+                placements.insert(name.into(), (Pin::new(slot.copied()), slot, None));
             }
         }
+        checked.resolve_banks(&placements)?;
+        let mut root = checked.resolve_controls(global.copied(), origins, &placements)?;
         if root.is_some() || !checked.controls.is_empty() {
-            for (instance, placement) in placements {
-                if let Some((child, call)) = placement {
-                    checked.check_child(&instance, call, &mut root, child)?;
+            for (instance, (_, declared, call)) in placements {
+                if let Some(call) = call {
+                    checked.check_child(&instance, call, &mut root, declared.copied())?;
                 }
             }
         }
@@ -1100,22 +1103,25 @@ impl<'a> RoutedFloorplan<'a> {
         &mut self,
         declared: Option<Coor>,
         origins: &[TaskOccurrence],
+        placements: &Children,
     ) -> Result<Option<Coor>, String> {
-        let mut root = declared;
+        let root = Cell::new(declared);
         let data_latency = self.flush_cycles;
         for (&instance, paths) in &self.controls {
-            let mut child = self.regions.get(instance).copied();
+            let (child, _, _) = placements.get(instance).ok_or_else(|| {
+                format!("control route names unknown child instance `{instance}`")
+            })?;
             for (channel, path) in ControlChannel::ALL.into_iter().zip(paths) {
                 if let Some(path) = path {
                     let (src, dst, _) = channel.connection(
-                        ("global controller", &mut root),
-                        ("child", &mut child),
+                        ("global controller", Some(&root)),
+                        ("child", Some(child)),
                         0,
                     );
                     path.check_ends([src, dst])?;
                 }
             }
-            if let Some(slot) = child {
+            if let Some(slot) = child.get() {
                 self.local_region(instance, slot)?;
             }
             let [launch, reset, completion] = *paths;
@@ -1135,6 +1141,7 @@ impl<'a> RoutedFloorplan<'a> {
                 .ok_or_else(|| format!("child `{instance}` reset flush latency exceeds u32"))?;
             self.flush_cycles = self.flush_cycles.max(flush);
         }
+        let mut root = root.get();
         let pairs = origins.iter().filter_map(TaskOccurrence::scope_controllers);
         for name in pairs.flatten() {
             if let Some(&slot) = self.regions.get(&name) {
@@ -1150,11 +1157,23 @@ impl<'a> RoutedFloorplan<'a> {
         Ok(declared.and(root))
     }
 
-    fn resolve_banks(&mut self) -> Result<(), String> {
+    fn resolve_banks(&mut self, placements: &Children) -> Result<(), String> {
         // Resolve child and bank placements once per bus. Channels follow
         // protocol order even when a saved plan interleaves several buses.
         for (endpoint, (bank, paths)) in &self.buses {
-            let region = self.regions.get(&endpoint.instance);
+            let unknown = || format!("AXI route names unknown {endpoint}");
+            let (region, _, child) = placements
+                .get(endpoint.instance.as_str())
+                .ok_or_else(unknown)?;
+            if let Some(call) = child {
+                let memory = call
+                    .args
+                    .get(&endpoint.port)
+                    .filter(|arg| arg.cat.is_mmap_like());
+                if memory.and_then(crate::Arg::name) != Some(&endpoint.top_port) {
+                    return Err(unknown());
+                }
+            }
             let mut common = None;
             for route in paths.iter().flatten() {
                 let RoutedChannel::Axi { channel, .. } = route.channel else {
@@ -1167,8 +1186,8 @@ impl<'a> RoutedFloorplan<'a> {
                 } else {
                     (destination, source, "end")
                 };
-                if let Some(region) = region.filter(|r| !Coor::slot(child.0, child.1).is_inside(r))
-                {
+                let pin = Coor::slot(child.0, child.1);
+                if let Some(region) = region.replace(Some(pin)).filter(|r| !pin.is_inside(r)) {
                     let slot = region
                         .atomic_slot()
                         .map_or_else(|| region.to_string(), slot_tag);
@@ -1416,6 +1435,12 @@ mod tests {
         plan.routes.last_mut().unwrap().route[1] = (0, 1);
         let error = plan.routed(None).unwrap_err();
         assert!(error.contains("different bank-side slots"), "{error}");
+        // The same child must also occupy one slot across both buses
+        // when the saved plan has no explicit instance placement.
+        plan.regions.clear();
+        plan.routes.last_mut().unwrap().route = vec![(0, 1), TERMINAL];
+        let error = plan.routed(None).unwrap_err();
+        assert!(error.contains("must start at child slot"), "{error}");
     }
 
     fn sample_result() -> FloorplanResult {

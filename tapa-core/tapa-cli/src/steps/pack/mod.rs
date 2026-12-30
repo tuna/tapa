@@ -582,6 +582,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let work = dir.path();
             let mut state = write_state(work, target);
+            // An opaque top still has to honor the saved physical endpoints.
+            state.graph.tasks.get_mut("Top").unwrap().level = TaskLevel::Lower;
             let mut plan = crate::testutil::mock_floorplan_result("u280", (2, 3));
             plan.regions.insert("reader".into(), Coor::slot(0, 1));
             // Read data must travel from the bank to the reader.
@@ -615,8 +617,10 @@ mod tests {
                 if message.contains("--custom-rtl") && message.contains("after floorplanning"))
             );
             assert!(matches!(pack(&[]), CliError::Floorplan(message)
-                if message.contains("reader") && message.contains("ReadData")));
-            // Once the path fits, the unbound endpoint is itself an error.
+                if message.contains("reader") && message.contains("ReadData")
+                    && message.contains("must end at child slot")));
+            // With a known hierarchy, a well-oriented route still needs an owner.
+            state.graph.tasks.get_mut("Top").unwrap().level = TaskLevel::Upper;
             let plan = state.floorplan.as_mut().unwrap();
             let route = &mut plan.routes[0];
             route.route.reverse();

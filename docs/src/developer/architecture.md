@@ -666,9 +666,10 @@ in FIFO key order. A displaced bank uses its private bundle.
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. The selected plan and implementation candidates use the
 flattened top to constrain `q_0_Top` and `q_0_Top_fifo` separately.
-Only internal queues and bound frame views require storage, including
-frame banks for external lanes without a FIFO entry. A passthrough has
-none. Tasks named `foo` and `foo_fifo` use their literal hierarchy names,
+`Task::storage_keys` identifies internal queues and bound frame views,
+including frame banks for external lanes without a FIFO entry. A
+passthrough reserves no storage key, even with a depthless record.
+Tasks named `foo` and `foo_fifo` use their literal hierarchy names,
 so a sparse plan placing one leaves the other free. When a saved key names
 both a FIFO and a child, the colocated local controller confirms whether
 the key also places the child. A route
@@ -1078,10 +1079,11 @@ index. Placements, slot usage and every pipeline stage must fit the grid
 stored in the plan. `FloorplanResult::referenced_regions` lists these
 regions for device checks. Each channel has at most one path. A crossing
 has distinct endpoint slots and each Body register sits on its path.
-Saved plans can repeat slots and list registers in any order. Control
-paths share the global controller slot and agree on each child's slot
-even when placements are missing. A local controller shares its child's
-slot. Both controllers for a nested upper task share the global slot.
+Saved plans can repeat slots and list registers in any order. All
+stream, memory and control routes to a known child must agree on its
+slot even when the placement is missing. Control paths share the global
+controller slot. A local controller shares its child's slot. Both
+controllers for a nested upper task share the global slot.
 When a placement spans several slots, the controllers and their route
 endpoints must share a slot inside all applicable rectangles. Packaging
 uses `FloorplanResult::routed_projection` to include the original upper

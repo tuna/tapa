@@ -132,16 +132,7 @@ impl<'a> OccupiedNames<'a> {
         }
         // Only placed queues and frame banks reserve a suffixed hierarchy.
         // Split halves and renamed banks have their own instance names.
-        let frames = top
-            .invocations()
-            .flat_map(|(_, _, call)| super::frame_views(call));
-        let mut streams: BTreeMap<_, _> = top
-            .fifos
-            .keys()
-            .map(String::as_str)
-            .chain(frames)
-            .map(|key| (key, false))
-            .collect();
+        let mut streams: BTreeMap<_, _> = top.storage_keys().map(|key| (key, false)).collect();
         let mut aliases = Vec::new();
         for alias in co_located {
             let name = alias.name.as_str();
@@ -408,23 +399,25 @@ mod tests {
             ring["ring"] = 4.into();
             let mut port = typed_port(cat, "out", "int", 32);
             port["frame"] = 4.into();
-            let graph = task_graph(
-                "Top",
-                tapa_ir::Target::XilinxVitis,
-                serde_json::json!({
-                    "Top": {"level": "upper", "ports": [ring], "tasks": {
-                        "A": [{"name": "q_fifo", "args": {"out": arg("q", cat)}}]
-                    }, "fifos": {"q": {"produced_by": ["A", 0]}}},
-                    "A": {"level": "lower", "ports": [port]}
-                }),
-            );
-            let built = FloorGraph::build(&tapa_ir::flatten(&graph).unwrap());
-            if cat == "ostream" {
-                assert!(built.unwrap().index_of("q_fifo").is_some());
-            } else {
-                assert!(
-                    matches!(built, Err(GraphError::NameConflict { name, .. }) if name == "q_fifo")
+            for instance in ["q", "q_fifo"] {
+                let graph = task_graph(
+                    "Top",
+                    tapa_ir::Target::XilinxVitis,
+                    serde_json::json!({
+                        "Top": {"level": "upper", "ports": [ring], "tasks": {
+                            "A": [{"name": instance, "args": {"out": arg("q", cat)}}]
+                        }, "fifos": {"q": {"produced_by": ["A", 0]}}},
+                        "A": {"level": "lower", "ports": [port]}
+                    }),
                 );
+                let built = FloorGraph::build(&tapa_ir::flatten(&graph).unwrap());
+                if cat == "ostream" {
+                    assert!(built.unwrap().index_of(instance).is_some());
+                } else {
+                    assert!(
+                        matches!(built, Err(GraphError::NameConflict { name, .. }) if name == instance)
+                    );
+                }
             }
         }
     }

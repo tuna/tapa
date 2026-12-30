@@ -5,7 +5,7 @@
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use std::fmt::{self, Write};
 
 use tapa_ir::floorplan::slot_tag;
@@ -114,14 +114,13 @@ fn placement_cells<'a>(
     flat_top: Option<&tapa_ir::Task>,
     routed_streams: &BTreeMap<&str, &PipelineRoute>,
 ) -> Result<BTreeMap<Coor, RegionCells>, XdcError> {
-    let mut views = HashSet::new();
-    let mut shared = HashSet::new();
+    let mut storage = HashMap::new();
     if let Some(top) = flat_top {
+        storage.extend(top.storage_keys().map(|key| (key, false)));
         for (task, index, call) in top.invocations() {
-            views.extend(crate::graph::frame_views(call));
             let name = call.canonical_name(task, index);
-            if top.fifos.contains_key(name.as_ref()) && result.child_region(top, &name).is_some() {
-                shared.insert(name);
+            if let Some(shared) = storage.get_mut(name.as_ref()) {
+                *shared = result.controller_confirms_child(&name);
             }
         }
     }
@@ -162,16 +161,15 @@ fn placement_cells<'a>(
         Ok(())
     };
     for (key, &region) in &result.regions {
-        let storage = flat_top.map(|top| {
-            top.fifos.get(key).is_some_and(|q| q.depth.is_some()) || views.contains(key.as_str())
-        });
+        let shared = storage.get(key.as_str());
+        let fifo = flat_top.map(|_| shared.is_some());
         // A shared key requires a separate match for the child even
         // when only the stages of a split FIFO are constrained below.
-        if storage == Some(true) && shared.contains(key.as_str()) {
+        if shared == Some(&true) {
             place(key, region, Some(false))?;
         }
         if !routed(key) {
-            place(key, region, storage)?;
+            place(key, region, fifo)?;
         }
     }
     let conflicts = owners.iter().filter_map(|(stem, &[bare, _])| {
@@ -1021,6 +1019,29 @@ if {[llength $tapa_reset_nets]} {
         let top = &graph.tasks["Top"];
         let fifo = crate::render_xdc(&plan, Some(top)).unwrap();
         assert!(fifo.contains("{foo_fifo}") && !fifo.contains("{foo}"));
+        // The Tail key leaves the producer free. Its Launch and stream
+        // paths must still agree on where that producer actually sits.
+        plan.routes.push(PipelineRoute {
+            channel: RoutedChannel::Control {
+                instance: "foo".into(),
+                channel: ControlChannel::Launch,
+            },
+            route: vec![(0, 0), (1, 0)],
+            scheme: PipelineScheme::Single,
+            reg_regions: Vec::new(),
+        });
+        crate::render_xdc(&plan, Some(top)).unwrap();
+        plan.routes.push(PipelineRoute {
+            channel: stream("foo"),
+            route: vec![(0, 1), (0, 0)],
+            ..plan.routes[0].clone()
+        });
+        let error = crate::render_xdc(&plan, Some(top)).unwrap_err();
+        assert!(
+            error.to_string().contains("conflicts with child placement"),
+            "{error}"
+        );
+        plan.routes.clear();
         let slot = Coor::slot(0, 0);
         plan.regions
             .insert(global_controller_instance_name().into(), slot);
@@ -1060,6 +1081,19 @@ if {[llength $tapa_reset_nets]} {
         let xdc = crate::render_xdc(&result, Some(&graph.tasks["Top"])).unwrap();
         assert!(slot_section(&xdc, (1, 1)).contains("{q_0}"));
         assert!(slot_section(&xdc, (0, 0)).contains("{q_0_fifo}"));
+        // A confirmed shared key names both the task and the inferred bank.
+        let shared = fixture("q[0]");
+        let slot = Coor::slot(0, 0);
+        result
+            .regions
+            .insert(global_controller_instance_name().into(), slot);
+        result
+            .regions
+            .insert(local_controller_instance_name("q[0]"), slot);
+        result.regions.remove("q_0");
+        let xdc = crate::render_xdc(&result, Some(&shared.tasks["Top"])).unwrap();
+        let cells = slot_section(&xdc, (0, 0));
+        assert!(cells.contains("{q_0}") && cells.contains("{q_0_fifo}"));
         assert!(matches!(
             FloorGraph::build(&fixture("q_0_fifo")),
             Err(GraphError::NameConflict { name, .. }) if name == "q_0_fifo"
