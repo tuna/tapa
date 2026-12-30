@@ -113,7 +113,7 @@ void EmitStreamFifos(const Port& port, CodeSink& out) {
 
 // The wrapper forwards the graph's parameters in order. Only an upper
 // shell expands ports into addresses, and it makes no call.
-std::string Wrapper(const TaskSignature& task,
+std::string Wrapper(const TaskModel& task,
                     const std::vector<std::string>& params,
                     const CodeSink& body, llvm::StringRef callee) {
   std::string code;

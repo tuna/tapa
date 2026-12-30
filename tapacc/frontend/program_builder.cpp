@@ -111,7 +111,10 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   llvm::raw_string_ostream readable(name);
   def->getNameForDiagnostic(readable, tu.ctx.getPrintingPolicy(),
                             /*Qualified=*/true);
-  if (first && !owner.internal) owner.ports = IndexPorts(def);
+  // A primary leaf needs unexpanded ports only if its body is selected.
+  if (first && !owner.internal &&
+      (source.chain || !def->getDescribedFunctionTemplate()))
+    owner.ports = IndexPorts(def);
   const bool specialization = def->isFunctionTemplateSpecialization();
   bool implicit = false;
   if (specialization) {
@@ -529,7 +532,9 @@ bool ProgramBuilder::MergeAndDiscover(const TaskTargets& targets) {
   std::map<std::string_view, llvm::SmallPtrSet<Function*, 2>> mapped;
   // Keep every requested spelling, even when a later TU disagrees.
   const auto bind = [&](Function& def, const std::string& name) {
-    if (!def.internal && targets.count(name)) mapped[name].insert(&def);
+    const auto found = targets.find(name);
+    if (!def.internal && found != targets.end())
+      mapped[found->first].insert(&def);
   };
   for (auto& [key, def] : functions_) {
     if (!def.tu) continue;
@@ -794,15 +799,19 @@ void ProgramBuilder::BindGuards(Function& task) {
   if (!task.is_template_spec) return;
   // Implicit specializations share their primary's body even in files
   // that never instantiate it. An explicit specialization owns its body.
-  auto& variants = task.Written()->variants;
-  if (!variants) variants = std::make_unique<Template>();
-  auto& [signature, guards] = *variants;
-  // Diagnostics use the first backend's first task.
-  if (!signature || std::tie(task.target, task.name) <
-                        std::tie(signature->target, signature->name))
-    signature = &task;
+  auto& owner = *task.Written();
+  if (!owner.variants) owner.variants = std::make_unique<TargetGuards>();
+  // The primary itself is never a graph node. Its source body takes
+  // the first selected specialization's name, level and default target.
+  if (task.primary &&
+      (owner.variants->empty() ||
+       std::tie(task.target, task.name) < std::tie(owner.target, owner.name))) {
+    owner.name = task.name;
+    owner.target = task.target;
+    owner.level = task.level;
+  }
   // A collision can give a specialization a name unlike its key.
-  auto& group = guards[task.target];
+  auto& group = (*owner.variants)[task.target];
   const auto guard = TaskGuardDefine(task.name);
   group.insert(std::lower_bound(group.begin(), group.end(), guard), guard);
 }
@@ -866,11 +875,10 @@ bool ProgramBuilder::BindTasks(TuIndex& tu) {
             compatible &= tu.BindInterface(*sighting, local);
         }
       }
-      const auto& spec = *task.variants->signature;
-      source.primary = std::make_unique<TaskSignature>(
-          TaskSignature{spec.name, spec.readable_name, "", spec.level,
-                        spec.target, IndexPorts(def)});
-      auto& ports = source.primary->ports;
+      // Rebind the unexpanded parameters for this declaration. Another
+      // TU can spell the same primary's parameter names differently.
+      auto& ports = task.ports;
+      ports = IndexPorts(def);
       for (unsigned i = 0; i < ports.size(); ++i) {
         const auto frame = frame_sizes_.find({task, i});
         if (frame != frame_sizes_.end()) ports[i].frame = frame->second.value;

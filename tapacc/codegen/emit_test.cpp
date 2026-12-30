@@ -24,7 +24,7 @@ CodeSink StreamOps(const std::string& signature, bool qdma = false) {
 CodeSink ControlOps(const std::string& signature) {
   const auto probe = ParseProbe(signature);
   CodeSink out;
-  TaskSignature model;
+  TaskModel model;
   model.ports = IndexPorts(probe.fn);
   model.level = TaskLevel::kUpper;
   const TaskDecl task{model, probe.fn};

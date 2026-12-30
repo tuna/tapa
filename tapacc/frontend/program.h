@@ -142,9 +142,18 @@ struct StreamDecl {
   std::optional<Endpoint> consumed_by = std::nullopt;
 };
 
-// Port order, spelling and target are shared by the task graph, the
-// declaration rewriter and template wrappers.
-struct TaskSignature {
+// Only an upper task has a graph of child instances and FIFOs.
+struct TaskBody {
+  // A middle task hands each stream port on to a single child.
+  std::map<PortIndex, Endpoint> forwarded;
+
+  // One group per canonical child. JSON orders the groups by hardware name.
+  std::map<const TaskModel*, std::vector<Instance>> instances;
+  std::map<std::string, StreamDecl> streams;
+};
+
+// The graph and the source rewriter use one ordered set of ports.
+struct TaskModel {
   std::string name;           // task key (mangled for template specializations)
   std::string readable_name;  // Qualified C++ spelling.
   std::string call_name;      // C++ callee for a template leaf wrapper.
@@ -153,6 +162,11 @@ struct TaskSignature {
 
   std::vector<Port> ports;
   bool host_kernel = false;  // PL control registers and C linkage.
+  // AI Engine leaf tasks only: the bytes of the body's local variables,
+  // which the kernel keeps on its stack.
+  uint32_t aie_stack_bytes = 0;
+  std::unique_ptr<TaskBody> body;
+
   bool IsAieKernel() const {
     return target == SynthTarget::Aie && level == TaskLevel::kLower;
   }
@@ -185,7 +199,7 @@ struct PortDecl {
 // Bind a graph signature to this translation unit. A shared definition
 // can select a different target per variant without changing the graph.
 struct TaskDecl {
-  const TaskSignature& signature;
+  const TaskModel& signature;
   const clang::FunctionDecl* def;
   const clang::FunctionDecl* invoker = nullptr;
   SynthTarget target = signature.target;
@@ -197,24 +211,6 @@ struct TaskDecl {
     return IsUpper() && target == SynthTarget::HLS &&
            !signature.Parameter(param).channels;
   }
-};
-
-// Only an upper task has a graph of child instances and FIFOs.
-struct TaskBody {
-  // A middle task hands each stream port on to a single child.
-  std::map<PortIndex, Endpoint> forwarded;
-
-  // One group per canonical child. JSON orders the groups by hardware name.
-  std::map<const TaskModel*, std::vector<Instance>> instances;
-  std::map<std::string, StreamDecl> streams;
-};
-
-// The graph survives the Clang actions that contributed its definitions.
-struct TaskModel : TaskSignature {
-  // AI Engine leaf tasks only: the bytes of the body's local variables,
-  // which the kernel keeps on its stack.
-  uint32_t aie_stack_bytes = 0;
-  std::unique_ptr<TaskBody> body;
 };
 
 // Reserve read and write names together. An AI Engine kernel's body

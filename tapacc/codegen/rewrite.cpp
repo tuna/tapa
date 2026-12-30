@@ -685,16 +685,14 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
     const auto* source = tu.Source(func);
     auto* task = source ? &source->task : nullptr;
     if (task && task->selected && !task->is_template_spec) continue;
-    const auto* variants =
-        task && task->variants ? &task->variants->guards : nullptr;
+    const auto* variants = task ? task->variants.get() : nullptr;
     if (variants ||
         (task && !task->selected && task->level == TaskLevel::kUpper)) {
-      const auto& signature = source->primary ? *source->primary : *task;
       const auto* def = source->decl;
-      const TaskDecl model{signature, def, nullptr,
-                           variants ? signature.target : SynthTarget::HLS};
+      const TaskDecl model{*task, def, nullptr,
+                           variants ? task->target : SynthTarget::HLS};
       const bool defined = func->isThisDeclarationADefinition();
-      if (variants && defined && signature.level == TaskLevel::kLower) {
+      if (variants && defined && task->level == TaskLevel::kLower) {
         guard_task(model, *variants);
         continue;
       }
@@ -703,10 +701,10 @@ void ProgramBuilder::RewriteTreeFiles(const TuIndex& tu,
       if (!variants && func == def) {
         edits.Describe("unreachable task '" + func->getNameAsString() + "'");
         for (const auto* decl : def->getMostRecentDecl()->redecls())
-          Backend({signature, decl, nullptr, SynthTarget::HLS})
+          Backend({*task, decl, nullptr, SynthTarget::HLS})
               .RewriteSignature(edits, decl->getBeginLoc());
       } else if (variants && defined) {
-        edits.Describe("upper task '" + signature.name + "'");
+        edits.Describe("upper task '" + task->name + "'");
       }
       CleanSignature(func, edits, variants ? nullptr : &model);
       if (defined) {

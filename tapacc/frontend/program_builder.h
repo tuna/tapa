@@ -110,11 +110,6 @@ class ProgramBuilder {
     std::vector<Function*> owned;
   };
 
-  struct Template {
-    const TaskSignature* signature = nullptr;
-    TargetGuards guards;
-  };
-
   // The first sighting owns the ports and body analysis. A shared
   // definition has one task name, target and template binding.
   struct Function : TaskModel {
@@ -134,7 +129,7 @@ class ProgramBuilder {
     std::string entry_scope;    // namespace of wrapper or concrete body
     Function* primary = nullptr;
     // Only the declaration spelling a selected template body owns guards.
-    std::unique_ptr<Template> variants;
+    std::unique_ptr<TargetGuards> variants;
     bool shared = false;
     bool hidden = false;
     bool pattern = false;
@@ -186,8 +181,6 @@ class ProgramBuilder {
     struct Binding : SourceFunction {
       Binding(Function& task, size_t length)
           : task(task), name_length(length) {}
-      // Only a primary template needs an unexpanded local parameter list.
-      std::unique_ptr<TaskSignature> primary;
       Function& task;
       bool changed_graph = false;
       size_t name_length;  // Before the internal linkage suffix.
