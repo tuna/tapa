@@ -9,8 +9,8 @@ use tapa_ir::port::{rtl_array_name, rtl_identifier, ControlNames};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
-    global_controller_instance_name, local_controller_instance_name, AxiChannel, AxiEndpoint,
-    ControlChannel, PortBinding,
+    global_controller_instance_name, local_controller_instance_name, AxiChannel, ControlChannel,
+    PortBinding,
 };
 
 use crate::graph::floor_graph::{
@@ -38,8 +38,8 @@ pub(super) fn generated_aliases(
             apart_from: None,
         });
     };
-    for binding in interfaces {
-        let interface = &binding.interface.bus;
+    for &(entry, task_vertex) in interfaces {
+        let interface = &entry.bus;
         let port = &interface.endpoint.top_port;
         let bus = names.memory(port);
         for (channel, _) in interface.enabled_channels() {
@@ -51,7 +51,7 @@ pub(super) fn generated_aliases(
         if let Some(bridge) = interface.bridge_instance() {
             // A bridge's local FIFO stays with the leaf. Only AXI crosses.
             occupied.claim(bridge, NameOwner::Bridge(port))?;
-            alias(bridge.to_owned(), binding.task_vertex);
+            alias(bridge.to_owned(), task_vertex);
         }
     }
 
@@ -230,54 +230,14 @@ impl NameOwner<'_> {
 }
 
 /// One physical interface and its unique owner in the placement graph.
-pub(super) struct MemoryBinding<'a> {
-    pub interface: &'a MemoryInterface,
-    pub task_vertex: usize,
-    /// Expected data width if this port can use a FIFO bridge.
-    async_width: Option<u32>,
-}
-
-pub(super) fn validate_bus(
-    binding: &MemoryBinding<'_>,
-    names: &ControlNames<'_>,
-) -> Result<(), GraphError> {
-    let interface = &binding.interface.bus;
-    let AxiEndpoint {
-        instance,
-        port,
-        top_port,
-    } = &interface.endpoint;
-    let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
-        port: top_port.clone(),
-        detail,
-    };
-    if let Some(actual) = interface.bridge_instance() {
-        let Some(width) = binding.async_width else {
-            return Err(unsupported(format!(
-                "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
-            )));
-        };
-        let stable = async_mmap_bridge_instance_name(&names.memory(top_port));
-        if actual != stable {
-            return Err(unsupported(format!(
-                "async bridge name `{actual}` does not match stable hierarchy `{stable}`"
-            )));
-        }
-        if interface.data_width() != width {
-            return Err(unsupported(format!(
-                "async bridge `{actual}` has a {}-bit data bus for {width}-bit elements",
-                interface.data_width()
-            )));
-        }
-    }
-    Ok(())
-}
+pub(super) type MemoryBinding<'a> = (&'a MemoryInterface, usize);
 
 /// Pair every physical interface with one declared endpoint before
 /// checking bridge names or materializing placement vertices.
 pub(super) fn matched_memory_interfaces<'a, 'g>(
     bindings: impl Iterator<Item = (usize, &'g str, PortBinding<'g>)>,
     memory: &'a [MemoryInterface],
+    names: &ControlNames<'_>,
 ) -> Result<Vec<MemoryBinding<'a>>, GraphError> {
     let mut expected = Vec::with_capacity(memory.len());
     for (task_vertex, instance, binding) in bindings {
@@ -319,7 +279,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
         }
     }
     let mut matched = Vec::with_capacity(expected.len());
-    for (instance, port, top_port, task_vertex, async_width) in expected {
+    for &(instance, port, top_port, task_vertex, _) in &expected {
         let Some(interface) = provided.remove(&(instance, port, top_port)) else {
             return Err(GraphError::MissingMemoryInterface {
                 instance: instance.to_owned(),
@@ -327,11 +287,7 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
                 top_port: top_port.to_owned(),
             });
         };
-        matched.push(MemoryBinding {
-            interface,
-            task_vertex,
-            async_width,
-        });
+        matched.push((interface, task_vertex));
     }
     if let Some(interface) = provided.into_values().next() {
         let endpoint = &interface.bus.endpoint;
@@ -340,6 +296,35 @@ pub(super) fn matched_memory_interfaces<'a, 'g>(
             port: endpoint.port.clone(),
             top_port: endpoint.top_port.clone(),
         });
+    }
+    // Both rows follow endpoint order. Check the hardware only after
+    // accounting for every expected and supplied binding.
+    for ((entry, _), (instance, port, top_port, _, async_width)) in matched.iter().zip(expected) {
+        let bus = &entry.bus;
+        let Some(bridge) = bus.bridge_instance() else {
+            continue;
+        };
+        let unsupported = |detail| GraphError::UnsupportedMemoryInterface {
+            port: top_port.to_owned(),
+            detail,
+        };
+        let Some(width) = async_width else {
+            return Err(unsupported(format!(
+                "plain mmap endpoint `{instance}.{port}` cannot own an async bridge"
+            )));
+        };
+        let stable = async_mmap_bridge_instance_name(&names.memory(top_port));
+        if bridge != stable {
+            return Err(unsupported(format!(
+                "async bridge name `{bridge}` does not match stable hierarchy `{stable}`"
+            )));
+        }
+        if bus.data_width() != width {
+            return Err(unsupported(format!(
+                "async bridge `{bridge}` has a {}-bit data bus for {width}-bit elements",
+                bus.data_width()
+            )));
+        }
     }
     Ok(matched)
 }

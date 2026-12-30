@@ -17,7 +17,7 @@ use crate::graph::floor_graph::{
     GraphError, MemoryInterface, NetKind, PlacementEdge, Vertex,
 };
 
-use super::validate::{generated_aliases, matched_memory_interfaces, validate_bus, MemoryBinding};
+use super::validate::{generated_aliases, matched_memory_interfaces, MemoryBinding};
 
 /// Share declaration lookups across stream, memory and control connections.
 struct FloorGraphBuilder<'g> {
@@ -25,7 +25,7 @@ struct FloorGraphBuilder<'g> {
     top: &'g tapa_ir::Task,
     ports: PortDeclarations<'g>,
     vertices: Vec<Vertex>,
-    task_vertices: HashMap<&'g str, std::ops::Range<usize>>,
+    task_offsets: HashMap<&'g str, usize>,
     placement_edges: BTreeMap<(usize, usize), PlacementEdge>,
     nets: Vec<DirectedNet>,
     co_located: Vec<CoLocatedInstance>,
@@ -58,7 +58,7 @@ pub fn build_with_scopes(
         top,
         ports: PortDeclarations::of_tasks(&flat.tasks),
         vertices: Vec::new(),
-        task_vertices: HashMap::new(),
+        task_offsets: HashMap::new(),
         placement_edges: BTreeMap::new(),
         nets: Vec::new(),
         co_located: Vec::new(),
@@ -70,12 +70,12 @@ pub fn build_with_scopes(
         .filter(|(_, _, arg)| arg.cat.is_mmap_like())
         .map(|raw @ ((def, index, _), ..)| {
             let binding = builder.ports.binding(&flat.top, raw);
-            let id = builder.task_vertices[def].start + index;
+            let id = builder.task_offsets[def] + index;
             (id, builder.vertices[id].name.as_str(), binding)
         });
-    let interfaces = matched_memory_interfaces(bindings, memory)?;
     let names = top.control_names(flat.target);
-    builder.add_memory_interfaces(&interfaces, banks, &names)?;
+    let interfaces = matched_memory_interfaces(bindings, memory, &names)?;
+    builder.add_memory_interfaces(&interfaces, banks)?;
     let (aliases, control_count) = generated_aliases(
         top,
         &builder.vertices,
@@ -111,9 +111,7 @@ impl FloorGraphBuilder<'_> {
                 .tasks
                 .get(definition)
                 .ok_or_else(|| GraphError::MissingTaskDef(definition.clone()))?;
-            let start = self.vertices.len();
-            self.task_vertices
-                .insert(definition, start..start + calls.len());
+            self.task_offsets.insert(definition, self.vertices.len());
             for (index, instance) in calls.iter().enumerate() {
                 let name = instance.canonical_name(definition, index).into_owned();
                 self.vertices.push(Vertex {
@@ -181,7 +179,7 @@ impl FloorGraphBuilder<'_> {
                             index: key.1,
                         });
                     }
-                    Ok(call.map(|(child, i, _)| self.task_vertices[child].start + i))
+                    Ok(call.map(|(child, i, _)| self.task_offsets[child] + i))
                 };
             let src = vertex("producer", fifo.producer, &fifo.definition.produced_by)?;
             let dst = vertex("consumer", fifo.consumer, &fifo.definition.consumed_by)?;
@@ -248,20 +246,14 @@ impl FloorGraphBuilder<'_> {
         &mut self,
         interfaces: &[MemoryBinding<'_>],
         mut banks: BTreeMap<MemoryBank, BankPlacement>,
-        names: &tapa_ir::port::ControlNames<'_>,
     ) -> Result<(), GraphError> {
-        let mut count = 0;
-        for binding in interfaces {
-            validate_bus(binding, names)?;
-            let interface = binding.interface;
-            if matches!(banks[&interface.bank], BankPlacement::Fabric(_)) {
-                count += interface.bus.enabled_channels().count();
-            }
-        }
+        let count = interfaces
+            .iter()
+            .filter(|(i, _)| matches!(banks[&i.bank], BankPlacement::Fabric(_)))
+            .map(|(i, _)| i.bus.enabled_channels().count())
+            .sum();
         self.nets.reserve_exact(count);
-        for binding in interfaces {
-            let interface = binding.interface;
-            let task_vertex = binding.task_vertex;
+        for &(interface, task_vertex) in interfaces {
             let endpoint = &interface.bus.endpoint;
             let BankPlacement::Fabric(terminal) =
                 banks.get_mut(&interface.bank).expect("validated bank")
