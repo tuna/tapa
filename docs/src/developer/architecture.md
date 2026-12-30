@@ -1533,10 +1533,10 @@ pins. The memory interface takes separate read and write ID parameters
 from the request or response pin on each channel. A width that the
 scanner cannot resolve uses `$bits` on the local request wire.
 
-Both runners bind the same SystemVerilog stream and memory models.
+Both runners use the same SystemVerilog stream, memory and AXI-Lite models.
 XSim writes `tb_<top>.sv` and uses the same path in `run_cosim.tcl`.
-Verilator writes the wrapper in `tb.sv` and the clock and control
-driver in `tb.cpp`. The wrapper instantiates the kernel as `dut`.
+Verilator writes the wrapper in `tb.sv` and drives its clock from
+`tb.cpp`. The wrapper instantiates the kernel as `dut`.
 Its usual name is `tb_<top>`. The Verilator wrapper omits leading
 underscores from the kernel part of this name. A conflict in the
 packaged RTL adds enough trailing `x` characters to keep the wrapper
@@ -1655,8 +1655,11 @@ for one quiet rising edge.
 
 #### AXI-Lite register transfers
 
-For each AXI-Lite control write, both testbenches hold the address, data
-and response channels until their individual rising-edge handshakes.
+The wrapper programs the kernel from a table of address and data pairs.
+The first request runs that table. Later requests service the host's ring
+commands. Each write holds the address, data and response channels until
+their individual rising-edge handshakes. The wrapper updates the master on
+the falling edge and leaves an idle cycle between writes.
 Packaging and cosimulation check the same AXI-Lite register layout.
 Arguments start at word-aligned offsets from `0x10` onward. The first
 four words hold control and interrupt state. Memory addresses and wide
@@ -1693,8 +1696,8 @@ unresolved. The reader stops before HLS alias recovery for any unresolved
 or conflicting low word on the selected slave. A slave without low-word
 declarations can supply offsets in HLS register comments.
 
-A frame ring can also issue a read during the run. The drivers sample
-address acceptance after stream signals settle and capture data on the
+A frame ring can also issue a read during the run. The wrapper samples
+address acceptance after stream signals settle and captures data on the
 response edge. The simulation timeout covers stalled control transfers.
 
 ### Size and bind host buffers

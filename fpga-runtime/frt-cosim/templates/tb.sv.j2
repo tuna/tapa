@@ -133,10 +133,10 @@ module {{ module }}{% if native %} (
 {% endif %}  input wire ap_start,
   output wire ap_done, ap_ready
 {% else %}
-{% for signal in control_signals() -%}
-{% let (port, width) = self.control_port(signal) -%}
-  {% if port.direction == tapa_protocol::PortDir::Output %}input{% else %}output{% endif %} wire {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }},
-{% endfor %}  output wire interrupt
+  input wire control_request,
+  output bit control_ack = 0,
+{% if control %}  output bit control_failed = 0, control_finished = 0,
+{% endif %}  output wire interrupt
 {% endif %}){% endif %};
 {% if !buses.is_empty() || control %}
 import "DPI-C" function bit tapa_dpi_init();
@@ -161,12 +161,12 @@ function automatic int unsigned bind_stream(input string name, input int unsigne
   return result;
 endfunction
 {% endif %}
-{% if !native %}
 {% if control %}
 import "DPI-C" function bit tapa_ctrl_request(inout bit [95:0] request);
 import "DPI-C" function void tapa_ctrl_reply(input longint unsigned reply);
 {% endif %}
 
+{% if !native %}
 bit tapa_completed = 0;
 reg ap_clk = 0;
 always #5 ap_clk = ~ap_clk;
@@ -176,6 +176,16 @@ reg ap_start = 0;
 wire ap_done;
 wire ap_ready;
 wire ap_idle;
+{% else %}
+wire interrupt;
+bit control_request = 0, control_ack = 0;
+{% if control %}bit control_finished = 0;
+{% endif %}
+task automatic serve_control();
+  control_request = !control_request;
+  wait (control_request == control_ack);
+endtask
+{% endif %}
 {% endif %}
 
 {% if !hls %}
@@ -184,55 +194,98 @@ wire ap_idle;
 {% let drive = port.direction == tapa_protocol::PortDir::Output -%}
 {% if drive %}reg{% else %}wire{% endif %} {{ width }}{{ tapa_protocol::S_AXI_NAME }}{{ port.suffix }}{% if drive %} = 0{% endif %};
 {% endfor -%}
-wire interrupt;
 
-task automatic ctrl_write(input [{{ control_addr_width - 1 }}:0] addr, input [31:0] data);
-begin
-  // Drive on falling edges so that both endpoints sample the same
-  // request and response on each rising edge.
-  @(negedge ap_clk);
-  s_axi_control_AWADDR = addr;
-  s_axi_control_WDATA = data;
+// Sample the slave at each rising edge. A two-state bit accepts only a
+// known one. Change the master between edges, one channel at a time.
+bit aw_ready, w_ready, b_valid;
+{% if control %}bit ar_ready, r_valid;
+bit [31:0] read_data;
+bit [95:0] request;
+bit reply_pending = 0, programmed = 0;
+{% endif %}always @(posedge ap_clk) begin
+  aw_ready = s_axi_control_AWREADY;
+  w_ready = s_axi_control_WREADY;
+  b_valid = s_axi_control_BVALID;
+{% if control %}  ar_ready = s_axi_control_ARREADY;
+  r_valid = s_axi_control_RVALID;
+  if (s_axi_control_RREADY && r_valid) read_data = s_axi_control_RDATA;
+{% endif %}end
+
+// Use a table so elaboration needs just one copy of the write logic.
+localparam int COMMANDS = {{ args.control_words().count() }};
+typedef bit [{{ control_addr_width + 31 }}:0] command_t;
+localparam command_t startup [0:COMMANDS-1] = '{
+{% for (offset, value) in args.control_words() %}  { {{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }} }{% if !loop.last %},{% endif %}
+{% endfor %}};
+int unsigned word_index = 0;
+
+task automatic ctrl_write(input command_t command);
+  {s_axi_control_AWADDR, s_axi_control_WDATA} = command;
   s_axi_control_WSTRB = 4'hF;
-{% for (drive, _) in CONTROL_WRITE %}
-  s_axi_control_{{ drive }} = 1'b1;
-{% endfor %}
-  fork
-{% for (drive, accept) in CONTROL_WRITE %}
-    begin
-      do @(posedge ap_clk); while (s_axi_control_{{ accept }} !== 1'b1);
-      @(negedge ap_clk);
-      s_axi_control_{{ drive }} = 1'b0;
-    end
-{% endfor %}
-  join
-  @(posedge ap_clk);
-end
+  s_axi_control_AWVALID = 1;
+  s_axi_control_WVALID = 1;
+  s_axi_control_BREADY = 1;
 endtask
-{% endif %}
+
 {% if control %}
-
-task automatic ctrl_read(input [{{ control_addr_width - 1 }}:0] addr, output [31:0] data);
-begin
-  @(negedge ap_clk);
-  s_axi_control_ARADDR = addr;
-{% for (drive, accept) in CONTROL_READ %}
-  s_axi_control_{{ drive }} = 1'b1;
-  do @(posedge ap_clk); while (s_axi_control_{{ accept }} !== 1'b1);
-{% if loop.last %}
-  data = s_axi_control_RDATA;
-{% endif %}
-  @(negedge ap_clk);
-  s_axi_control_{{ drive }} = 1'b0;
-{% endfor %}
-  @(posedge ap_clk);
-end
+// Reply to the previous transfer before looking for another one.
+// Request words are {op, offset, value}. Op 0 reads, 1 writes, 2 finishes.
+task automatic serve_request();
+  bit [31:0] offset;
+  int unsigned bits, bound;
+  bit reading;
+  if (reply_pending) tapa_ctrl_reply({request[31:0] == 0 ? read_data : request[95:64], 32'd0});
+  reply_pending = tapa_ctrl_request(request);
+  if (!reply_pending || request[31:0] == 2) begin
+    control_finished = reply_pending;
+    reply_pending = 0;
+    control_ack = control_request;
+  end else begin
+    offset = request[63:32];
+    reading = request[31:0] == 0;
+    bits = reading ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
+    bound = reading ? $bits(s_axi_control_ARADDR) : $bits(s_axi_control_AWADDR);
+    if (bits > bound) bits = bound;
+    if ((offset >> bits) != 0) begin
+{% if native %}      $fdisplay(32'h8000_0002, "control offset 0x%0x exceeds %0d address bits", offset, bits);
+      control_failed = 1;
+      control_ack = control_request;
+{% else %}      $fatal(1, "control offset 0x%h exceeds %0d address bits", offset, bits);
+{% endif %}    end else if (reading) begin
+      s_axi_control_ARADDR = $bits(s_axi_control_ARADDR)'(offset);
+      s_axi_control_ARVALID = 1;
+    end else ctrl_write({ {{ control_addr_width }}'(offset), request[95:64] });
+  end
 endtask
-
-// The host reads and writes registers while the kernel runs (its rings) and
-// ends the simulation itself, once it has every frame.
-bit control_finished = 1'b0;
 {% endif %}
+// Each toggle starts a batch. The native driver can request one between
+// ticks. Retire AW, W and B independently, then leave one idle cycle.
+always @(negedge ap_clk{% if native %} or control_request{% endif %}) if (control_request != control_ack) begin
+  if (s_axi_control_AWVALID || s_axi_control_WVALID || s_axi_control_BREADY) begin
+    if (aw_ready) s_axi_control_AWVALID = 0;
+    if (w_ready) s_axi_control_WVALID = 0;
+    if (b_valid) s_axi_control_BREADY = 0;
+{% if control %}  end else if (s_axi_control_ARVALID) begin
+    if (ar_ready) begin
+      s_axi_control_ARVALID = 0;
+      s_axi_control_RREADY = 1;
+    end
+  end else if (s_axi_control_RREADY) begin
+    if (r_valid) begin
+      s_axi_control_RREADY = 0;
+{% if native %}      // The native driver polls again immediately after a read.
+      serve_request();
+{% endif %}    end
+  end else if (programmed) begin
+    serve_request();
+{% endif %}  end else if (word_index < COMMANDS) begin
+    ctrl_write(startup[word_index]);
+    word_index++;
+  end else begin
+{% if control %}    programmed = 1;
+{% endif %}    control_ack = control_request;
+  end
+end
 {% endif %}
 
 {% if !buses.is_empty() -%}
@@ -400,40 +453,18 @@ initial begin
   ap_start = 1'b0;
 {% else %}
   repeat (10) @(posedge ap_clk);
-{% for (offset, value) in args.control_words() %}
-  ctrl_write({{ control_addr_width }}'h{{ "{:02x}"|format(offset) }}, 32'h{{ "{:08x}"|format(value) }});
-{% endfor %}
+  serve_control();
 {% if control %}
   begin : control
-    bit [95:0] request;
-    bit [31:0] offset;
-    int unsigned bits;
-    bit [31:0] value;
     bit done_told;
     done_told = 1'b0;
     while (!control_finished) begin
       repeat (16) @(posedge ap_clk);
       if (!done_told && interrupt === 1'b1) begin
-        // Reply kind 1: the kernel is done.
         tapa_ctrl_reply(64'd1);
         done_told = 1'b1;
       end
-      // Requests are {op, offset, value}, little-endian words; op 0 reads,
-      // 1 writes, 2 finishes. Each read or write gets a reply {0, value}.
-      while (!control_finished && tapa_ctrl_request(request)) begin
-        offset = request[63:32];
-        value = request[95:64];
-        if (request[7:0] == 8'd2) begin
-          control_finished = 1'b1;
-        end else begin
-          bits = request[7:0] == 0 ? $bits(dut.s_axi_control_ARADDR) : $bits(dut.s_axi_control_AWADDR);
-          if (bits > {{ control_addr_width }}) bits = {{ control_addr_width }};
-          if ((offset >> bits) != 0) $fatal(1, "control offset 0x%h exceeds %0d address bits", offset, bits);
-          if (request[7:0] == 0) ctrl_read({{ control_addr_width }}'(offset), value);
-          else ctrl_write({{ control_addr_width }}'(offset), value);
-          tapa_ctrl_reply({value, 32'd0});
-        end
-      end
+      serve_control();
     end
   end
 {% endif %}

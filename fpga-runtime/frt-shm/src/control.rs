@@ -38,7 +38,7 @@ impl Request {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
-    /// The value a read returned; 0 for a write.
+    /// The value a read returned or a write sent.
     Value(u32),
     Done,
 }

@@ -30,8 +30,8 @@ impl Header<'_> {
 }
 
 /// Select `top` in the `SystemVerilog` wrapper and compile the C++ driver
-/// to supply clocks and control. Both backends use the same memory and
-/// stream models.
+/// to drive its clock. Both backends use the same AXI-Lite, memory
+/// and stream models.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Testbench {
     pub top: String,
@@ -193,8 +193,8 @@ mod tests {
         ctx.scalars.insert(0, vec![0; 4]);
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
-        assert!(tb.driver.contains("static void ctrl_write(uint32_t addr"));
-        assert!(tb.driver.contains("ctrl_write(0x100"));
+        assert!(tb.wrapper.contains("reg [8:0] s_axi_control_AWADDR"));
+        assert!(tb.wrapper.contains("{ 9'h100, 32'h00000000 }"));
         let pin = |bounds| {
             bind_header(
                 &spec,

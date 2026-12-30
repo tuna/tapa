@@ -236,11 +236,11 @@ mod tests {
         let tb = render_tb(&spec, &ctx).expect("render testbench");
 
         assert!(
-            tb.contains("ctrl_write(8'h10, 32'h12345678)"),
+            tb.contains("{ 8'h10, 32'h12345678 }"),
             "low word of the base address missing: {tb}"
         );
         assert!(
-            tb.contains("ctrl_write(8'h14, 32'hdeadbeef)"),
+            tb.contains("{ 8'h14, 32'hdeadbeef }"),
             "high word of the base address missing: {tb}"
         );
     }
@@ -271,7 +271,7 @@ mod tests {
         }
         assert!(tb.contains("$bits(dut.s_axi_control_AWADDR) < 9"));
         assert!(tb.contains("$fatal(1, \"register offsets require 9 bits"));
-        assert!(tb.contains("ctrl_write(9'h100"));
-        assert!(tb.contains("ctrl_write(9'h104"));
+        assert!(tb.contains("{ 9'h100"));
+        assert!(tb.contains("{ 9'h104"));
     }
 }

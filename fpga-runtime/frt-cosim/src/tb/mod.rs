@@ -19,15 +19,6 @@ use crate::metadata::{
     normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode, Register, StreamDir,
 };
 
-/// AXI-Lite channels as (testbench output, DUT acceptance).
-/// Each offered transfer is held independently until its own rising edge.
-const CONTROL_WRITE: [(&str, &str); 3] = [
-    ("AWVALID", "AWREADY"),
-    ("WVALID", "WREADY"),
-    ("BREADY", "BVALID"),
-];
-const CONTROL_READ: [(&str, &str); 2] = [("ARVALID", "ARREADY"), ("RREADY", "RVALID")];
-
 /// Fold only on an exact miss. A differing value makes that spelling
 /// ambiguous. Keep a missing spelling distinct for XML port fallback.
 fn folded<'a, V: Copy + Eq>(
@@ -713,11 +704,6 @@ impl Testbench<'_> {
                         _ => true,
                     }
             })
-    }
-
-    fn control_channels(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        let reads = if self.control { &CONTROL_READ[..] } else { &[] };
-        CONTROL_WRITE.into_iter().chain(reads.iter().copied())
     }
 }
 
