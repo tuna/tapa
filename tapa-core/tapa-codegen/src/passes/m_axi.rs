@@ -291,45 +291,35 @@ pub(super) fn slave_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{
+        channelized, hls, memory_tasks, mmap_port, nested_shared_mmap, typed_mmap_port,
+    };
     use crate::rtl_fixture::{empty_module, RtlAssertions};
-    use crate::rtl_state::MMapSlave;
+    use crate::rtl_state::TopologyWithRtl;
     use tapa_protocol::AXI_ID_WIDTH;
     use tapa_rtl::VerilogModule;
 
-    fn connection(
-        width: u32,
-        channels: Option<u32>,
-        threads_and_ids: &[(u32, u32)],
-    ) -> Result<MMapConnection<'static>, CodegenError> {
-        static CALL: std::sync::LazyLock<tapa_ir::TaskInstance> = std::sync::LazyLock::new(|| {
-            serde_json::from_value(
-                serde_json::json!({"args":{"data":crate::fixture::mmap_arg("mem")}}),
-            )
+    fn topology(width: u32, channels: Option<u32>, copies: usize) -> TopologyWithRtl {
+        let port = |name| typed_mmap_port(name, "elem*", width);
+        let memory = match channels {
+            None => port("mem"),
+            Some(n) => channelized(port("mem"), n, 1024),
+        };
+        TopologyWithRtl::from(hls(memory_tasks("leaf", memory, port("data"), copies)))
+    }
+
+    fn connection(state: &TopologyWithRtl) -> MMapConnection<'_> {
+        state
+            .interfaces()
+            .connections("top")
             .unwrap()
-        });
-        let geometry =
-            tapa_ir::MemoryGeometry::new(width, channels, channels.map(|_| 1024)).unwrap();
-        let slaves = threads_and_ids
-            .iter()
-            .enumerate()
-            .map(|(inst_idx, &(threads, id_width))| MMapSlave {
-                first: 0,
-                binding: tapa_ir::PortBinding {
-                    invocation: ("child", inst_idx, &CALL),
-                    argument: &CALL.args["data"],
-                    port_name: "data",
-                    port: None,
-                    parent_port: None,
-                },
-                threads,
-                id_widths: [id_width; 2],
-            })
-            .collect();
-        MMapConnection::new("mem", geometry, width, slaves)
+            .remove("mem")
+            .unwrap()
     }
 
     #[track_caller]
-    fn check_crossbar(name: &str, conn: &MMapConnection, expected: &[&str]) -> String {
+    fn check_crossbar(name: &str, state: &TopologyWithRtl, expected: &[&str]) -> String {
+        let conn = &connection(state);
         let mut module = empty_module("top");
         let source = empty_module("source");
         let pins = ModulePorts::new(&source.inner, None, None);
@@ -344,43 +334,26 @@ mod tests {
     }
 
     #[test]
-    fn crossbar_needed_for_multiple_threads() {
-        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
-        assert!(conn.needs_crossbar());
-    }
-
-    #[test]
-    fn no_crossbar_for_single_thread() {
-        let conn = connection(32, None, &[(1, 1)]).unwrap();
-        assert!(!conn.needs_crossbar());
-    }
-
-    #[test]
-    fn crossbar_needed_for_single_channel_hmap() {
-        // chan_count = Some(1) is still an hmap and needs the crossbar
-        // (a plain mmap has chan_count = None).
-        let conn = connection(32, Some(1), &[(1, 1)]).unwrap();
-        assert!(conn.needs_crossbar());
-    }
-
-    #[test]
-    fn crossbar_params_use_nested_slave_threads() {
-        let conn = connection(32, None, &[(1, 2), (2, 1)]).unwrap();
-        check_crossbar("mem", &conn, &[".S_THREADS({32'd2, 32'd1})"]);
-    }
-
-    #[test]
-    fn crossbar_needed_for_hmap_channels() {
-        let conn = connection(32, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        assert!(conn.needs_crossbar());
+    fn crossbar_depends_on_live_slaves_and_channel_shape() {
+        for (channels, copies, needed) in [
+            (None, 1, Some(false)),
+            (None, 2, Some(true)),
+            (Some(1), 1, Some(true)),
+            (Some(2), 2, Some(true)),
+            (Some(1), 0, None),
+        ] {
+            let state = topology(32, channels, copies);
+            let conns = state.interfaces().connections("top").unwrap();
+            assert_eq!(conns.get("mem").map(MMapConnection::needs_crossbar), needed);
+        }
     }
 
     #[test]
     fn crossbar_params_structure() {
-        let conn = connection(64, None, &[(1, 1), (1, 1)]).unwrap();
+        let state = topology(64, None, 2);
         check_crossbar(
             "mem",
-            &conn,
+            &state,
             &[
                 ".DATA_WIDTH(64)",
                 ".ADDR_WIDTH(64)",
@@ -392,16 +365,16 @@ mod tests {
 
     #[test]
     fn crossbar_params_expand_master_id_width_for_slave_routing() {
-        let conn = connection(64, None, &[(1, 1), (1, 1), (1, 1)]).unwrap();
-        check_crossbar("mem", &conn, &[".S_ID_WIDTH(1)", ".M_ID_WIDTH(3)"]);
+        let state = topology(64, None, 3);
+        check_crossbar("mem", &state, &[".S_ID_WIDTH(1)", ".M_ID_WIDTH(3)"]);
     }
 
     #[test]
     fn crossbar_core_receives_both_dimensions() {
-        let conn = connection(32, Some(2), &[(1, 0), (1, 1), (1, 1)]).unwrap();
+        let state = topology(32, Some(2), 3);
         check_crossbar(
             "mem",
-            &conn,
+            &state,
             &[
                 ".S_COUNT(3)",
                 ".M_COUNT(2)",
@@ -413,10 +386,10 @@ mod tests {
 
     #[test]
     fn compact_widths_follow_axi_subports() {
-        let conn = connection(512, None, &[(1, 1), (1, 1)]).unwrap();
+        let state = topology(512, None, 2);
         check_crossbar(
             "mem",
-            &conn,
+            &state,
             &[
                 "wire [63:0] __tapa_bus_slave_mem_s0_ARADDR;",
                 "wire [63:0] __tapa_bus_slave_mem_s0_AWADDR;",
@@ -428,12 +401,13 @@ mod tests {
     }
 
     #[test]
-    fn crossbar_slave_suffix_width_only_widens_id_ports() {
-        let conn = connection(32, None, &[(1, 2), (1, 1)]).unwrap();
+    fn nested_slaves_share_id_width_and_keep_their_thread_counts() {
+        let state = TopologyWithRtl::from(nested_shared_mmap(mmap_port("mem"), "data"));
         check_crossbar(
             "mem",
-            &conn,
+            &state,
             &[
+                ".S_THREADS({32'd2, 32'd1})",
                 "wire [1:0] __tapa_bus_slave_mem_s1_ARID;",
                 "wire __tapa_bus_slave_mem_s1_ARVALID;",
                 "wire __tapa_bus_slave_mem_s1_AWVALID;",
@@ -478,10 +452,10 @@ mod tests {
 
     #[test]
     fn crossbar_instance_sanitizes_indexed_names() {
-        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
+        let state = topology(32, None, 2);
         let text = check_crossbar(
             "chan[0]",
-            &conn,
+            &state,
             &["axi_crossbar__chan_0", "m_axi_chan_0_ARADDR"],
         );
         assert!(!text.contains("chan[0]"), "got:\n{text}");
@@ -489,8 +463,8 @@ mod tests {
 
     #[test]
     fn crossbar_instance_connects_multiple_parent_channels() {
-        let conn = connection(512, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        check_crossbar("mat_a", &conn,
+        let state = topology(512, Some(2), 2);
+        check_crossbar("mat_a", &state,
             &[
                 ".m_axi_araddr({__tapa_bus_raw_m_axi_mat_a_1_ARADDR, __tapa_bus_raw_m_axi_mat_a_0_ARADDR})",
                 ".M_BASE_ADDR({64'd65536, 64'd0})",
@@ -500,27 +474,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_zero_slave_threads() {
-        let err = connection(32, None, &[(0, 1)]).expect_err("thread count must be nonzero");
-        assert!(err.to_string().contains("thread count is 0"), "got: {err}");
-    }
-
-    #[test]
-    fn validate_rejects_empty_crossbar_downstream() {
-        // An hmap port with no downstream child connections.
-        let err = connection(32, Some(1), &[]).unwrap_err();
-        assert!(
-            err.to_string().contains("no downstream connections"),
-            "{err}"
-        );
-    }
-
-    #[test]
     fn crossbar_rtl_generation() {
-        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
+        let state = topology(32, None, 2);
         let rtl = check_crossbar(
             "mem",
-            &conn,
+            &state,
             &[
                 "axi_crossbar #(",
                 ".M_ADDR_WIDTH({1{32'd64}})",
@@ -528,8 +486,11 @@ mod tests {
                 ".m_axi_araddr(m_axi_mem_ARADDR)",
             ],
         );
-        let other = connection(128, None, &[(2, 3), (1, 2)]).unwrap();
-        assert_ne!(crossbar_parameters(&conn), crossbar_parameters(&other));
+        let other = topology(128, None, 2);
+        assert_ne!(
+            crossbar_parameters(&connection(&state)),
+            crossbar_parameters(&connection(&other))
+        );
         let core =
             VerilogModule::parse(crate::support_assets::FILES["rtl/axi_crossbar.v"]).unwrap();
         for pin in core.ports {
@@ -541,8 +502,8 @@ mod tests {
 
     #[test]
     fn crossbar_rtl_exposes_multi_channel_base_addresses() {
-        let conn = connection(32, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        check_crossbar("mem", &conn,
+        let state = topology(32, Some(2), 2);
+        check_crossbar("mem", &state,
             &[
                 ".M_ADDR_WIDTH({2{32'd12}})",
                 ".M_BASE_ADDR({64'd4096, 64'd0})",

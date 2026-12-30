@@ -5,8 +5,6 @@
 
 use std::borrow::Borrow;
 
-#[cfg(test)]
-pub(crate) use crate::state::mmap::MMapSlave;
 pub(crate) use crate::state::mmap::{child_memory_channels, Connections, MMapConnection};
 
 use tapa_ir::task::TaskLevel;

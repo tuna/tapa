@@ -634,8 +634,9 @@ the owners. Pass the flattened top to identify local storage.
 
 ### Route shared memory through a crossbar
 
-Each parent memory assigns lanes in graph argument order while checking
-the crossbar size. An `hmap` port consumes consecutive lanes. Child wiring
+A parent allocates lanes only for bound arguments, in graph order. A leaf
+contributes one thread per lane. An `hmap` port consumes consecutive lanes.
+A memory without a child has no crossbar. Child wiring
 looks up the first lane by task definition, invocation index and formal
 port. Physical bus aliases and the order of RTL emission leave this
 assignment unchanged.

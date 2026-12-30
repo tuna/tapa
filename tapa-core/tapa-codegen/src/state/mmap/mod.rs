@@ -70,7 +70,7 @@ pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<
 #[derive(Debug, Clone, Copy)]
 pub struct MMapSlave<'g> {
     pub binding: PortBinding<'g>,
-    /// First physical crossbar lane, assigned when sizing the parent.
+    /// First physical lane assigned in the parent's argument order.
     pub first: u32,
     /// The 32-bit `S*_THREADS` parameter for this port. A leaf presents
     /// one thread, an upper child presents the aggregate of its slaves.
@@ -127,53 +127,6 @@ impl<'g> MMapConnection<'g> {
             }
         }
         Ok(geometry)
-    }
-
-    /// Size the crossbar once, before any enclosing task consumes its IDs.
-    pub(crate) fn new(
-        arg_name: &str,
-        geometry: MemoryGeometry,
-        bus_width: u32,
-        mut ports: Vec<MMapSlave<'g>>,
-    ) -> Result<Self, CodegenError> {
-        let invalid = |reason: &str| {
-            CodegenError::InvalidMmapConnection(format!("{reason} for argument `{arg_name}`"))
-        };
-        if bus_width == 0 || !bus_width.is_multiple_of(8) {
-            return Err(invalid(&format!(
-                "M-AXI data width must be a nonzero multiple of 8 bits, got {bus_width}"
-            )));
-        }
-        let mut slave_count = 0_u32;
-        let mut slave_id_width = 1;
-        let mut total_threads = 0;
-        for slave in &mut ports {
-            slave.first = slave_count;
-            if slave.threads == 0 {
-                return Err(invalid("M-AXI slave thread count is 0"));
-            }
-            let count = lane_count(slave.channels());
-            slave_count = slave_count
-                .checked_add(count)
-                .ok_or_else(|| invalid("M-AXI slave count exceeds u32"))?;
-            slave_id_width = slave.id_widths.into_iter().fold(slave_id_width, u32::max);
-            // At most u32::MAX slaves, each with a u32 thread count.
-            total_threads += u64::from(slave.threads) * u64::from(count);
-        }
-        if geometry.is_hmap() && slave_count == 0 {
-            return Err(invalid("crossbar has no downstream connections"));
-        }
-        let id_width = id_width_for_slaves(slave_id_width, slave_count)
-            .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
-        Ok(Self {
-            geometry,
-            bus_width,
-            ports,
-            slave_count,
-            slave_id_width,
-            id_width,
-            total_threads,
-        })
     }
 
     /// Sharing and all hmaps (including single-channel ones) need a crossbar.
@@ -255,7 +208,8 @@ impl<'g> crate::state::Interfaces<'g> {
         done: &MmapPlans<'_>,
         summaries: &mut BTreeMap<(&'g str, &'g str), MmapSummary>,
     ) -> Result<Connections<'g>, CodegenError> {
-        let mut groups = BTreeMap::new();
+        let mut groups = Connections::new();
+        let mut overflow = None;
 
         for raw @ (invocation, child_port_name, arg) in task.arguments() {
             let Some(parent_arg_name) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
@@ -271,31 +225,54 @@ impl<'g> crate::state::Interfaces<'g> {
 
             let geometry = merge_mmap_port_metadata(task_name, parent_arg_name, &binding)?;
             let bus_width = child_bus_width.unwrap_or_else(|| geometry.data_width());
-            let (existing, width, slaves) = groups
+            let conn = groups
                 .entry(parent_arg_name)
-                .or_insert_with(|| (geometry, bus_width, Vec::new()));
-            if *width != bus_width || *existing != geometry {
+                .or_insert_with(|| MMapConnection {
+                    geometry,
+                    bus_width,
+                    ports: Vec::with_capacity(1),
+                    slave_count: 0,
+                    slave_id_width: 1,
+                    id_width: 1,
+                    total_threads: 0,
+                });
+            if conn.bus_width != bus_width || conn.geometry != geometry {
+                let (existing, width) = (conn.geometry, conn.bus_width);
                 return Err(CodegenError::InvalidMmapConnection(format!(
                     "mmap argument `{task_name}.{parent_arg_name}` has conflicting data \
                      widths or channel shapes at `{child_task_name}.{child_port_name}`: \
                      {existing:?} on {width} bits vs {geometry:?} on {bus_width} bits"
                 )));
             }
-            slaves.push(MMapSlave {
+            let slave = MMapSlave {
                 binding,
-                first: 0,
+                first: conn.slave_count,
                 threads: child_threads,
                 id_widths,
-            });
+            };
+            let count = lane_count(slave.channels());
+            let Some(end) = slave.first.checked_add(count) else {
+                // Report the first overflowing bus by name after checking all bindings.
+                overflow = Some(parent_arg_name.min(overflow.unwrap_or(parent_arg_name)));
+                continue;
+            };
+            conn.slave_count = end;
+            conn.slave_id_width = id_widths.into_iter().fold(conn.slave_id_width, u32::max);
+            // At most u32::MAX lanes, each with a u32 thread count.
+            conn.total_threads += u64::from(count) * u64::from(child_threads);
+            conn.ports.push(slave);
         }
-
-        groups
-            .into_iter()
-            .map(|(name, (geometry, width, slaves))| {
-                let conn = MMapConnection::new(name, geometry, width, slaves)?;
-                Ok((name, conn))
-            })
-            .collect()
+        for (&name, conn) in &mut groups {
+            let invalid = |reason: &str| {
+                CodegenError::InvalidMmapConnection(format!("{reason} for argument `{name}`"))
+            };
+            if overflow == Some(name) {
+                return Err(invalid("M-AXI slave count exceeds u32"));
+            }
+            conn.id_width = id_width_for_slaves(conn.slave_id_width, conn.slave_count)
+                .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
+        }
+        Ok(groups)
     }
 
     /// An upper child presents its nested aggregate. A leaf presents one
