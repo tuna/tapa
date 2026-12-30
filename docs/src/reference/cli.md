@@ -479,6 +479,11 @@ The target recorded in the package selects the linker. With
 | `xilinx-slash` | `slashkit` | Matching [service or compute shell](../howto/v80.md) and configuration |
 | `xilinx-hls` | None | Use the packaged RTL directly. |
 
+Use UTF-8 paths for files and directories passed to the linker. A UTF-8
+symlink can name a file or directory whose native name is outside UTF-8.
+The linker rejects an unrepresentable path before removing any previous
+output. An AI Engine ZIP read directly by TAPA keeps its native path.
+
 For XO links and floorplan sweeps, use the installed platform name
 without leading or trailing whitespace. TAPA rejects directory markers
 (`.` and `..`), paths and `.xpfm` names before replacing link outputs.

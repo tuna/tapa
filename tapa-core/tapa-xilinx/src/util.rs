@@ -91,6 +91,11 @@ pub fn utf8(path: impl Into<std::path::PathBuf>) -> Utf8PathBuf {
         .unwrap_or_else(|p| p.to_string_lossy().into_owned().into())
 }
 
+/// Link tools see the exact paths checked when selecting the package and its products.
+pub fn try_utf8(path: impl Into<PathBuf>) -> std::io::Result<Utf8PathBuf> {
+    Utf8PathBuf::try_from(path.into()).map_err(camino::FromPathBufError::into_io_error)
+}
+
 /// Keep absolute paths as written. Resolve relative paths from the
 /// caller's directory and follow links when the target already exists.
 pub fn absolute_path(path: &Path) -> PathBuf {
@@ -100,7 +105,18 @@ pub fn absolute_path(path: &Path) -> PathBuf {
     let joined = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(path);
-    joined.canonicalize().unwrap_or(joined)
+    // When an alias is UTF-8 but its target is not, resolve through
+    // the last usable parent. Uploads still need leading `..` resolved.
+    for prefix in joined.ancestors() {
+        let Ok(mut real) = prefix.canonicalize() else {
+            break;
+        };
+        if real.to_str().is_some() || joined.to_str().is_none() {
+            real.extend(joined.strip_prefix(prefix).expect("ancestor"));
+            return real;
+        }
+    }
+    joined
 }
 
 /// Resolve the native path before converting it for the toolchain.

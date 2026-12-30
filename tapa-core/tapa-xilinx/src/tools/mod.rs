@@ -129,9 +129,14 @@ struct LinkFiles {
 // package name, and replacing a link output must leave a symlink target intact.
 fn artifact_path(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
     if path.is_relative() && path.is_symlink() {
-        return entry(&std::path::absolute(path)?).map(crate::util::utf8);
+        let parent = path.parent().expect("relative symlink");
+        return Ok(link_path(parent)?.join(path.file_name().expect("symlink")));
     }
-    Ok(crate::util::absolutize(path))
+    link_path(path)
+}
+
+fn link_path(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    crate::try_utf8(crate::absolute_path(path.as_std_path()))
 }
 
 fn entry(path: &Path) -> std::io::Result<PathBuf> {
@@ -148,7 +153,7 @@ impl LinkFiles {
     }
 
     fn input(&mut self, path: &Utf8Path, label: &str) -> Result<Utf8PathBuf> {
-        let resolved = crate::util::absolutize(path);
+        let resolved = link_path(path)?;
         validate_input(&resolved, label, self.error)?;
         self.protect(path.as_std_path())?;
         Ok(resolved)

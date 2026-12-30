@@ -164,13 +164,9 @@ fn prepare_job(job: &VitisLinkJob) -> Result<VitisLinkJob> {
         &mut job.report_dir,
         &mut job.log_dir,
         &mut job.temp_dir,
-    ]
-    .into_iter()
-    .chain(&mut job.floorplan_xdc)
-    .chain(&mut job.connectivity_config)
-    {
+    ] {
         if path.is_relative() {
-            *path = crate::util::absolutize(&*path);
+            *path = super::link_path(path)?;
         }
     }
 
@@ -593,11 +589,13 @@ pub fn run_vitis_link(runner: &dyn ToolRunner, source: &VitisLinkJob) -> Result<
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let xsa = xsa_link(&job, &mut files)?;
     files.input(&source.xo, "XO")?;
-    if let Some(xdc) = &source.floorplan_xdc {
-        files.input(xdc, "floorplan XDC")?;
-    }
-    if let Some(config) = &source.connectivity_config {
-        files.input(config, "connectivity config")?;
+    for (path, label) in [
+        (&mut job.floorplan_xdc, "floorplan XDC"),
+        (&mut job.connectivity_config, "connectivity config"),
+    ] {
+        if let Some(input) = path {
+            *input = files.input(input, label)?;
+        }
     }
 
     let output_parent = job
@@ -1085,11 +1083,20 @@ ap_clk             -0.100       -1.000
         let mut fixture = Fixture::new();
         #[cfg(unix)]
         {
-            let path = &fixture.job.xo;
-            let other = path.with_extension("target.xo");
-            fs_err::rename(path, &other).unwrap();
-            std::os::unix::fs::symlink(other, path).unwrap();
-            fixture.job.xo = crate::relative::from_cwd(path);
+            use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+            // Both the directory alias and the XO link select the sidecars.
+            let native = fixture
+                .job
+                .xo
+                .as_std_path()
+                .with_extension(std::ffi::OsStr::from_bytes(b"\xff"));
+            fs_err::create_dir(&native).unwrap();
+            let alias = fixture.job.xo.with_extension("alias");
+            symlink(native, &alias).unwrap();
+            let path = alias.join("kernel.xo");
+            symlink(&fixture.job.xo, &path).unwrap();
+            fixture.job.xo = crate::relative::from_cwd(&path);
         }
         fixture.job.mode = VitisLinkMode::WithAie { pl_control: false };
         let output = &fixture.job.output_xclbin;

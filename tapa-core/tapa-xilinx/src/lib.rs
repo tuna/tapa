@@ -48,7 +48,7 @@ pub mod tools;
 mod util;
 pub use util::{
     absolute_path, copy_file, copy_tree, is_zip_staging_dir, open_archive, publish_zip,
-    regular_files, utf8,
+    regular_files, try_utf8, utf8,
 };
 
 pub use runtime::value::ToolValue;

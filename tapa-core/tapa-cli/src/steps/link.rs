@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use tapa_ir::{Target, WorkState};
 use tapa_xilinx::tools::aie::link::AieLinkJob;
 use tapa_xilinx::tools::slash::{SlashLinkJob, SlashLinkMode};
+use tapa_xilinx::try_utf8;
 use tapa_xilinx::{
     run_vitis_link, target_frequency_mhz, LinkOutput, ToolRunner, VitisLinkJob, VitisLinkMode,
 };
@@ -178,7 +179,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
                 .is_some_and(tapa_ir::AiePartition::graph_only)
             {
                 require_extension(&args.package, "zip", "AI Engine package")?;
-                return plan_aie_link(args, &crate::util::utf8(work), state);
+                return plan_aie_link(args, &try_utf8(work)?, state);
             }
             if args.package.extension().is_some_and(|ext| ext == "zip") {
                 return Err(CliError::InvalidArg(format!(
@@ -211,7 +212,7 @@ fn plan_link(args: &LinkArgs, work_dir: &Path, state: &WorkState) -> Result<Link
     let mut plan = target.plan(
         projected.as_ref().unwrap_or(&state.graph),
         &work,
-        crate::util::utf8(&args.package),
+        try_utf8(&args.package)?,
         &args.output,
         args.connectivity.as_deref(),
         args.floorplan_xdc.as_deref(),
@@ -301,10 +302,10 @@ impl PlTarget {
         connectivity: Option<&Path>,
         xdc: Option<&Path>,
     ) -> Result<LinkPlan> {
-        let work_dir = crate::util::utf8(work);
-        let output = crate::util::utf8(output);
-        let floorplan_xdc = xdc.map(crate::util::utf8);
-        let config = connectivity.map(crate::util::utf8);
+        let work_dir = try_utf8(work)?;
+        let output = try_utf8(output)?;
+        let floorplan_xdc = xdc.map(try_utf8).transpose()?;
+        let config = connectivity.map(try_utf8).transpose()?;
         match &self.backend {
             PlBackend::Vitis {
                 platform,
@@ -372,7 +373,7 @@ fn plan_aie_link(args: &LinkArgs, work: &camino::Utf8Path, state: &WorkState) ->
     require_extension(&args.output, "xclbin", "Vitis link output")?;
     let platform = vitis_platform(state)?;
     let vpp = args.programs.vitis()?;
-    let output = crate::util::utf8(&args.output);
+    let output = try_utf8(&args.output)?;
     let work = tapa_xilinx::tools::aie::link::archive_work_dir(
         &args.package,
         [args.connectivity.as_deref(), args.floorplan_xdc.as_deref()]
@@ -790,6 +791,19 @@ mod tests {
         let root = (crate::state::work::FILE_NAME, state.as_slice());
         let archive = zip_bytes(std::iter::once(root).chain(entries.iter().copied()));
         fs_err::write(package, archive).expect("write package");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_linker_must_receive_the_package_that_supplied_the_target() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut parsed = args("Top.xo", "Top.xclbin");
+        parsed.package = dir.path().join(std::ffi::OsStr::from_bytes(b"Top\xff.xo"));
+        write_package(&parsed.package, &state(Target::XilinxVitis), &[]);
+        let error = read_package_plan(&parsed, dir.path()).expect_err("unrepresentable XO");
+        assert!(error.to_string().contains("UTF-8"), "{error}");
     }
 
     #[test]

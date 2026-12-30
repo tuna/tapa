@@ -90,7 +90,7 @@ pub(in crate::tools) fn sd_package(inv: ToolInvocation, work: &Utf8Path) -> Tool
 pub fn link(runner: &dyn ToolRunner, job: &AieLinkJob) -> Result<LinkOutput> {
     vitis::validate_vpp(&job.vpp, job.vivado_threads)?;
     // The tools run in the work directory, where a relative path would land.
-    let work = crate::util::absolutize(&job.work_dir);
+    let work = crate::tools::link_path(&job.work_dir)?;
     let output = crate::tools::artifact_path(&job.output_xclbin)?;
     let mut files = LinkFiles::new(XilinxError::VitisLink);
     let libadf = files.input(&job.libadf, "AI Engine graph")?;

@@ -128,14 +128,14 @@ pub fn link(runner: &dyn ToolRunner, job: &SlashLinkJob) -> Result<LinkOutput> {
         .as_deref()
         .map(|path| files.input(path, "floorplan XDC"))
         .transpose()?;
-    let output = crate::util::absolutize(&job.output);
+    let output = crate::tools::link_path(&job.output)?;
     if output.exists() {
         return Err(slash_error(format!(
             "SLASH output `{output}` already exists; use a fresh output path"
         )));
     }
 
-    let root = crate::util::absolutize(&job.work_dir);
+    let root = crate::tools::link_path(&job.work_dir)?;
     fs_err::create_dir_all(&root)?;
     if let Some(parent) = output.parent() {
         fs_err::create_dir_all(parent)?;
