@@ -446,12 +446,11 @@ fn add_region_pblock(
     device: &Device,
 ) -> Result<(), XdcError> {
     let region = &coor.to_string();
-    // IS_SOFT must follow EXCLUDE_PLACEMENT, which can reset it.
+    // Fresh pblocks already allow shared placement and routing. Explicitly
+    // setting either restriction to zero makes Vivado harden a soft pblock.
     line!(
         xdc,
         "create_pblock {region}
-set_property EXCLUDE_PLACEMENT 0 [get_pblocks {region}]
-set_property CONTAIN_ROUTING 0 [get_pblocks {region}]
 set_property IS_SOFT 1 [get_pblocks {region}]"
     );
     if let Some(parent) = &device.user_pblock_name {
@@ -619,8 +618,6 @@ mod tests {
 
         let expected = "\
 create_pblock SLOT_X0Y0_TO_SLOT_X0Y0
-set_property EXCLUDE_PLACEMENT 0 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
-set_property CONTAIN_ROUTING 0 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
 set_property IS_SOFT 1 [get_pblocks SLOT_X0Y0_TO_SLOT_X0Y0]
 resize_pblock SLOT_X0Y0_TO_SLOT_X0Y0 -add {CLOCKREGION_X0Y0:CLOCKREGION_X3Y3}
 set expected_cells [dict create {A_0(_fifo)?} \"A_0\" {B_0(_fifo)?} \"B_0\" {fifo_VecAdd(_fifo)?} \"fifo_VecAdd\"]
@@ -655,8 +652,6 @@ foreach pblock [get_pblocks -quiet] {
   dict set tapa_platform_pblocks $pblock [get_property PARENT $pblock]
 }
 create_pblock SLOT_X1Y1_TO_SLOT_X1Y1
-set_property EXCLUDE_PLACEMENT 0 [get_pblocks SLOT_X1Y1_TO_SLOT_X1Y1]
-set_property CONTAIN_ROUTING 0 [get_pblocks SLOT_X1Y1_TO_SLOT_X1Y1]
 set_property IS_SOFT 1 [get_pblocks SLOT_X1Y1_TO_SLOT_X1Y1]
 set_property PARENT pblock_dynamic_region [get_pblocks SLOT_X1Y1_TO_SLOT_X1Y1]
 resize_pblock SLOT_X1Y1_TO_SLOT_X1Y1 -add {SLICE_X176Y240:SLICE_X196Y479}
@@ -878,42 +873,17 @@ if {[llength $tapa_reset_nets]} {
     }
 
     #[test]
-    fn every_final_pblock_is_soft_with_ordered_properties() {
+    fn every_region_is_soft_without_conflicting_restrictions() {
         let xdc = render(
             "u280",
             &[("A_0", Coor::slot(0, 0)), ("B_0", Coor::slot(1, 1))],
             Vec::new(),
         );
 
-        let pblock_count = xdc.matches("create_pblock SLOT_").count();
-        assert_eq!(pblock_count, 2);
-        assert_eq!(
-            xdc.matches("set_property EXCLUDE_PLACEMENT 0 ").count(),
-            pblock_count
-        );
-        assert_eq!(
-            xdc.matches("set_property CONTAIN_ROUTING 0 ").count(),
-            pblock_count
-        );
-        assert_eq!(xdc.matches("set_property IS_SOFT 1 ").count(), pblock_count);
-
-        for pblock in ["SLOT_X0Y0_TO_SLOT_X0Y0", "SLOT_X1Y1_TO_SLOT_X1Y1"] {
-            let section = pblock_section(&xdc, pblock);
-            let exclude = section
-                .find("set_property EXCLUDE_PLACEMENT 0 ")
-                .expect("EXCLUDE_PLACEMENT property");
-            let contain = section
-                .find("set_property CONTAIN_ROUTING 0 ")
-                .expect("CONTAIN_ROUTING property");
-            let soft = section
-                .find("set_property IS_SOFT 1 ")
-                .expect("IS_SOFT property");
-            let resize = section.find("resize_pblock ").expect("pblock resize");
-            assert!(
-                exclude < contain && contain < soft && soft < resize,
-                "{section}"
-            );
-        }
+        assert_eq!(xdc.matches("create_pblock SLOT_").count(), 2);
+        assert_eq!(xdc.matches("set_property IS_SOFT 1 ").count(), 2);
+        assert!(!xdc.contains("EXCLUDE_PLACEMENT"));
+        assert!(!xdc.contains("CONTAIN_ROUTING"));
     }
 
     #[test]

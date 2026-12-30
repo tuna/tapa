@@ -708,9 +708,10 @@ the owners. Pass the flattened top to identify local storage.
 Each region pairs its hierarchy patterns with diagnostic labels in a Tcl
 dictionary. Vivado selects the union in one query and checks each pattern
 before assigning the cells. A missing task or stage still causes an error
-when its neighbors match. SLR assignments select hierarchy roots. Pblocks
-include descendants. A separate query checks the sequential registers in
-Body stages marked for SLL guidance.
+when its neighbors match. SLR assignments select hierarchy roots. TAPA
+creates soft Pblocks that include descendants and allow shared placement
+and routing. A separate query checks the sequential registers in Body
+stages marked for SLL guidance.
 
 ### Route shared memory through a crossbar
 
