@@ -6,6 +6,7 @@
 pub mod aie_sim;
 
 use clap::Parser;
+use tapa_ir::aie::package::AieSimulation;
 
 use crate::context::CliContext;
 use crate::error::Result;
@@ -32,8 +33,11 @@ pub struct CompileArgs {
     /// Build only the AI Engine graph, as a package at `--output` for this
     /// simulator: the host program runs it with `--bitstream=<package>`,
     /// running its PL tasks in software beside it.
-    #[arg(long, value_enum, value_name = "SIMULATOR")]
-    pub aie_sim: Option<aie_sim::AieSim>,
+    #[arg(long, value_name = "SIMULATOR", value_parser = choices!(AieSimulation {
+        Live: "x86sim" => "The functional `x86simulator`",
+        Replay: "aiesim" => "The cycle-approximate `aiesimulator`, which needs the AIE licence",
+    }))]
+    pub aie_sim: Option<AieSimulation>,
 }
 
 pub fn run_compile_composite(args: &CompileArgs, ctx: &CliContext) -> Result<()> {

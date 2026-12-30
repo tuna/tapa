@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use tapa_floorplan::{
     dse::{implementation_candidates, DseOptions},
     plan_with_stream_widths, ControlInterface, MemoryInterface, PartitionStrategy, PlanInputs,
@@ -157,48 +157,6 @@ fn publish_floorplan_after_update(
     json::write_bytes_atomic(work_dir, FLOORPLAN_XDC, xdc.as_bytes())
 }
 
-/// CLI spelling of [`PipelineScheme`], with `snake_case` values matching the
-/// contract's serde tags.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub enum PpScheme {
-    Single,
-    Double,
-    SingleHDoubleV,
-}
-
-impl From<PpScheme> for PipelineScheme {
-    fn from(scheme: PpScheme) -> Self {
-        match scheme {
-            PpScheme::Single => Self::Single,
-            PpScheme::Double => Self::Double,
-            PpScheme::SingleHDoubleV => Self::SingleHDoubleV,
-        }
-    }
-}
-
-/// Placement subdivision schedule exposed by the CLI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[value(rename_all = "kebab-case")]
-pub enum PartitionMode {
-    /// Select flat or multilevel placement with the built-in heuristic.
-    Auto,
-    /// Place directly into atomic slots with one ILP.
-    Flat,
-    /// Place into rows first, then refine jointly into atomic slots.
-    MultiLevel,
-}
-
-impl From<PartitionMode> for PartitionStrategy {
-    fn from(mode: PartitionMode) -> Self {
-        match mode {
-            PartitionMode::Auto => Self::Auto,
-            PartitionMode::Flat => Self::Flat,
-            PartitionMode::MultiLevel => Self::MultiLevel,
-        }
-    }
-}
-
 #[derive(Debug, Parser)]
 #[command(
     name = "floorplan",
@@ -215,12 +173,20 @@ pub struct FloorplanArgs {
     pub usage_limit: f64,
 
     /// Placement subdivision schedule.
-    #[arg(long, value_enum, default_value_t = PartitionMode::Auto)]
-    pub partition_strategy: PartitionMode,
+    #[arg(long, default_value = "auto", value_parser = choices!(PartitionStrategy {
+        Auto: "auto" => "Select flat or multilevel placement with the built-in heuristic",
+        Flat: "flat" => "Place directly into atomic slots with one ILP",
+        MultiLevel: "multi-level" => "Place into rows first, then refine jointly into atomic slots",
+    }))]
+    pub partition_strategy: PartitionStrategy,
 
     /// How pipeline registers are distributed across a crossing's route.
-    #[arg(long, value_enum, default_value_t = PpScheme::Double)]
-    pub pp_scheme: PpScheme,
+    #[arg(long, default_value = "double", value_parser = choices!(PipelineScheme {
+        Single: "single",
+        Double: "double",
+        SingleHDoubleV: "single_h_double_v",
+    }))]
+    pub pp_scheme: PipelineScheme,
 
     /// Time limit for a single ILP solve, in seconds. A plan runs several.
     #[arg(
@@ -305,8 +271,8 @@ fn validated_options(args: &FloorplanArgs) -> Result<(PlanOptions, Option<DseOpt
     let options = PlanOptions {
         usage_limit: args.usage_limit,
         max_seconds: args.max_seconds,
-        partition_strategy: args.partition_strategy.into(),
-        scheme: args.pp_scheme.into(),
+        partition_strategy: args.partition_strategy,
+        scheme: args.pp_scheme,
         ..PlanOptions::default()
     };
     options
@@ -611,9 +577,9 @@ mod tests {
     #[test]
     fn floorplan_args_accept_partition_strategies() {
         for (value, expected) in [
-            ("auto", PartitionMode::Auto),
-            ("flat", PartitionMode::Flat),
-            ("multi-level", PartitionMode::MultiLevel),
+            ("auto", PartitionStrategy::Auto),
+            ("flat", PartitionStrategy::Flat),
+            ("multi-level", PartitionStrategy::MultiLevel),
         ] {
             let args = FloorplanArgs::try_parse_from(["floorplan", "--partition-strategy", value])
                 .expect("valid partition strategy");

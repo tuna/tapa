@@ -119,6 +119,12 @@ defines their place in a design.
 | `tapa-xilinx` | Xilinx tool discovery and invocation, platform/XML handling, XO packaging, local/remote runners, SSH transport | Vendor-neutral transforms or floorplan algorithms |
 | `tapa-cli` | Command parsing, step ordering, work-directory layout, state I/O, reports, and user-facing errors | Duplicate engine algorithms |
 
+The CLI maps flag values directly to the model types. `FloorplanArgs`
+stores `partition_strategy` as `tapa_floorplan::PartitionStrategy` and
+`pp_scheme` as `tapa_ir::PipelineScheme`. Both `CompileArgs::aie_sim` and
+`aie_sim::package` use `tapa_ir::aie::package::AieSimulation`. The optional
+`--aie-sim` flag maps `x86sim` to `Live` and `aiesim` to `Replay`.
+
 ### Map memory banks and port declarations
 
 The connectivity parser, floorplanner and RTL generator share

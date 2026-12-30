@@ -20,21 +20,12 @@ use crate::error::{CliError, Result};
 use crate::steps::synth::platform_info;
 use crate::util::utf8;
 
-/// The simulator a package is built for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum AieSim {
-    /// The functional `x86simulator`.
-    X86sim,
-    /// The cycle-approximate `aiesimulator`, which needs the AIE licence.
-    Aiesim,
-}
-
 /// Cycles a graph that never returns runs before the host ends it.
 const RUN_FOREVER_CYCLES: u64 = 100_000;
 
 /// Build the selected simulator package from the analyzed graph.
 pub fn package(
-    sim: AieSim,
+    simulator: AieSimulation,
     compile: &super::CompileArgs,
     ctx: &CliContext,
     graph: &Graph,
@@ -66,9 +57,9 @@ pub fn package(
     let args = kernel_args(projected.as_ref().unwrap_or(graph))?;
     let (plios, gmios) = host_streams(&partition, args.clone())?;
     let host_tasks = partition.host_tasks(graph)?;
-    let (target, simulator) = match sim {
-        AieSim::X86sim => (AieTarget::X86sim, AieSimulation::Live),
-        AieSim::Aiesim => (AieTarget::Hw, AieSimulation::Replay),
+    let (target, sim) = match simulator {
+        AieSimulation::Live => (AieTarget::X86sim, "X86sim"),
+        AieSimulation::Replay => (AieTarget::Hw, "Aiesim"),
     };
     let mut job = compile_job(utf8(&output), target, device, synth.clock_period);
     let runtime_parameters = prepare(
@@ -95,7 +86,7 @@ pub fn package(
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| CliError::Report(format!("cannot serialize {MANIFEST}: {e}")))?;
     std::fs::write(output.join(MANIFEST), text)?;
-    log::info!("AI Engine {sim:?} package written to {}", output.display());
+    log::info!("AI Engine {sim} package written to {}", output.display());
     Ok(())
 }
 
