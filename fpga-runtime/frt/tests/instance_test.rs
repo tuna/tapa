@@ -625,9 +625,11 @@ fn open_cosim_verilator_axis_handshakes_use_settled_inputs() {
         &xo_path,
         &[
             ("kernel.xml", xml),
-            ("rtl/axis_handshake.v", rtl),
-            // Both the conventional wrapper name and file are occupied.
-            ("rtl/tb.sv", "module tb_axis_handshake; endmodule"),
+            ("rtl/axis_handshake.Sv", rtl),
+            // An included header occupies the wrapper name, and the
+            // packaged source occupies its conventional filename.
+            ("rtl/tb.sv", "`include \"taken.svh\"\n"),
+            ("rtl/taken.svh", "module tb_axis_handshake; endmodule"),
         ],
     );
 

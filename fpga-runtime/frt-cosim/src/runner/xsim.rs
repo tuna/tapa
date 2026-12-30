@@ -21,7 +21,7 @@ impl SimRunner for XsimRunner {
             .or(spec.part_num.as_deref())
             .unwrap_or("xc7a100tcsg324-1");
         for file in &spec.verilog_files {
-            if crate::has_ext(file, &["v", "sv"], false) {
+            if crate::has_ext(file, &["v", "sv"]) {
                 reset_nettype(file)?;
             }
         }

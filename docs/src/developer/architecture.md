@@ -1681,6 +1681,9 @@ generated C++ when a module or include is missing. FRT builds and runs
 in a fresh directory with its own testbench so neither Verilator nor
 Make can use files left by another design. Both backends pass the RTL
 files in archive order so macros and packages can precede their users.
+FRT recognizes file extensions regardless of case and retains the original
+filenames. Verilator compiles `.v`, `.sv` and `.vh` files in order and
+stages `.svh` headers for explicit includes.
 Both inspect HDL declarations even when comments contain non-UTF-8 bytes.
 ROM data files are separate from those declarations. XSim setup restores
 the implicit wire default between sources unless a file starts with

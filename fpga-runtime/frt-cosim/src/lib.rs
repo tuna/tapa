@@ -11,17 +11,9 @@ extern crate self as frt_cosim;
 #[path = "../tests/common/args.rs"]
 mod fixtures;
 
-pub(crate) fn has_ext(path: &std::path::Path, exts: &[&str], case_insensitive: bool) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    exts.iter().any(|x| {
-        if case_insensitive {
-            ext.eq_ignore_ascii_case(x)
-        } else {
-            ext == *x
-        }
-    })
+pub(crate) fn has_ext(path: &std::path::Path, exts: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|ext| exts.iter().any(|name| ext.eq_ignore_ascii_case(name)))
 }
 
 // Only inspection needs text. A non-UTF-8 byte in a comment must not

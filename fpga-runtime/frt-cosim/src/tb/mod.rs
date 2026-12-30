@@ -81,7 +81,7 @@ impl Pin<'_> {
 fn sources(spec: &KernelSpec) -> impl Iterator<Item = String> + '_ {
     spec.verilog_files
         .iter()
-        .filter(|path| !crate::has_ext(path, &["dat"], true))
+        .filter(|path| !crate::has_ext(path, &["dat"]))
         .filter_map(|path| crate::read_rtl(path).ok())
 }
 

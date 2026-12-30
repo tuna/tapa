@@ -141,7 +141,7 @@ fn stage(spec: &KernelSpec, tb_dir: &Path) -> Result<tempfile::TempDir> {
         copy_file(source, staging.path())?;
     }
     let rtl = tb_dir.join("rtl");
-    prepare_ip_library(staging.path(), &spec.tcl_files, &rtl)?;
+    prepare_ip_library(staging.path(), spec, &rtl)?;
     publish(staging.path(), &rtl)?;
     Ok(staging)
 }
@@ -170,7 +170,7 @@ impl SimRunner for VerilatorRunner {
         let files: Vec<_> = spec
             .verilog_files
             .iter()
-            .filter(|file| crate::has_ext(file, &["v", "sv", "vh"], false))
+            .filter(|file| crate::has_ext(file, &["v", "sv", "vh"]))
             .filter_map(|p| p.file_name())
             .filter(|name| seen.insert(*name) && work.join(name).is_file())
             .map(|name| Path::new(".").join(name))
@@ -285,18 +285,26 @@ fn protected(source: &Path) -> bool {
 
 /// Let Verilator resolve missing modules from the IP library after reading
 /// the supplied RTL. An unused Tcl file must not make elaboration fail.
-fn prepare_ip_library(rtl_dir: &Path, scripts: &[PathBuf], inspection: &Path) -> Result<()> {
+fn prepare_ip_library(rtl_dir: &Path, spec: &KernelSpec, inspection: &Path) -> Result<()> {
     let library = rtl_dir.join(IP_LIBRARY);
     std::fs::create_dir_all(&library)?;
-    for name in scripts
+    let extensions = spec
+        .verilog_files
         .iter()
-        .filter_map(|p| p.file_name()?.to_str()?.strip_suffix(".tcl"))
+        .filter(|p| crate::has_ext(p, &["v", "sv"]))
+        .filter_map(|p| p.extension())
+        .collect::<HashSet<_>>();
+    for (name, script) in spec
+        .tcl_files
+        .iter()
+        .filter(|p| crate::has_ext(p, &["tcl"]))
+        .filter_map(|p| Some((p.file_stem()?.to_str()?, p.file_name()?)))
     {
         if !name.ends_with("_ip") || !tapa_ir::port::is_ascii_identifier(name) {
             continue;
         }
         let path = rtl_dir.join(name);
-        let tcl = std::fs::read_to_string(path.with_extension("tcl")).unwrap_or_default();
+        let tcl = std::fs::read_to_string(rtl_dir.join(script)).unwrap_or_default();
         let model = match parse_xilinx_ip(name, &tcl) {
             Ok(Some(model)) => model.render().map_err(CosimError::metadata)?,
             Ok(None) => continue,
@@ -305,7 +313,8 @@ fn prepare_ip_library(rtl_dir: &Path, scripts: &[PathBuf], inspection: &Path) ->
                 continue;
             }
         };
-        for source in [path.with_extension("v"), path.with_extension("sv")] {
+        for ext in &extensions {
+            let source = path.with_extension(ext);
             if protected(&source) {
                 std::fs::remove_file(source)?;
             }
@@ -712,13 +721,17 @@ endmodule
         // An earlier simulation can leave an alias of a protected input.
         // Replacing the stub must leave the source intact.
         let original = "`pragma protect\nalways @(*) begin\n    x <= a;\nend\n";
-        let stub = tmp.path().join(name);
+        let stub = tmp.path().join(name).with_extension("sV");
+        let script = stub.with_extension("TcL");
+        std::fs::copy(&spec.tcl_files[0], &script).unwrap();
+        spec.tcl_files[0] = script;
         std::fs::write(&stub, original).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::hard_link(&stub, &path).unwrap();
         spec.verilog_files[0] = plain;
         spec.verilog_files.push(stub.clone());
         run(&spec);
+        assert!(!dir.join("rtl").join(name).with_extension("sV").exists());
         assert_eq!(std::fs::read_to_string(stub).unwrap(), original);
         assert_eq!(std::fs::read_to_string(path).unwrap(), model);
     }

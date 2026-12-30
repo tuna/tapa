@@ -402,11 +402,11 @@ pub fn load_spec(path: &Path) -> Result<(KernelSpec, tempfile::TempDir)> {
                 WorkState::from_json(&std::fs::read_to_string(extracted)?)
                     .map_err(CosimError::metadata)?,
             );
-        } else if crate::has_ext(&extracted, &["v", "sv", "vh", "dat"], true) {
+        } else if crate::has_ext(&extracted, &["v", "sv", "vh", "svh", "dat"]) {
             verilog.push(extracted);
-        } else if crate::has_ext(&extracted, &["tcl"], true) {
+        } else if crate::has_ext(&extracted, &["tcl"]) {
             tcl.push(extracted);
-        } else if crate::has_ext(&extracted, &["xci"], true) && !deep {
+        } else if crate::has_ext(&extracted, &["xci"]) && !deep {
             xci.push(extracted);
         }
     }
