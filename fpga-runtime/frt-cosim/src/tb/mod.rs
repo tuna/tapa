@@ -1018,7 +1018,7 @@ mod tests {
             assert!(tb.contains(".sink_TDATA("));
             // Both conventional escapes of a.b are themselves queue names.
             for (id, name) in [(1, "a.b"), (3, "a_b"), (4, "a__02eb")] {
-                let binding = format!(r#"TAPA_COSIM_INPUT({id}, 4, "{name}")"#);
+                let binding = format!(r#"TAPA_COSIM_STREAM({id}, 32, 4, "{name}")"#);
                 assert!(tb.contains(&binding), "{binding}");
             }
         }

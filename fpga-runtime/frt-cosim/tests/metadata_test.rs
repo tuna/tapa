@@ -641,13 +641,16 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
         spec.verilog_files.push(rtl.path().to_owned());
         let tb = xsim::render_tb(&spec, &CosimContext::default()).unwrap();
         let (q, q_peek) = if order[0] == "q" { (0, 2) } else { (2, 0) };
-        assert!(tb.contains(&format!(".{first}_read(stream_read_{q})")));
-        assert!(tb.contains(&format!(".{peek}_empty_n(stream_in_have_{q})")));
-        assert!(tb.contains(&format!(".{second}_empty_n(stream_in_have_{q_peek})")));
+        for port in [first, peek] {
+            assert!(tb.contains(&format!(".{port}_dout(stream_token_{q})")));
+        }
+        assert!(tb.contains(&format!(".{first}_read(stream_ready_{q})")));
+        assert!(tb.contains(&format!(".{peek}_empty_n(stream_valid_{q})")));
+        assert!(tb.contains(&format!(".{second}_empty_n(stream_valid_{q_peek})")));
         assert_eq!(tb.matches(".q_peek_0_dout(").count(), 1);
-        assert!(tb.contains(".row_peek_empty_n(stream_in_have_4)"));
-        assert!(tb.contains(".row_0_peek_empty_n(stream_in_have_5)"));
-        assert!(tb.contains(".tail_s_write(stream_out_write_6)"));
+        assert!(tb.contains(".row_peek_empty_n(stream_valid_4)"));
+        assert!(tb.contains(".row_0_peek_empty_n(stream_valid_5)"));
+        assert!(tb.contains(".tail_s_write(stream_valid_6)"));
     }
 }
 

@@ -179,22 +179,28 @@ fn xsim_tcl_hands_the_gui_run_to_launch_simulation() {
 }
 
 #[test]
-fn xsim_hls_stream_output_is_serviced_on_posedge() {
-    let tb = xsim(&hls_stream_out_spec(), 3);
-    tb.require(r#"`TAPA_COSIM_OUTPUT(1, 31, 4, "s_out")"#);
-    tb.require("stream_id_``ARG = bind_stream(PORT, N+1, 0);");
-    let push = tb.require("status = tapa_stream_push(port, scratch, 1);");
-    tb.require("if (status < 0) $fatal");
-    let ready = tb.require("return status != 0;");
-    assert!(!tb[push..ready].contains("tapa_stream_can_write"), "{tb}");
-    let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    block.require("stream_out_full_n_``ARG <= push(");
-    block.require(
-        "stream_id_``ARG, ap_rst_n && stream_out_full_n_``ARG && stream_out_write_``ARG);",
-    );
-    block
-        .require("scratch[BITS+7:0] = {7'b0, stream_out_eos_``ARG, BITS'(stream_out_data_``ARG)};");
-    block.require("`TAPA_COSIM_PUSH(1, 32)");
+fn xsim_outputs_commit_on_the_sampled_handshake() {
+    let hls = xsim(&hls_stream_out_spec(), 3);
+    let axis = xsim(&vitis_stream_out_spec(), 7);
+    // Sampling queue space before accepting the beat can duplicate a held
+    // write or drop a released one when queue fullness changes mid-cycle.
+    for tb in [&hls, &axis] {
+        tb.require(r#"`TAPA_COSIM_STREAM(1, 32, 4, "s_out")"#);
+        tb.require("stream_id_``ARG = bind_stream(PORT, N+1, 0);");
+        tb.require("if (status < 0) $fatal");
+        let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
+        block.require("stream_ready_``ARG <= push(");
+        block.require("stream_id_``ARG, ap_rst_n && stream_ready_``ARG && stream_valid_``ARG);");
+        block.require("scratch[8*N+7:0] = {7'b0, stream_token_``ARG[BITS], (8*N)'(stream_token_``ARG[BITS-1:0])};");
+        block.require("`TAPA_COSIM_PUSH(1, 32, 4)");
+    }
+    let push = hls.require("status = tapa_stream_push(port, scratch, 1);");
+    let ready = hls.require("return status != 0;");
+    assert!(!hls[push..ready].contains("tapa_stream_can_write"), "{hls}");
+    hls.require("while (idle_cycles < 1)");
+    axis.require("if (!accepted) return tapa_stream_can_write(port);");
+    let consume = axis.require("status = tapa_stream_push(port, scratch, 0);");
+    axis[consume..].require("if (status == 0) return tapa_stream_can_write(port);");
 }
 
 #[test]
@@ -204,8 +210,8 @@ fn queue_ids_are_distinct_from_utf8_keys_and_physical_pins() {
     spec.args[2].name = "naïve_s".into();
     spec.args[2].port = Some("s".into());
     for tb in [xsim(&spec, 3), verilator(&spec).wrapper] {
-        tb.require("`TAPA_COSIM_INPUT(119, 4, string'(64'h6e61c3af76655f73))");
-        tb.require(".s_dout({stream_in_eos_119, stream_in_data_119[31:0]})");
+        tb.require("`TAPA_COSIM_STREAM(119, 32, 4, string'(64'h6e61c3af76655f73))");
+        tb.require(".s_dout(stream_token_119)");
     }
 
     spec.args.push(stream32(119, "next_s", In, 16));
@@ -241,20 +247,19 @@ fn xsim_hls_stream_input_refills_without_bubble() {
     // its own padded payload, including on the narrower channel.
     tb.require("typedef bit [79:0] frame_t;");
     // A temporary for s used to alias the held valid bit of next_s.
-    assert_eq!(tb.matches("reg stream_in_have_``ARG ").count(), 1);
+    assert_eq!(tb.matches("reg stream_valid_``ARG ").count(), 1);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
     tb.require("stream_id_``ARG = bind_stream(PORT, N+1, 1);");
     tb.require("have = tapa_stream_pull(port, 1, retire, scratch);");
     let request =
-        block.require("if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin");
-    let refill = block.require("pull(stream_id_``ARG, stream_in_have_``ARG);");
-    let valid = block.require("stream_in_have_``ARG <= have;");
-    let data =
-        block.require("if (have) {stream_in_eos_``ARG, stream_in_data_``ARG} <= scratch[8*N:0];");
+        block.require("if (!stream_valid_``ARG || (ap_rst_n && stream_ready_``ARG)) begin");
+    let refill = block.require("pull(stream_id_``ARG, stream_valid_``ARG);");
+    let valid = block.require("stream_valid_``ARG <= have;");
+    let data = block.require("if (have) stream_token_``ARG <= {scratch[8*N], scratch[BITS-1:0]};");
     assert!(request < refill && refill < valid && valid < data);
     for (id, name, bytes) in [(2, "s", 4), (3, "next_s", 9)] {
-        let state = format!(r#"`TAPA_COSIM_INPUT({id}, {bytes}, "{name}")"#);
-        let call = format!("`TAPA_COSIM_PULL({id}, {bytes})");
+        let state = format!(r#"`TAPA_COSIM_STREAM({id}, 32, {bytes}, "{name}")"#);
+        let call = format!("`TAPA_COSIM_PULL({id}, 32, {bytes})");
         assert_eq!(tb.matches(&state).count(), 1);
         assert_eq!(block.matches(&call).count(), 1);
     }
@@ -267,8 +272,8 @@ fn verilator_hls_stream_input_refills_without_bubble() {
         wrapper, driver, ..
     } = verilator(&hls_spec());
     let edge = wrapper.require("always @(posedge ap_clk) if (ap_rst_n)");
-    assert!(edge < wrapper.require("consumed_2 <= stream_in_have_2 && stream_read_2;"));
-    wrapper.require("if (!stream_in_have_``ARG || consumed_``ARG) begin");
+    assert!(edge < wrapper.require("consumed_2 <= stream_valid_2 && stream_ready_2;"));
+    wrapper.require("if (!stream_valid_``ARG || consumed_``ARG) begin");
     wrapper.require("pull(stream_id_``ARG, consumed_``ARG);");
     wrapper.require("have = tapa_stream_pull(port, 1, retire, scratch);");
     let rising = driver.require("dut->ap_clk = 1;");
@@ -417,30 +422,14 @@ fn vitis_tb_programs_complete_control_words() {
 fn xsim_vitis_stream_input_uses_direct_try_read_on_posedge() {
     let tb = xsim(&vitis_spec(), 7);
     let (_, block) = tb.rsplit_once("always @(posedge ap_clk) begin").unwrap();
-    tb.require(r#"`TAPA_COSIM_INPUT(1, 4, "s")"#);
-    block.require("`TAPA_COSIM_PULL(1, 4)");
-    let valid = block.require("if (stream_in_have_``ARG || !ap_rst_n) begin");
-    let take = block.require("if (stream_ready_``ARG) stream_in_have_``ARG <= 0;");
+    tb.require(r#"`TAPA_COSIM_STREAM(1, 32, 4, "s")"#);
+    block.require("`TAPA_COSIM_PULL(1, 32, 4)");
+    let valid = block.require("if (stream_valid_``ARG || !ap_rst_n) begin");
+    let take = block.require("if (stream_ready_``ARG) stream_valid_``ARG <= 0;");
     tb.require("have = tapa_stream_pull(port, 0, retire, scratch);");
     let get = block.require("pull(stream_id_``ARG, 0);");
     assert!(valid < take && take < get);
     assert!(!tb.contains("always @(negedge ap_clk) begin"), "{tb}");
-}
-
-#[test]
-fn xsim_vitis_axis_output_uses_direct_write_handshake() {
-    let tb = xsim(&vitis_stream_out_spec(), 7);
-    // The beat must be consumed on the tready the DUT saw, not on a freshly
-    // sampled queue state: the latter duplicates held beats and drops
-    // released ones whenever the queue changes fullness mid-transfer.
-    tb.require("stream_out_ready_``ARG <= push(");
-    tb.require("stream_id_``ARG, ap_rst_n && stream_out_ready_``ARG && stream_out_valid_``ARG);");
-    tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
-    tb.require(r#"`TAPA_COSIM_OUTPUT(1, 31, 4, "s_out")"#);
-    tb.require("`TAPA_COSIM_PUSH(1, 32)");
-    tb.require("if (!accepted) return tapa_stream_can_write(port);");
-    let consume = tb.require("status = tapa_stream_push(port, scratch, 0);");
-    tb[consume..].require("if (status == 0) return tapa_stream_can_write(port);");
 }
 
 #[test]
@@ -450,23 +439,22 @@ fn verilator_vitis_tb_uses_direct_axis_input_handshake() {
     } = verilator(&vitis_spec());
     driver.require("dut->drive_streams = service && running;");
     wrapper.require("have = tapa_stream_pull(port, 0, retire, scratch);");
-    wrapper.require(r#"`TAPA_COSIM_INPUT(1, 4, "s")"#);
-    wrapper.require(".s_TDATA(stream_in_data_1)");
-    wrapper.require(".s_TLAST(stream_in_tlast_1)");
-    wrapper.require("consumed_1 <= stream_in_have_1 && stream_ready_1;");
+    wrapper.require(r#"`TAPA_COSIM_STREAM(1, 32, 4, "s")"#);
+    wrapper.require(".s_TDATA(stream_token_1[31:0])");
+    wrapper.require(".s_TLAST(stream_token_1[32])");
+    wrapper.require("consumed_1 <= stream_valid_1 && stream_ready_1;");
 }
 
 #[test]
 fn verilator_vitis_tb_uses_direct_axis_write_handshake() {
     let tb = verilator(&vitis_stream_out_spec()).wrapper;
-    let room = tb.require("stream_out_ready_1 <= tapa_stream_can_write(stream_id_1);");
+    let room = tb.require("stream_ready_1 <= tapa_stream_can_write(stream_id_1);");
     let edge = tb.require("always @(posedge ap_clk) if (ap_rst_n)");
-    let write = tb.require(
-        "if (stream_out_ready_``ARG && stream_out_valid_``ARG) void'(push(stream_id_``ARG, 1));",
-    );
+    let write = tb
+        .require("if (stream_ready_``ARG && stream_valid_``ARG) void'(push(stream_id_``ARG, 1));");
     assert!(room < edge && edge < write);
     tb.require("status = tapa_stream_push(port, scratch, 0);");
-    tb.require("scratch[BITS+7:0] = {7'b0, stream_out_tlast_``ARG, BITS'(stream_out_data_``ARG)};");
+    tb.require("scratch[8*N+7:0] = {7'b0, stream_token_``ARG[BITS], (8*N)'(stream_token_``ARG[BITS-1:0])};");
 }
 
 #[test]
@@ -475,8 +463,8 @@ fn equal_width_outputs_keep_distinct_slots() {
         let spec = two_stream_out_spec(mode);
         for tb in [xsim(&spec, 7), verilator(&spec).wrapper] {
             for (id, name) in [(1, "s_out"), (2, "t_out")] {
-                tb.require(&format!(r#"`TAPA_COSIM_OUTPUT({id}, 31, 4, "{name}")"#));
-                tb.require(&format!("`TAPA_COSIM_PUSH({id}, 32)"));
+                tb.require(&format!(r#"`TAPA_COSIM_STREAM({id}, 32, 4, "{name}")"#));
+                tb.require(&format!("`TAPA_COSIM_PUSH({id}, 32, 4)"));
             }
         }
     }
@@ -491,7 +479,7 @@ fn vitis_tb_drains_output_streams_after_completion() {
     let native = verilator(&spec);
     let tb = xsim(&spec, 7);
     for wrapper in [&tb, &native.wrapper] {
-        wrapper.require("if (stream_out_valid_1) idle_cycles = 0;");
+        wrapper.require("if (stream_valid_1) idle_cycles = 0;");
         wrapper.require("if (drain_cycle_count > 10000000)");
     }
     native

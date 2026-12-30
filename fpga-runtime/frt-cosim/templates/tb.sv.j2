@@ -338,38 +338,30 @@ end
 `undef TAPA_COSIM_AXI
 {% endif %}
 
-{% let marker %}{% if hls %}eos{% else %}tlast{% endif %}{% endlet -%}
-{% let take %}{% if hls %}read{% else %}ready{% endif %}{% endlet -%}
-{% let valid %}{% if hls %}write{% else %}valid{% endif %}{% endlet -%}
-{% let ready %}{% if hls %}full_n{% else %}ready{% endif %}{% endlet -%}
-{% if !args.inputs.is_empty() -%}
-`define TAPA_COSIM_INPUT(ARG, N, PORT) \
+{% let groups = [(false, args.inputs.as_slice()), (true, args.outputs.as_slice())] -%}
+{% for (writer, ports) in groups -%}
+{% if !ports.is_empty() -%}
+// One token holds the exact payload and one EoT or TLAST bit.
+`define TAPA_COSIM_STREAM(ARG, BITS, N, PORT) \
   int unsigned stream_id_``ARG; \
-  initial stream_id_``ARG = bind_stream(PORT, N+1, 1); \
-  reg [8*N-1:0] stream_in_data_``ARG = 0; \
-  reg stream_in_have_``ARG = 0; \
+  initial stream_id_``ARG = bind_stream(PORT, N+1, {% if writer %}0{% else %}1{% endif %}); \
+{% if writer -%}
+  wire [BITS:0] stream_token_``ARG; \
+  wire stream_valid_``ARG; \
+  reg stream_ready_``ARG = {% if native %}0{% else %}1'b1{% endif %};
+{% else -%}
+  reg [BITS:0] stream_token_``ARG = 0; \
+  reg stream_valid_``ARG = 0; \
 {% if native %}  bit consumed_``ARG; \
 {% endif -%}
-  wire stream_{{ take }}_``ARG; \
-  reg stream_in_{{ marker }}_``ARG = 0;
-{% for arg in args.inputs -%}
-`TAPA_COSIM_INPUT({{ arg.host.id }}, {{ arg.width_bytes }}, {{ names::dpi_port(arg.host) }})
+  wire stream_ready_``ARG;
+{% endif -%}
+{% for arg in ports.iter() -%}
+`TAPA_COSIM_STREAM({{ arg.host.id }}, {{ arg.payload_width_bits }}, {{ arg.width_bytes }}, {{ names::dpi_port(arg.host) }})
 {% endfor -%}
-`undef TAPA_COSIM_INPUT
-{% endif %}
-{% if !args.outputs.is_empty() -%}
-`define TAPA_COSIM_OUTPUT(ARG, MSB, N, PORT) \
-  int unsigned stream_id_``ARG; \
-  initial stream_id_``ARG = bind_stream(PORT, N+1, 0); \
-  wire [MSB:0] stream_out_data_``ARG; \
-  wire stream_out_{{ valid }}_``ARG; \
-  reg stream_out_{{ ready }}_``ARG = {% if native %}0{% else %}1'b1{% endif %}; \
-  wire stream_out_{{ marker }}_``ARG;
-{% for arg in args.outputs -%}
-`TAPA_COSIM_OUTPUT({{ arg.host.id }}, {{ arg.payload_width_bits - 1 }}, {{ arg.width_bytes }}, {{ names::dpi_port(arg.host) }})
-{% endfor -%}
-`undef TAPA_COSIM_OUTPUT
-{% endif %}
+`undef TAPA_COSIM_STREAM
+{% endif -%}
+{% endfor %}
 
 \{{ spec.top_name }} dut (
 
@@ -386,32 +378,22 @@ end
   .{{ names::signal(arg.offset_port, "") }}({% if native %}parameters_ready ? {% endif %}64'h{{ "{:016x}"|format(arg.base_addr) }}{% if native %} : 0{% endif %}),
 {% endfor %}
 {% endif %}
-{% let [pin_data, pin_valid, pin_ready, pin_last] = names::stream_pins(spec.mode, false) -%}
-{% for arg in args.inputs %}
+{% for (writer, ports) in groups -%}
+{% let [pin_data, pin_valid, pin_ready, pin_last] = names::stream_pins(spec.mode, **writer) -%}
+{% for arg in ports.iter() %}{% let id = arg.host.id %}
 {% if hls %}
-{%- let packet %}{stream_in_eos_{{ arg.host.id }}, stream_in_data_{{ arg.host.id }}[{{ arg.payload_width_bits - 1 }}:0]}{% endlet %}
-  .{{ names::signal(arg.base, pin_data) }}({{ packet }}),
+  .{{ names::signal(arg.base, pin_data) }}(stream_token_{{ id }}),
 {% if let Some(peek) = arg.peek %}
-  .{{ names::signal(peek, pin_data) }}({{ packet }}),
-  .{{ names::signal(peek, pin_valid) }}(stream_in_have_{{ arg.host.id }}),
+  .{{ names::signal(peek, pin_data) }}(stream_token_{{ id }}),
+  .{{ names::signal(peek, pin_valid) }}(stream_valid_{{ id }}),
 {% endif %}
 {% else %}
-  .{{ names::signal(arg.base, pin_data) }}(stream_in_data_{{ arg.host.id }}),
-  .{{ names::signal(arg.base, pin_last) }}(stream_in_tlast_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_data) }}(stream_token_{{ id }}[{{ arg.payload_width_bits - 1 }}:0]),
+  .{{ names::signal(arg.base, pin_last) }}(stream_token_{{ id }}[{{ arg.payload_width_bits }}]),
 {% endif %}
-  .{{ names::signal(arg.base, pin_valid) }}(stream_in_have_{{ arg.host.id }}),
-  .{{ names::signal(arg.base, pin_ready) }}(stream_{{ take }}_{{ arg.host.id }}),
+  .{{ names::signal(arg.base, pin_valid) }}(stream_valid_{{ id }}),
+  .{{ names::signal(arg.base, pin_ready) }}(stream_ready_{{ id }}),
 {% endfor %}
-{% let [pin_data, pin_valid, pin_ready, pin_last] = names::stream_pins(spec.mode, true) -%}
-{% for arg in args.outputs %}
-{% if hls %}
-  .{{ names::signal(arg.base, pin_data) }}({stream_out_eos_{{ arg.host.id }}, stream_out_data_{{ arg.host.id }}}),
-{% else %}
-  .{{ names::signal(arg.base, pin_data) }}(stream_out_data_{{ arg.host.id }}),
-  .{{ names::signal(arg.base, pin_last) }}(stream_out_tlast_{{ arg.host.id }}),
-{% endif %}
-  .{{ names::signal(arg.base, pin_ready) }}(stream_out_{{ ready }}_{{ arg.host.id }}),
-  .{{ names::signal(arg.base, pin_valid) }}(stream_out_{{ valid }}_{{ arg.host.id }}),
 {% endfor %}
 {% if hls %}
 {% for arg in args.scalars %}
@@ -517,72 +499,76 @@ endfunction
 always @(posedge {% if native %}drive_streams{% else %}ap_clk{% endif %}) begin
 {%- if !args.inputs.is_empty() %}
   // FIFO reads can retire and refill on the same edge.
-`define TAPA_COSIM_PULL(ARG, N) \
+`define TAPA_COSIM_PULL(ARG, BITS, N) \
 {%- if native %}
-  if (!stream_in_have_``ARG || consumed_``ARG) begin \
+  if (!stream_valid_``ARG || consumed_``ARG) begin \
     pull(stream_id_``ARG, consumed_``ARG); \
 {%- else if hls %}
-  if (!stream_in_have_``ARG || (ap_rst_n && stream_read_``ARG)) begin \
-    pull(stream_id_``ARG, stream_in_have_``ARG); \
+  if (!stream_valid_``ARG || (ap_rst_n && stream_ready_``ARG)) begin \
+    pull(stream_id_``ARG, stream_valid_``ARG); \
 {%- else %}
-  if (stream_in_have_``ARG || !ap_rst_n) begin \
-    if (stream_ready_``ARG) stream_in_have_``ARG <= 0; \
+  if (stream_valid_``ARG || !ap_rst_n) begin \
+    if (stream_ready_``ARG) stream_valid_``ARG <= 0; \
   end else begin \
     pull(stream_id_``ARG, 0); \
 {%- endif %}
-    stream_in_have_``ARG <= have; \
-    if (have) {stream_in_{{ marker }}_``ARG, stream_in_data_``ARG} <= scratch[8*N:0]; \
+    stream_valid_``ARG <= have; \
+    if (have) stream_token_``ARG <= {scratch[8*N], scratch[BITS-1:0]}; \
 {%- if native && !hls %}
-    else stream_in_tlast_``ARG <= 0; \
+    else stream_token_``ARG[BITS] <= 0; \
 {%- endif %}
   end
-{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.width_bytes }})
+{% for arg in args.inputs %}  `TAPA_COSIM_PULL({{ arg.host.id }}, {{ arg.payload_width_bits }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_PULL
 {%- endif %}
 {% if native %}
-{% for arg in args.outputs %}  stream_out_{{ ready }}_{{ arg.host.id }} <= tapa_stream_can_write(stream_id_{{ arg.host.id }});
+{% for arg in args.outputs %}  stream_ready_{{ arg.host.id }} <= tapa_stream_can_write(stream_id_{{ arg.host.id }});
 {% endfor %}end
 
 always @(posedge ap_clk) if (ap_rst_n) begin
-{% for arg in args.inputs %}  consumed_{{ arg.host.id }} <= stream_in_have_{{ arg.host.id }} && stream_{{ take }}_{{ arg.host.id }};
+{% for arg in args.inputs %}  consumed_{{ arg.host.id }} <= stream_valid_{{ arg.host.id }} && stream_ready_{{ arg.host.id }};
 {% endfor %}{% endif %}
 {%- if !args.outputs.is_empty() %}
   // The marker follows the padded host payload even for narrow HLS pins.
-`define TAPA_COSIM_PUSH(ARG, BITS) \
-  scratch[BITS+7:0] = {7'b0, stream_out_{{ marker }}_``ARG, BITS'(stream_out_data_``ARG)}; \
+`define TAPA_COSIM_PUSH(ARG, BITS, N) \
+  scratch[8*N+7:0] = {7'b0, stream_token_``ARG[BITS], (8*N)'(stream_token_``ARG[BITS-1:0])}; \
 {%- if native %}
-  if (stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG) void'(push(stream_id_``ARG, 1));
+  if (stream_ready_``ARG && stream_valid_``ARG) void'(push(stream_id_``ARG, 1));
 {%- else %}
-  stream_out_{{ ready }}_``ARG <= push( \
-      stream_id_``ARG, ap_rst_n && stream_out_{{ ready }}_``ARG && stream_out_{{ valid }}_``ARG);
+  stream_ready_``ARG <= push( \
+      stream_id_``ARG, ap_rst_n && stream_ready_``ARG && stream_valid_``ARG);
 {%- endif %}
-{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.width_bytes * 8 }})
+{% for arg in args.outputs %}  `TAPA_COSIM_PUSH({{ arg.host.id }}, {{ arg.payload_width_bits }}, {{ arg.width_bytes }})
 {% endfor -%}
 `undef TAPA_COSIM_PUSH
 {%- endif %}
 end
 {% endif %}
 
-{% if !args.outputs.is_empty() && (native || !hls) %}
-// Completion can leave beats in output adapters. Wait for four quiet
-// samples and bound the whole drain so an unread beat cannot hang it.
-// Report stuck outputs on stderr in Verilator and stdout in XSim.
-localparam int DRAIN_LOG = {% if native %}32'h8000_0002{% else %}32'h8000_0001{% endif %};
+{% let drain = !args.outputs.is_empty() || (hls && !native) %}
+{% if drain %}
+// XSim HLS samples one quiet edge, even with no outputs. The other
+// drivers require four quiet samples and bound the whole drain.
 int unsigned idle_cycles = 0;
+{% if native || !hls %}
+localparam int DRAIN_LOG = {% if native %}32'h8000_0002{% else %}32'h8000_0001{% endif %};
 int unsigned drain_cycle_count = 0;
+{% endif %}
 task automatic check_drain();
   idle_cycles++;
+{% if native || !hls %}
   drain_cycle_count++;
   if (drain_cycle_count > 10000000) begin
     $fwrite(DRAIN_LOG, "cosim: output stream still has unread beats {% if native %}10000000{% else %}10M{% endif %} cycles after kernel completion:");
-{% for arg in args.outputs %}    if (stream_out_{{ valid }}_{{ arg.host.id }}) $fwrite(DRAIN_LOG, " %s", {{ names::dpi_port(arg.host) }});
+{% for arg in args.outputs %}    if (stream_valid_{{ arg.host.id }}) $fwrite(DRAIN_LOG, " %s", {{ names::dpi_port(arg.host) }});
 {% endfor %}{% if native %}    $fdisplay(DRAIN_LOG, " (host read fewer elements than the kernel wrote)");
     drain_failed = 1;
 {% else %}    $fatal(1, " (host read fewer elements than the kernel wrote)");
 {% endif %}
   end
-{% for arg in args.outputs %}  if (stream_out_{{ valid }}_{{ arg.host.id }}) idle_cycles = 0;
+{% endif %}
+{% for arg in args.outputs %}  if (stream_valid_{{ arg.host.id }}) idle_cycles = 0;
 {% endfor %}endtask
 {% if native %}
 always @(posedge check_outputs) check_drain();
@@ -595,28 +581,17 @@ initial begin
 {% if hls %}
   wait (ap_start);
   do @(posedge ap_clk); while (ap_done !== 1'b1);
-  // Drain all pending output stream writes before finishing.
-  begin
-    bit idle;
-    do begin
-      @(posedge ap_clk);
-      idle = 1'b1;
-{% for arg in args.outputs %}
-      if (stream_out_write_{{ arg.host.id }}) idle = 1'b0;
-{% endfor %}
-    end while (!idle);
-  end
 {% else %}
   wait (ap_rst_n && interrupt === 1'b1);
-{% if !args.outputs.is_empty() %}
-  while (idle_cycles < 4) begin
+{% endif %}
+{% if drain %}
+  while (idle_cycles < {% if hls %}1{% else %}4{% endif %}) begin
     @(posedge ap_clk);
     check_drain();
   end
 {% endif %}
-{% if control %}
+{% if !hls && control %}
   wait (control_finished === 1'b1);
-{% endif %}
 {% endif %}
   repeat (2) @(posedge ap_clk);
   tapa_completed = 1;

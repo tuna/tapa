@@ -1659,9 +1659,11 @@ and its AXI interface distinct.
 The testbench escapes the DUT module name and direct HLS scalar pin
 names so SystemVerilog keywords can identify Verilog modules and ports.
 Generated signal names use the kernel argument ID. Both renderers require
-strictly increasing IDs and accept gaps. Input 7 holds its payload in
-`stream_in_data_7`. A shared AXI master uses its first argument's ID.
-DUT pins and host queue names keep their package spellings.
+strictly increasing IDs and accept gaps. Stream 7 uses `stream_valid_7`
+and `stream_ready_7` for its handshake. The high bit of `stream_token_7`
+holds the marker and the low bits hold the payload. A shared AXI master
+uses its first argument's ID. DUT pins and host queue names keep their
+package spellings.
 
 The Tcl script carries the target part, DPI library and XSim options.
 It adds the RTL, headers and data to Vivado as one list in archive order.
