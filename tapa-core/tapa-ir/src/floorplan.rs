@@ -914,6 +914,18 @@ impl FloorplanResult {
         self.regions.values().copied().chain(cells)
     }
 
+    /// Look up a child's placement given its canonical instance name in
+    /// `top`. A FIFO key places only its Tail unless the child's local
+    /// controller independently confirms the same placement.
+    #[must_use]
+    pub fn child_region(&self, top: &crate::Task, name: &str) -> Option<Coor> {
+        let slot = *self.regions.get(name)?;
+        (!top.fifos.contains_key(name)
+            || self.regions.contains_key(global_controller_instance_name())
+                && self.regions.get(&local_controller_instance_name(name)) == Some(&slot))
+        .then_some(slot)
+    }
+
     fn check_grid(&self) -> Result<(), String> {
         let (cols, rows) = self.grid;
         if let Some(region) = self
@@ -961,14 +973,7 @@ impl FloorplanResult {
         if let Some(top) = top {
             for (task, index, call) in top.invocations() {
                 let name = call.canonical_name(task, index);
-                // A FIFO key places its Tail unless the local controller
-                // independently confirms the child's placement.
-                let child = self.regions.get(name.as_ref()).copied().filter(|slot| {
-                    !top.fifos.contains_key(name.as_ref())
-                        || (global.is_some()
-                            && self.regions.get(&local_controller_instance_name(&name))
-                                == Some(slot))
-                });
+                let child = self.child_region(top, &name);
                 placements
                     .entry(name)
                     .and_modify(|p| *p = None)

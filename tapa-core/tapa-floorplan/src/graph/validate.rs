@@ -132,7 +132,16 @@ impl<'a> OccupiedNames<'a> {
         }
         // Only placed queues and frame banks reserve a suffixed hierarchy.
         // Split halves and renamed banks have their own instance names.
-        let mut streams: BTreeMap<_, _> = super::stream_keys(top).map(|key| (key, false)).collect();
+        let frames = top
+            .invocations()
+            .flat_map(|(_, _, call)| super::frame_views(call));
+        let mut streams: BTreeMap<_, _> = top
+            .fifos
+            .keys()
+            .map(String::as_str)
+            .chain(frames)
+            .map(|key| (key, false))
+            .collect();
         let mut aliases = Vec::new();
         for alias in co_located {
             let name = alias.name.as_str();

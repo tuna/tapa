@@ -16,12 +16,10 @@ pub use floor_graph::{
     Vertex,
 };
 
-/// A bound frame view places storage even if the flattened top omits
-/// its external stream declaration. A plain passthrough places none.
-pub(crate) fn stream_keys(top: &tapa_ir::Task) -> impl Iterator<Item = &str> {
-    let frames = top
-        .arguments()
-        .filter_map(|(_, _, arg)| arg.name().filter(|_| arg.cat.is_frames()))
-        .filter(|name| !top.fifos.contains_key(*name));
-    top.fifos.keys().map(String::as_str).chain(frames)
+/// A bound frame view requires a bank even when the flattened top omits
+/// the external FIFO declaration. An ordinary frame annotation does not.
+pub(crate) fn frame_views(call: &tapa_ir::TaskInstance) -> impl Iterator<Item = &str> {
+    call.args
+        .values()
+        .filter_map(|arg| arg.name().filter(|_| arg.cat.is_frames()))
 }

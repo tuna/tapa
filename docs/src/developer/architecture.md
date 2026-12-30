@@ -643,11 +643,14 @@ a placement, a fixed declaration or ring takes priority, then banks
 in FIFO key order. A displaced bank uses its private bundle.
 
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
-identifier stem. Both the selected plan and implementation candidates use
-the flattened top's FIFO declarations and bound frame views to
-constrain `q_0_Top` and `q_0_Top_fifo` separately. This includes frame
-banks for external lanes without a FIFO entry. When a sparse plan places
-only one of those cells, the other keeps its placement freedom. A route
+identifier stem. The selected plan and implementation candidates use the
+flattened top to constrain `q_0_Top` and `q_0_Top_fifo` separately.
+Only internal queues and bound frame views require storage, including
+frame banks for external lanes without a FIFO entry. A passthrough has
+none. Tasks named `foo` and `foo_fifo` use their literal hierarchy names,
+so a sparse plan placing one leaves the other free. When a saved key names
+both a FIFO and a child, the colocated local controller confirms whether
+the key also places the child. A route
 identifies a split FIFO even without a separate placement key. Standalone
 XDC rendering rejects a shared stem when the saved plan cannot distinguish
 the owners. Pass the flattened top to identify local storage.

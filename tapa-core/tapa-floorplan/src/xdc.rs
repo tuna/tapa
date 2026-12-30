@@ -5,7 +5,7 @@
 //! `v++` places the kernel below a platform prefix and synthesis flattens names.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 use tapa_ir::floorplan::slot_tag;
@@ -106,93 +106,77 @@ impl RegionCells {
     }
 }
 
-fn placement_cells(
-    result: &FloorplanResult,
+fn placement_cells<'a>(
+    result: &'a FloorplanResult,
     flat_top: Option<&tapa_ir::Task>,
     routed_streams: &BTreeMap<&str, &PipelineRoute>,
 ) -> Result<BTreeMap<Coor, RegionCells>, XdcError> {
-    // Only a task and a FIFO can share a stem. Split FIFOs are known
-    // even when the flattened top is unavailable.
-    let streams = std::cell::LazyCell::new(|| {
-        flat_top
-            .into_iter()
-            .flat_map(crate::graph::stream_keys)
-            .collect::<HashSet<_>>()
-    });
-    let is_fifo = |key: &str| routed_streams.contains_key(key) || streams.contains(key);
-    // Routes can own a FIFO even without a separate placement key.
+    let mut views = HashSet::new();
+    let mut shared = HashSet::new();
+    if let Some(top) = flat_top {
+        for (task, index, call) in top.invocations() {
+            views.extend(crate::graph::frame_views(call));
+            let name = call.canonical_name(task, index);
+            if top.fifos.contains_key(name.as_ref()) && result.child_region(top, &name).is_some() {
+                shared.insert(name);
+            }
+        }
+    }
+    let collision = |first: &str, second: &str| XdcError::AmbiguousFifoSuffix {
+        first: first.into(),
+        second: second.into(),
+    };
+    let mut owners = HashMap::<_, [Option<&String>; 2]>::with_capacity(result.regions.len());
+    let claim = |slot: &mut Option<&'a String>, key: &'a String| match slot.replace(key) {
+        Some(first) => Err(collision(first, key)),
+        None => Ok(()),
+    };
+    // Reserve the pipeline parent even for a route without a placement key.
+    let routed = |name: &str| routed_streams.contains_key(name);
     let absent = result.routes.iter().filter_map(|route| {
         let RoutedChannel::Stream { fifo } = &route.channel else {
             return None;
         };
-        (!result.regions.contains_key(fifo)).then(|| (fifo, rtl_array_name(fifo)))
+        (!result.regions.contains_key(fifo)).then_some(fifo)
     });
-    let placed = result.regions.keys().map(|key| (key, rtl_identifier(key)));
-    let stems: Vec<_> = absent.chain(placed).collect();
-    let placed_start = stems.len() - result.regions.len();
-    let collision = |first: usize, second: usize| XdcError::AmbiguousFifoSuffix {
-        first: stems[first].0.clone(),
-        second: stems[second].0.clone(),
+    for key in absent.chain(result.regions.keys().filter(|key| routed(key))) {
+        claim(&mut owners.entry(rtl_array_name(key)).or_default()[1], key)?;
+    }
+    let mut groups = BTreeMap::<Coor, RegionCells>::new();
+    let mut cell = CellName::default();
+    let mut place = |key: &'a String, region, storage: Option<bool>| -> Result<(), XdcError> {
+        let owner = owners.entry(rtl_identifier(key));
+        let fifo = storage.or_else(|| matches!(owner, Entry::Occupied(_)).then_some(false));
+        let (path, label) = cell.escape(owner.key(), fifo, key);
+        let [bare, storage] = owner.or_default();
+        if fifo != Some(true) {
+            claim(bare, key)?;
+        }
+        if fifo != Some(false) {
+            claim(storage, key)?;
+        }
+        groups.entry(region).or_default().add(path, label, false);
+        Ok(())
     };
-    let mut owners = HashMap::with_capacity(stems.len());
-    let mut exact = vec![None; stems.len()];
-    for (i, (key, stem)) in stems.iter().enumerate() {
-        if let Some(j) = owners.insert(stem.as_ref(), i) {
-            let (prior, current) = (is_fifo(stems[j].0), is_fifo(key));
-            if prior == current || exact[j].is_some() {
-                return Err(collision(j, i));
-            }
-            exact[j] = Some(prior);
-            exact[i] = Some(current);
+    for (key, &region) in &result.regions {
+        let storage = flat_top.map(|top| {
+            top.fifos.get(key).is_some_and(|q| q.depth.is_some()) || views.contains(key.as_str())
+        });
+        // A shared key requires a separate match for the child even
+        // when only the stages of a split FIFO are constrained below.
+        if storage == Some(true) && shared.contains(key.as_str()) {
+            place(key, region, Some(false))?;
+        }
+        if !routed(key) {
+            place(key, region, storage)?;
         }
     }
-    // A route for q reserves q_fifo. A placed stream named q_fifo can
-    // coexist by selecting its exact q_fifo_fifo storage.
-    let conflicts = owners.iter().filter_map(|(&name, &second)| {
-        let stem = name.strip_suffix("_fifo")?;
-        let first = *owners.get(stem)?;
-        if first < placed_start && exact[second].is_none() && is_fifo(stems[second].0) {
-            exact[second] = Some(true);
-            return None;
-        }
-        (second >= placed_start).then_some((stem, first, second))
+    let conflicts = owners.iter().filter_map(|(stem, &[bare, _])| {
+        let base = stem.strip_suffix("_fifo")?;
+        Some((base, owners.get(base)?[1]?, bare?))
     });
     if let Some((_, first, second)) = conflicts.min() {
         return Err(collision(first, second));
-    }
-    // A sparse plan can omit the task or the FIFO. An omitted sibling
-    // must not be pulled into the placed cell's region.
-    if let Some(top) = flat_top {
-        let mut sibling = |name: &str, fifo: bool| {
-            let index = owners.get(name).or_else(|| {
-                if result.regions.contains_key(name) {
-                    None
-                } else {
-                    owners.get(rtl_identifier(name).as_ref())
-                }
-            });
-            if let Some(&i) = index {
-                if stems[i].0 != name && fifo != is_fifo(stems[i].0) {
-                    exact[i] = Some(!fifo);
-                }
-            }
-        };
-        for key in crate::graph::stream_keys(top) {
-            sibling(key, true);
-        }
-        for (def, index, call) in top.invocations() {
-            sibling(&call.canonical_name(def, index), false);
-        }
-    }
-    drop(owners);
-    let mut groups = BTreeMap::<Coor, RegionCells>::new();
-    let mut cell = CellName::default();
-    let names = stems.into_iter().zip(exact).skip(placed_start);
-    for (((key, stem), fifo), &region) in names.zip(result.regions.values()) {
-        if !routed_streams.contains_key(key.as_str()) {
-            let (path, label) = cell.escape(&stem, fifo, key);
-            groups.entry(region).or_default().add(path, label, false);
-        }
     }
     Ok(groups)
 }
@@ -272,8 +256,8 @@ fn region_matches(
 /// Pass the flattened top as for [`crate::render_xdc`] to check stream and
 /// control crossings and disambiguate hierarchy names. In either mode the result
 /// must match `device`, every region and stage must lie within the grid,
-/// crossing registers must lie on their paths, and no two region keys may
-/// collide under the optional `_fifo` cell-pattern suffix.
+/// crossing registers must lie on their paths, and cell selections must be
+/// disjoint. Without a graph the `_fifo` suffix can be ambiguous.
 pub fn emit_xdc(
     result: &FloorplanResult,
     device: &Device,
@@ -977,14 +961,13 @@ if {[llength $tapa_reset_nets]} {
             assert!(cells(task).contains("{q_0_1_Top}"));
             if owner == "A" {
                 assert!(cells("B_0").contains("{q_0_1_Top_fifo/TAPA_HS_TAIL}"));
-                assert_eq!(
-                    xdc,
-                    render_xdc(&result, None).unwrap(),
-                    "the route identifies the FIFO"
-                );
+                let standalone = render_xdc(&result, None).unwrap();
+                assert!(!standalone.contains("q_0_1_Top(_fifo)?"));
+                assert!(standalone.contains("{q_0_1_Top}"));
+                assert!(standalone.contains("{q_0_1_Top_fifo/TAPA_HS_TAIL}"));
                 let mut sparse = result.clone();
                 sparse.regions.remove(&format!("{fifo}_Top")).unwrap();
-                assert_eq!(xdc, render_xdc(&sparse, None).unwrap());
+                assert_eq!(standalone, render_xdc(&sparse, None).unwrap());
                 // A later valid occurrence must not mask a reversed route
                 // for the named producer, even with the same RTL stem.
                 let mut reversed = result
@@ -1016,6 +999,41 @@ if {[llength $tapa_reset_nets]} {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_placement_key_selects_only_its_declared_cells() {
+        use crate::graph::fixtures;
+        let mut graph = fixtures::design("Top", &[("A", Area::default()), ("B", Area::default())]);
+        let top = graph.tasks.get_mut("Top").unwrap();
+        top.tasks.get_mut("A").unwrap()[0].name = Some("foo".into());
+        top.tasks.get_mut("B").unwrap()[0].name = Some("foo_fifo".into());
+        let mut plan = placement(
+            select_device("u280", None).unwrap(),
+            &[("foo", Coor::slot(0, 0)), ("foo_fifo", Coor::slot(0, 1))],
+            Vec::new(),
+        );
+        let xdc = crate::render_xdc(&plan, Some(top)).unwrap();
+        assert!(slot_section(&xdc, (0, 0)).contains("{foo}"));
+        assert!(slot_section(&xdc, (0, 1)).contains("{foo_fifo}"));
+        plan.regions.remove("foo_fifo");
+        let sparse = crate::render_xdc(&plan, Some(top)).unwrap();
+        assert!(sparse.contains("{foo}"));
+        assert!(!sparse.contains("foo_fifo"));
+
+        // A direct plan can use the very same key for a task and a FIFO.
+        top.tasks.get_mut("B").unwrap()[0].name = None;
+        fixtures::connect(&mut graph, "foo", ("A", "out"), ("B", "in"), 32, 2);
+        let top = &graph.tasks["Top"];
+        let fifo = crate::render_xdc(&plan, Some(top)).unwrap();
+        assert!(fifo.contains("{foo_fifo}") && !fifo.contains("{foo}"));
+        let slot = Coor::slot(0, 0);
+        plan.regions
+            .insert(global_controller_instance_name().into(), slot);
+        plan.regions
+            .insert(local_controller_instance_name("foo"), slot);
+        let both = crate::render_xdc(&plan, Some(top)).unwrap();
+        assert!(both.contains("{foo_fifo}") && both.contains("{foo}"));
     }
 
     #[test]
