@@ -23,6 +23,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -544,13 +545,20 @@ constexpr char kOwnershipManifestHeader[] = "tapa-tree-ownership-v1\n";
 
 namespace {
 
-using TreePaths = std::map<llvm::StringRef, const std::string&>;
+struct TreeEntry {
+  const std::string* source = nullptr;
+  bool owned = false;      // Listed in the previous manifest.
+  bool required = false;   // Ancestor of a current file.
+  bool directory = false;  // Existing directory in the output tree.
+};
+using TreePaths = std::map<llvm::StringRef, TreeEntry>;
 
 // Reads the files TAPA owned on the previous run. An absent manifest means
 // that this directory has no TAPA-owned files yet; an unrecognized existing
 // manifest is a collision, not permission to adopt the directory.
-bool ReadOwnershipManifest(const std::string& path,
-                           std::set<std::string>* owned, std::string* error) {
+bool ReadOwnershipManifest(const std::string& path, TreePaths& paths,
+                           std::unique_ptr<llvm::MemoryBuffer>& previous,
+                           std::string* error) {
   llvm::sys::fs::file_status status;
   std::error_code ec = llvm::sys::fs::status(path, status, /*follow=*/false);
   if (ec == std::errc::no_such_file_or_directory) return true;
@@ -560,11 +568,12 @@ bool ReadOwnershipManifest(const std::string& path,
   if (status.type() != llvm::sys::fs::file_type::regular_file)
     return Fail(error,
                 "ownership manifest '" + path + "' is not a regular file");
-  const auto buffer = llvm::MemoryBuffer::getFile(path);
+  auto buffer = llvm::MemoryBuffer::getFile(path);
   if (!buffer)
     return Fail(error, "cannot read ownership manifest '" + path +
                            "': " + buffer.getError().message());
-  llvm::StringRef rest = (*buffer)->getBuffer();
+  previous = std::move(*buffer);
+  llvm::StringRef rest = previous->getBuffer();
   if (!rest.consume_front(kOwnershipManifestHeader))
     return Fail(error,
                 "ownership manifest '" + path + "' has an unrecognized format");
@@ -572,64 +581,26 @@ bool ReadOwnershipManifest(const std::string& path,
     const size_t end = rest.find('\n');
     if (end == llvm::StringRef::npos || end == 0)
       return Fail(error, "ownership manifest '" + path + "' is malformed");
-    owned->insert(rest.substr(0, end).str());
+    paths[rest.take_front(end)].owned = true;
     rest = rest.substr(end + 1);
   }
-  return true;
-}
-
-bool HasOwnedPrefix(const std::set<std::string>& owned,
-                    const std::string& prefix) {
-  const auto it = owned.lower_bound(prefix);
-  return it != owned.end() && llvm::StringRef(*it).starts_with(prefix);
-}
-
-// Prunes only stale files recorded in TAPA's previous ownership manifest.
-// Unlisted files and all directories are left alone: -emit-dir may be an
-// arbitrary existing directory. Symlinks are never followed; a previously
-// owned link is just a file entry that may be removed.
-bool PruneDirectory(const std::string& dir, const std::string& prefix,
-                    const std::set<std::string>& owned, const TreePaths& paths,
-                    std::string* error) {
-  if (owned.empty()) return true;
-  std::error_code ec;
-  llvm::sys::fs::directory_iterator it(dir, ec);
-  if (ec) {
-    if (ec == std::errc::no_such_file_or_directory) return true;
-    return Fail(error, "cannot scan '" + dir + "': " + ec.message());
-  }
-  for (; it != llvm::sys::fs::directory_iterator(); it = it.increment(ec)) {
-    if (ec) break;
-    const std::string path = it->path();
-    std::string key = (prefix + llvm::sys::path::filename(path)).str();
-    llvm::sys::fs::file_status status;
-    if ((ec = llvm::sys::fs::status(path, status, /*follow=*/false))) break;
-    if (status.type() == llvm::sys::fs::file_type::directory_file) {
-      key += '/';
-      if (HasOwnedPrefix(owned, key) &&
-          !PruneDirectory(path, key, owned, paths, error))
-        return false;
-    } else if (owned.count(key) && !paths.count(key)) {
-      ec = llvm::sys::fs::remove(path);
-    }
-    if (ec) break;
-  }
-  if (ec) return Fail(error, "cannot prune '" + dir + "': " + ec.message());
   return true;
 }
 
 }  // namespace
 
 bool TreeWriter::Write(std::string* error) const {
-  // The rendered files own both paths. Check for collisions in source order
-  // and use the same index in tree order for the manifest and pruning.
+  // Borrow keys from the current files and the previous manifest. Check
+  // source collisions first, then check the tree in key order.
+  std::unique_ptr<llvm::MemoryBuffer> previous;
   TreePaths paths;
   for (const auto& [path, file] : rendered_) {
-    const auto [it, fresh] = paths.emplace(file.key, path);
+    const auto [it, fresh] = paths.emplace(file.key, TreeEntry{&path});
     if (!fresh)
-      return Fail(error,
-                  "two distinct files map to the same rewritten-tree path '" +
-                      file.key + "': '" + it->second + "' and '" + path + "'");
+      return Fail(
+          error, "two distinct files map to the same rewritten-tree path '" +
+                     file.key + "': '" + *it->second.source + "' and '" + path +
+                     "'");
   }
   const auto destination = [&](llvm::StringRef key) {
     llvm::SmallString<256> path(out_root_);
@@ -637,41 +608,57 @@ bool TreeWriter::Write(std::string* error) const {
     return path.str().str();
   };
   const auto manifest = destination(kOwnershipManifestName);
-  std::set<std::string> owned;
-  if (!ReadOwnershipManifest(manifest, &owned, error)) return false;
+  if (!ReadOwnershipManifest(manifest, paths, previous, error)) return false;
 
-  const std::string manifest_prefix = std::string(kOwnershipManifestName) + "/";
+  // Include every parent in the same index. A parent always sorts before
+  // the current key, so inserting one here cannot extend this traversal.
   std::string contents = kOwnershipManifestHeader;
-  for (const auto& [key, path] : paths) {
-    if (key == kOwnershipManifestName || key.starts_with(manifest_prefix))
+  for (const auto& [key, entry] : paths) {
+    if (key.split('/').first == kOwnershipManifestName)
       return Fail(error, "rewritten-tree path '" + key.str() +
                              "' collides with TAPA's ownership manifest");
-    contents.append(key).push_back('\n');
+    if (entry.source) contents.append(key).push_back('\n');
+    for (const auto name : llvm::split(key, '/')) {
+      if (name.empty() || name == "." || name == ".." || name.contains('\0') ||
+          name.contains('\n'))
+        return Fail(error, "invalid rewritten-tree path '" + key.str() + "'");
+      if (name.end() != key.end())
+        paths[key.take_front(name.end() - key.begin())].required |=
+            entry.source != nullptr;
+    }
   }
 
-  // Check every destination before pruning or writing anything. In
-  // particular, equal bytes do not make an existing unowned file ours.
-  for (const auto& [path, file] : rendered_) {
-    const auto out = destination(file.key);
-    llvm::sys::fs::file_status status;
-    const std::error_code ec =
-        llvm::sys::fs::status(out, status, /*follow=*/false);
-    if (ec == std::errc::no_such_file_or_directory ||
-        ec == std::errc::not_a_directory) {
-      continue;
-    }
+  // Inspect each path once and only through real directories. Check
+  // every destination before pruning, including a stale symlink that
+  // will give way to a directory in this run.
+  namespace fs = llvm::sys::fs;
+  std::vector<std::string> stale;
+  for (auto& [key, entry] : paths) {
+    if (entry.source && entry.required)
+      return Fail(error, "rewritten-tree path '" + key.str() +
+                             "' needs to be both a file and a directory");
+    const auto parent = llvm::sys::path::parent_path(key);
+    if (!parent.empty() && !paths.at(parent).directory) continue;
+    auto out = destination(key);
+    fs::file_status status;
+    const auto ec = fs::status(out, status, /*follow=*/false);
+    if (ec == std::errc::no_such_file_or_directory) continue;
     if (ec) return Fail(error, "cannot inspect '" + out + "': " + ec.message());
-    if (!llvm::sys::fs::exists(status)) continue;
-    if (owned.count(file.key) == 0)
-      return Fail(error, "refusing to overwrite unowned path '" + out + "'");
-    if (status.type() != llvm::sys::fs::file_type::regular_file)
+    entry.directory = fs::is_directory(status);
+    if (entry.directory && !entry.source) continue;
+    if (!entry.owned) {
+      if (entry.source || entry.required)
+        return Fail(error, "refusing to overwrite unowned path '" + out + "'");
+    } else if (!entry.source) {
+      stale.push_back(std::move(out));
+    } else if (!fs::is_regular_file(status)) {
       return Fail(error, "cannot write '" + out +
                              "': the owned path is not a regular file");
+    }
   }
-
-  // The mirror is a pure function of this run's inputs, but only files TAPA
-  // itself wrote on an earlier run are eligible for stale pruning.
-  if (!PruneDirectory(out_root_, "", owned, paths, error)) return false;
+  for (const auto& path : stale)
+    if (auto ec = fs::remove(path))
+      return Fail(error, "cannot prune '" + path + "': " + ec.message());
 
   // Write only changed bytes, then publish the manifest last.
   const auto write = [&](const std::string& path, llvm::StringRef content) {

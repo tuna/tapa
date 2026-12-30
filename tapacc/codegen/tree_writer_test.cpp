@@ -127,22 +127,26 @@ TEST(TreeLayout, OutOfRootFilesLandInDigestBuckets) {
 }
 
 TEST(TreeWriter, KeyCollisionIsAHardError) {
-  const auto root = TempRoot("tree_writer", "key_collision");
-  TreeWriter writer(root, {"/root/main.cpp"});
-  // An in-root file under _external/ can occupy a vendor header's key.
+  // An in-root file can occupy a vendor header's key or a parent of it.
   const std::string outside = "/elsewhere/foo.h";
-  const std::string key = TreeLayout::ExternalKey(outside);
-  const std::string squatter = "/root/" + key;
-  auto run =
-      ParseInto(writer, 0, "#include <foo.h>\n#include \"" + key + "\"\n",
-                {"-I/elsewhere"}, {{outside, ""}, {squatter, ""}});
-  ASSERT_TRUE(run.ok) << run.error;
-  std::string error;
-  EXPECT_FALSE(writer.Write(&error));
-  EXPECT_TRUE(ReadTree(root).empty());
-  EXPECT_NE(error.find("two distinct files"), std::string::npos);
-  EXPECT_NE(error.find(outside), std::string::npos);
-  EXPECT_NE(error.find(squatter), std::string::npos);
+  const auto key = TreeLayout::ExternalKey(outside);
+  for (const auto& name : {key, std::string("_external")}) {
+    const auto root = TempRoot();
+    TreeWriter writer(root, {"/root/main.cpp"});
+    const std::string squatter = "/root/" + name;
+    const auto run =
+        ParseInto(writer, 0, "#include <foo.h>\n#include \"" + name + "\"\n",
+                  {"-I/elsewhere"}, {{outside, ""}, {squatter, ""}});
+    ASSERT_TRUE(run.ok) << run.error;
+    std::string error;
+    EXPECT_FALSE(writer.Write(&error));
+    EXPECT_TRUE(ReadTree(root).empty());
+    EXPECT_NE(error.find(name), std::string::npos);
+    if (name != key) continue;
+    EXPECT_NE(error.find("two distinct files"), std::string::npos);
+    EXPECT_NE(error.find(outside), std::string::npos);
+    EXPECT_NE(error.find(squatter), std::string::npos);
+  }
 }
 
 // ── Recording + rewriting ─────────────────────────────────────────────────
@@ -689,18 +693,27 @@ TEST(TreeWriter, FlushFailureReturnsTheOffendingPath) {
 }
 
 TEST(TreeWriter, UnownedOutputCollisionIsRejected) {
-  const std::string root = TempRoot("tree_writer", "collision");
-  {
+  namespace fs = llvm::sys::fs;
+  const auto check = [](const std::string& root) {
+    const auto run = RunComposition(root);
+    EXPECT_FALSE(run.ok);
+    EXPECT_NE(run.error.find("unowned"), std::string::npos) << run.error;
+    // Detect the collision before any other output is written.
+    EXPECT_FALSE(fs::exists(root + "/keep.h"));
+  };
+  for (const auto* name : {"main.cpp", "_external"}) {
+    const auto root = TempRoot();
+    const auto file = root + "/" + name;
     std::error_code ec;
-    llvm::raw_fd_ostream(root + "/main.cpp", ec) << "user-owned\n";
+    llvm::raw_fd_ostream(file, ec) << "user-owned\n";
     ASSERT_FALSE(ec) << ec.message();
+    check(root);
+    EXPECT_EQ(ReadFile(file), "user-owned\n");
   }
-  const RunResult run = RunComposition(root);
-  EXPECT_FALSE(run.ok);
-  EXPECT_NE(run.error.find("unowned"), std::string::npos) << run.error;
-  EXPECT_EQ(ReadFile(root + "/main.cpp"), "user-owned\n");
-  // Preflight rejects the collision before another output is written.
-  EXPECT_EQ(ReadTree(root).count("keep.h"), 0u);
+  const auto root = TempRoot(), other = TempRoot("tree_writer", "unowned");
+  ASSERT_FALSE(fs::create_symlink(other, root + "/_external"));
+  check(root);
+  EXPECT_TRUE(ReadTree(other).empty());
 }
 
 // ── (f) determinism ───────────────────────────────────────────────────────

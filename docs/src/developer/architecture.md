@@ -1226,6 +1226,13 @@ prints the graph only after the source files have been written.
 
 ### Rewrite source files and includes
 
+The mirror records one relative file path per line in
+`.tapa-tree-manifest`. A path cannot contain a newline. Before pruning
+old files or writing new ones, `tapacc` checks the paths from both runs.
+It leaves unrelated files and directories alone. Inside the output tree,
+a parent directory must be a real directory. An obsolete file or symlink
+owned by the previous run can give way to a new directory.
+
 Within each translation unit, a header is user code if any lookup reaches
 the same file through a user search path, even when a system lookup came
 first and a guard skips the later visit. The mirror follows nested
