@@ -1597,12 +1597,17 @@ With `AxiParameters::ByArgument`, supply an ordered list of parameters
 under each logical argument name. Shared masters merge those lists in
 argument order and reject conflicting values for the same key.
 
-Vivado infers IP interfaces without regard to case. When two distinct
-M-AXI masters differ only in case, the packer gives the later one a
-`_tapa` suffix, repeating it until the name is free. A master that would
-overlap a declared stream gets the same treatment. Reserve every XML
+Vivado folds case when inferring interfaces and individual pins.
+Reserve the clock, active-low reset, interrupt and AXI-Lite control
+interface first. Then claim streams in argument order, followed by
+memory masters. When names overlap, assign the later interface a
+`_tapa` suffix and repeat until the name is free. Reserve every XML
 interface before choosing aliases, even when the RTL header omits its
-pins. Skip names used by the top module in any conditional branch,
+pins. For example, two streams named `q` and `Q` can use physical
+ports `q` and `Q_tapa`. AI Engine connectivity still names the original
+arguments, which the linker maps to these ports.
+
+Skip names used by the top module in any conditional branch,
 including instance and named block identifiers. A helper module's own
 ports and names after a dot do not occupy the top's namespace.
 Only the packaging copy of the top RTL and the XML port binding

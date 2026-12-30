@@ -167,12 +167,15 @@ pub fn slash_bindings(
     let controls = top
         .map(|task| task.control_names(design.target))
         .unwrap_or_default();
-    let parse = |aliases: &BTreeMap<&str, &str>| {
+    let parse = |aliases: &Aliases| {
         let mut ports = tapa_xilinx::connectivity::SlashPorts::with_capacity(interfaces.len());
         for interface in interfaces {
             let name = &interface.endpoint.top_port;
             let bus = controls.memory(name);
-            let base = aliases.get(bus.as_ref()).copied().unwrap_or(&bus);
+            let base = aliases
+                .get(&(M_AXI_PREFIX, bus.as_ref()))
+                .copied()
+                .unwrap_or(&bus);
             ports
                 .entry(format!("{M_AXI_PREFIX}{base}"))
                 .or_insert_with(|| Vec::with_capacity(1))
@@ -188,38 +191,42 @@ pub fn slash_bindings(
                 project_rtl_ports((&path, &path), design, &task.ports, &controls).ok()
             })
             .ok_or(original)?;
-        parse(&assign_master_aliases(&module, &mut ports))
+        parse(&assign_aliases(&module, &mut ports))
     })
 }
 
-fn assign_master_aliases<'a>(
-    module: &VerilogModule,
-    ports: &'a mut [KernelXmlPort],
-) -> BTreeMap<&'a str, &'a str> {
-    // Vivado folds case. Claim streams before masters, including arguments
-    // without a surviving RTL pin.
-    let master = |name: &str| {
-        let (prefix, base) = name.split_at_checked(M_AXI_PREFIX.len())?;
-        prefix
-            .eq_ignore_ascii_case(M_AXI_PREFIX)
-            .then(|| base.to_ascii_lowercase())
-    };
-    let mut taken: BTreeMap<_, _> = ports
-        .iter()
-        .filter(|p| matches!(p.category, PortCategory::IStream | PortCategory::OStream))
-        .filter_map(|p| Some((master(&p.name)?, None)))
-        .collect();
-    let mut conflicts = Vec::new();
-    for port in ports
+// Key by protocol prefix and argument. A stream named m_axi_x and the
+// master for memory x own disjoint sets of pins on the same RTL module.
+type Interface<'a> = (&'static str, &'a str);
+type Aliases<'a> = BTreeMap<Interface<'a>, &'a str>;
+
+fn assign_aliases<'a>(module: &VerilogModule, ports: &'a mut [KernelXmlPort]) -> Aliases<'a> {
+    use tapa_protocol::{HANDSHAKE_CLK, HANDSHAKE_RST_N, S_AXI_NAME};
+    use PortCategory::{IStream, MAxi, OStream};
+    // Vivado folds case on bus interfaces and their individual pins.
+    // Claim streams first, even for arguments without surviving pins.
+    let (masters, streams): (Vec<_>, Vec<_>) = ports
         .iter_mut()
-        .filter(|p| p.category == PortCategory::MAxi)
-    {
-        let name = port.name.as_str();
-        if *taken.entry(name.to_ascii_lowercase()).or_insert(Some(name)) != Some(name) {
-            conflicts.push((name, &mut port.port));
+        .filter(|p| matches!(p.category, IStream | OStream | MAxi))
+        .partition(|p| p.category == MAxi);
+    let mut taken: BTreeMap<_, _> = [HANDSHAKE_CLK, HANDSHAKE_RST_N, "interrupt", S_AXI_NAME]
+        .map(|s| (s.to_owned(), None))
+        .into();
+    let folded = |prefix: &str, name: &str| {
+        let mut full = [prefix, name].concat();
+        full.make_ascii_lowercase();
+        full
+    };
+    let mut conflicts = Vec::new();
+    for (prefix, group) in [("", streams), (M_AXI_PREFIX, masters)] {
+        for p in group {
+            let name = p.name.as_str();
+            if *taken.entry(folded(prefix, name)).or_insert(Some(name)) != Some(name) {
+                conflicts.push(((prefix, name), &mut p.port));
+            }
         }
     }
-    let mut aliases = BTreeMap::<_, &str>::new();
+    let mut aliases = Aliases::new();
     if conflicts.is_empty() {
         return aliases;
     }
@@ -234,35 +241,33 @@ fn assign_master_aliases<'a>(
         if !bus.rsplit_once('_')?.1.eq_ignore_ascii_case("tapa") {
             return None;
         }
-        Some((master(bus)?, None))
+        Some((bus.to_ascii_lowercase(), None))
     }));
-    for (name, port) in conflicts {
-        if let Some(&alias) = aliases.get(name) {
+    for (key @ (prefix, name), port) in conflicts {
+        if let Some(&alias) = aliases.get(&key) {
             alias.clone_into(port);
         } else {
             *port = format!("{name}_tapa");
-            while taken.insert(port.to_ascii_lowercase(), None).is_some() {
+            while taken.insert(folded(prefix, port), None).is_some() {
                 port.push_str("_tapa");
             }
-            aliases.insert(name, port.as_str());
+            aliases.insert(key, port.as_str());
         }
     }
     aliases
 }
 
-// Vivado folds the case of physical master names during IP inference.
-// Give each distinct memory its own master in the packaging copy only.
+// Alias only the ports in the packaging copy.
 // Kernel argument names, IDs, register addresses and source RTL stay put.
 fn aliased_top(module: &VerilogModule, ports: &mut [KernelXmlPort]) -> Result<Option<String>> {
-    let aliases = assign_master_aliases(module, ports);
+    let aliases = assign_aliases(module, ports);
     if aliases.is_empty() {
         return Ok(None);
     }
     module
         .with_port_aliases(|pin| {
-            let (base, suffix, _) = master_pin(pin)?;
-            let alias = aliases.get(base)?;
-            Some(format!("{M_AXI_PREFIX}{alias}{suffix}"))
+            let (key, suffix, _) = bus_pin(pin)?;
+            Some([key.0, aliases.get(&key)?, suffix].concat())
         })
         .map(Some)
         .map_err(|e| CliError::Codegen(e.to_string()))
@@ -351,12 +356,24 @@ fn project_rtl_ports(
 
 // Split once at the field boundary, even for a base with underscores.
 // External REGION pins can be renamed but have no emitted declaration.
-fn master_pin(name: &str) -> Option<(&str, &str, Option<&'static AxiPort>)> {
-    let rest = identifier(name).strip_prefix(M_AXI_PREFIX)?;
-    let (base, _) = rest.rsplit_once('_')?;
-    let suffix = &rest[base.len()..];
+fn bus_pin(name: &str) -> Option<(Interface<'_>, &str, Option<&'static AxiPort>)> {
+    let name = identifier(name);
+    let (bus, _) = name.rsplit_once('_')?;
+    let suffix = &name[bus.len()..];
+    if suffix == "_TKEEP"
+        || tapa_protocol::axis_ports(false)
+            .iter()
+            .any(|p| p.suffix == suffix)
+    {
+        return Some((("", bus), suffix, None));
+    }
+    let base = bus.strip_prefix(M_AXI_PREFIX)?;
     let pin = m_axi_ports().find(|pin| pin.suffix == suffix);
-    (pin.is_some() || m_axi_suffixes().any(|(s, _)| s == suffix)).then_some((base, suffix, pin))
+    (pin.is_some() || m_axi_suffixes().any(|(s, _)| s == suffix)).then_some((
+        (M_AXI_PREFIX, base),
+        suffix,
+        pin,
+    ))
 }
 
 /// The M-AXI ports the top RTL declares, by base name, each with the width
@@ -374,25 +391,20 @@ fn master_widths<'a>(
     let invalid = |e| CliError::Codegen(format!("top RTL `{}`: {e}", rtl_path.display()));
     let mut out = BTreeMap::new();
     for port in &module.ports {
-        let Some((base, _, pin)) = master_pin(&port.name) else {
-            // Keep the existing drift diagnostic scoped to ordinary identifiers.
-            if !port.name.starts_with(M_AXI_PREFIX) {
-                continue;
+        let (base, pin) = match bus_pin(&port.name) {
+            Some(((M_AXI_PREFIX, base), _, pin)) => (base, pin),
+            // Keep the drift diagnostic scoped to ordinary identifiers.
+            _ if !port.name.starts_with(M_AXI_PREFIX) => continue,
+            Some((("", base), _, _)) if streams.contains(base) => continue,
+            _ => {
+                return Err(CliError::Codegen(format!(
+                    "top RTL `{}` has M-AXI port `{}`, whose suffix is not in \
+                     tapa_protocol::m_axi_suffixes; add it there so every \
+                     reader of the vocabulary agrees",
+                    rtl_path.display(),
+                    port.name,
+                )))
             }
-            if let Some((bus, "TDATA" | "TVALID" | "TREADY" | "TKEEP" | "TLAST")) =
-                port.name.rsplit_once('_')
-            {
-                if streams.contains(bus) {
-                    continue;
-                }
-            }
-            return Err(CliError::Codegen(format!(
-                "top RTL `{}` has M-AXI port `{}`, whose suffix is not in \
-                 tapa_protocol::m_axi_suffixes; add it there so every \
-                 reader of the vocabulary agrees",
-                rtl_path.display(),
-                port.name,
-            )));
         };
         let bus = out
             .entry(base)
@@ -796,9 +808,9 @@ mod tests {
     /// A base whose only surviving port carries the optional REGION
     /// attribute must still be recognized through the shared vocabulary.
     #[test]
-    fn case_distinct_masters_keep_argument_names_and_pin_directions() {
+    fn overlapping_interfaces_keep_argument_names_and_pin_directions() {
         use crate::testutil::port;
-        use tapa_ir::ArgCategory::{Istream, Mmap};
+        use tapa_ir::ArgCategory::{Istream, Mmap, Ostream};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Top.v");
@@ -807,7 +819,8 @@ mod tests {
                       (* keep_hierarchy = 1 *) module Top(input [3:0] m_axi_a_ARREGION,
                       input signed [31:0] m_axi_A_RDATA, output [3:0] m_axi_A_AWREGION,
                       output reg m_axi_A_ARVALID, event_seen, output m_axi_A_tapa_ARVALID, input [63:0] \m_axi_b_RDATA ,
-                      input wire [31:0] m_axi_b_TDATA);
+                      input wire [31:0] m_axi_b_TDATA, output wire [31:0] m_axi_B_TDATA,
+                      output wire [3:0] m_axi_B_TKEEP, input wire s_axi_control_TREADY);
                       Helper m_axi_A_tapa_tapa_ARVALID(
                         .m_axi_A_RDATA({4{m_axi_A_RDATA}}), .m_axi_A_tapa_tapa_tapa_ARVALID(1'b0));
                       wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;
@@ -822,6 +835,8 @@ mod tests {
             port("A_tapa", Mmap, "int*", 32),
             port("b", Mmap, "int*", 32),
             port("m_axi_b", Istream, "int", 32),
+            port("m_axi_B", Ostream, "int", 32),
+            port("s_axi_control", Ostream, "int", 32),
             // The name is taken even though no pin of this bus survived.
             port("b_tapa", Mmap, "long long*", 64),
         ];
@@ -834,27 +849,33 @@ mod tests {
             &top.control_names(state.graph.target),
         )
         .unwrap();
-        let bases = master_widths(&module, &path, ["m_axi_b".into()]).unwrap();
+        let bases = master_widths(&module, &path, ["m_axi_b".into(), "m_axi_B".into()]).unwrap();
         assert_eq!(
             bases.into_keys().collect::<Vec<_>>(),
             ["A", "A_tapa", "a", "b"]
         );
         let aliased = aliased_top(&module, &mut ports).unwrap().unwrap();
         let staged = stage_top(dir.path(), "Top", &aliased).unwrap();
-        assert_eq!(ports[3].port, "b_tapa_tapa");
+        assert_eq!(ports[3].port, "b_tapa_tapa_tapa");
         assert_eq!(ports[3].width, 64);
         assert_eq!(ports[4].name, "m_axi_b");
+        assert_eq!(ports[5].name, "m_axi_B");
+        assert_eq!(ports[5].port, "m_axi_B_tapa_tapa");
+        assert_eq!(ports[6].port, "s_axi_control_tapa");
         assert_eq!(ports[1].name, "A");
         assert_eq!(ports[1].port, "A_tapa_tapa_tapa");
         assert_eq!(fs_err::read_to_string(path).unwrap(), rtl);
         let src = fs_err::read_to_string(staged.path().join("Top.v")).unwrap();
         assert!(src.starts_with(rtl.split_once("Top(").unwrap().0));
         assert!(src.contains("input wire [31:0] m_axi_b_TDATA"));
+        assert!(src.contains("assign m_axi_B_tapa_tapa_TDATA = m_axi_B_TDATA;"));
+        assert!(src.contains("assign m_axi_B_tapa_tapa_TKEEP = m_axi_B_TKEEP;"));
+        assert!(src.contains("assign s_axi_control_TREADY = s_axi_control_tapa_TREADY;"));
         assert!(src.contains("output wire m_axi_A_tapa_tapa_tapa_ARVALID, output reg event_seen"));
         assert!(src.contains("wire signed [31:0] m_axi_A_RDATA;"));
         assert!(src.contains("reg m_axi_A_ARVALID;"));
         assert!(src.contains("wire [31:0] sign_mask = m_axi_A_RDATA >>> 31;"));
-        assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_tapa_RDATA;"));
+        assert!(src.contains(r"assign \m_axi_b_RDATA  = m_axi_b_tapa_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_RDATA = m_axi_A_tapa_tapa_tapa_RDATA;"));
         assert!(src.contains("assign m_axi_A_tapa_tapa_tapa_AWREGION = m_axi_A_AWREGION;"));
         assert!(src.contains("assign m_axi_A_AWREGION = m_axi_A_RDATA[3:0];"));
