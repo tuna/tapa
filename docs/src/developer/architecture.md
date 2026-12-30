@@ -235,8 +235,11 @@ The planner and RTL catalog use `PortBinding::direct_mmap` to check
 a leaf's connection to a plain top-level memory port. Their element
 widths must agree and occupy whole bytes. A plain `mmap` can still
 use a wider AXI bus.
-`Interfaces::connections` borrows logical argument names and child port
-bindings from the graph. Each connection exposes `bus_width`, `id_width`,
+`Interfaces::connections` keys each connection by its logical parent
+argument and borrows child bindings from the graph. For a key `name`,
+`task.control_names(target).memory(name)` gives the physical bus base.
+Use the original parent task and `Target::XilinxHls` for nested tasks.
+Each connection exposes `bus_width`, `id_width`,
 `slave_id_width`, `slave_count` and `total_threads`. Its
 `geometry.channel_count()` gives the number of master channels.
 HLS aliases match the Verilog identifier, so an escaped

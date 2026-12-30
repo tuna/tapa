@@ -8,7 +8,6 @@
 
 pub mod direct;
 
-use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
 use tapa_ir::task::{Invocation, TaskLevel};
@@ -93,8 +92,6 @@ pub type Connections<'g> = BTreeMap<&'g str, MMapConnection<'g>>;
 /// Aggregated M-AXI memory-mapped connection info for a single argument.
 #[derive(Debug, Clone)]
 pub struct MMapConnection<'g> {
-    /// Logical argument until emission selects its physical bus base.
-    pub arg_name: Cow<'g, str>,
     /// Host element width and optional hmap channel shape.
     pub geometry: MemoryGeometry,
     /// Physical M-AXI data width. HLS may move several elements per beat.
@@ -134,7 +131,7 @@ impl<'g> MMapConnection<'g> {
 
     /// Size the crossbar once, before any enclosing task consumes its IDs.
     pub(crate) fn new(
-        arg_name: &'g str,
+        arg_name: &str,
         geometry: MemoryGeometry,
         bus_width: u32,
         mut ports: Vec<MMapSlave<'g>>,
@@ -169,7 +166,6 @@ impl<'g> MMapConnection<'g> {
         let id_width = id_width_for_slaves(slave_id_width, slave_count)
             .ok_or_else(|| invalid("M-AXI ID width including routing bits exceeds u32"))?;
         Ok(Self {
-            arg_name: Cow::Borrowed(arg_name),
             geometry,
             bus_width,
             ports,
@@ -223,7 +219,8 @@ type MmapPlans<'g> = BTreeMap<&'g str, Connections<'g>>;
 type MmapSummary = ([u32; 2], u32, Option<u32>);
 
 impl<'g> crate::state::Interfaces<'g> {
-    /// Collect each upper task's child memory arguments by parent argument.
+    /// Child memory arguments keyed by their logical parent argument.
+    /// Resolve each physical bus base with `task.control_names(target).memory(key)`.
     pub fn connections(&self, task_name: &str) -> Result<Connections<'g>, CodegenError> {
         let root = self
             .graph

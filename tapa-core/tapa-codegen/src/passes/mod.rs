@@ -265,13 +265,13 @@ pub fn instrument_task<'g>(
     interfaces: &'g Interfaces<'_>,
     artifacts: &mut crate::ArtifactManifest,
     name: &str,
-    mut connections: Connections<'g>,
+    connections: Connections<'g>,
     views: &tapa_ir::graph::ForwardedPorts<'g, '_>,
 ) -> Result<(), CodegenError> {
     let task = &interfaces.graph.tasks[name];
     let mut wires = plan_children(interfaces, name, views)?;
-    for conn in connections.values() {
-        m_axi::validate_mmap_connection(conn)?;
+    for (argument, conn) in &connections {
+        m_axi::validate_crossbar(argument, conn)?;
     }
     let source = interfaces.get(name);
     let catalog;
@@ -285,10 +285,6 @@ pub fn instrument_task<'g>(
     let mut distributed = DistributedControlPlan::from_floorplan(interfaces, &wires)?;
     let mut parent = None;
     let mut pins = if let Some(source) = source {
-        // Only the physical bus base changes. Connections stay keyed by graph argument.
-        for (&name, conn) in &mut connections {
-            conn.arg_name = source.controls.memory(name);
-        }
         let module = parent.insert(MutableModule::from_upper_task(
             source.module,
             wires.control_s_axi,
@@ -339,7 +335,9 @@ pub fn instrument_task<'g>(
     fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), views)?;
     rings::instantiate_rings(interfaces, pins.as_mut().zip(source), &wires)?;
     if let Some((mut pins, source)) = pins.zip(source) {
-        m_axi::add_m_axi_and_crossbars(&mut pins, &connections, source, &wires)?;
+        for (argument, conn) in connections {
+            m_axi::add_m_axi(&mut pins, source, argument, &conn, &wires)?;
+        }
         for pipeline in pipelines {
             pipeline.instantiate(&mut pins)?;
         }

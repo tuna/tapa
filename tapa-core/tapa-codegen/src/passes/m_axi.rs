@@ -1,6 +1,5 @@
 //! M-AXI port generation and parameterized AXI crossbar emission.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use tapa_ir::port::rtl_array_name;
@@ -16,7 +15,7 @@ use tapa_rtl::BuilderError;
 
 use super::{child_memory_interface, packed, ModulePorts, WireNames};
 use crate::error::CodegenError;
-use crate::rtl_state::{Connections, MMapConnection};
+use crate::rtl_state::MMapConnection;
 
 /// One slot per compact protocol pin, in emission order, including
 /// missing declarations. A longer bundle name cannot fill a shorter one's slot.
@@ -96,15 +95,6 @@ impl WireNames<'_> {
     }
 }
 
-/// A plain mmap has one unindexed master. Hmaps index every channel,
-/// including the single-channel case.
-fn master_ports<'a>(conn: &'a MMapConnection<'_>) -> Vec<Cow<'a, str>> {
-    let count = conn.geometry.channels().map(|(count, _)| count);
-    crate::rtl_state::child_memory_channels(count)
-        .map(|channel| child_memory_interface(None, &conn.arg_name, channel))
-        .collect()
-}
-
 /// The start of this region in the parent's zero-based address space.
 /// A plain mmap uses one region covering the entire address bus.
 pub(super) fn channel_base(channel: u32, addr_width: u32) -> Expr {
@@ -148,20 +138,38 @@ fn crossbar_parameters(conn: &MMapConnection) -> Vec<ParamArg> {
     ]
 }
 
-/// The core groups signals by AXI field, with one field per interface.
-fn add_crossbar(
+/// Declare the parent master on each channel. Shared memories and
+/// hmaps also need a crossbar, with signals grouped by AXI field.
+pub(super) fn add_m_axi(
     module: &mut Declarations<'_>,
+    source: &ModulePorts<'_>,
+    name: &str,
     conn: &MMapConnection,
-    masters: &[Cow<'_, str>],
-    controls: Option<&ModulePorts<'_>>,
     wires: &WireNames,
 ) -> Result<(), BuilderError> {
-    let name = format!("axi_crossbar__{}", rtl_array_name(&conn.arg_name));
+    let bus = source.controls.memory(name);
+    let count = conn.geometry.channels().map(|(count, _)| count);
+    let mut masters = Vec::with_capacity(count.unwrap_or(0) as usize);
+    for channel in crate::rtl_state::child_memory_channels(count) {
+        let port = child_memory_interface(None, &bus, channel);
+        declare_master(module, source, &port, conn.bus_width, conn.id_width)?;
+        for pin in m_axi_ports() {
+            if let Some(value) = pin.tie_off {
+                module.drive(master_pin(&port, pin.suffix), Expr::lit(value));
+            }
+        }
+        // The direct case has exactly one unindexed master.
+        if !conn.needs_crossbar() {
+            return Ok(());
+        }
+        masters.push(port);
+    }
+    let name = format!("axi_crossbar__{}", rtl_array_name(&bus));
     let mut core =
         super::clocked("axi_crossbar", name, "rst").with_params(crossbar_parameters(conn));
     // Translate only hmap addresses from their zero-based regions.
     let region_width = conn.geometry.channel_addr_width();
-    crossbar_side(&mut core, masters, true, |name, port| {
+    crossbar_side(&mut core, &masters, true, |name, port| {
         let signal = master_pin(name, port.suffix);
         let (AxiWidth::Address, Some(width)) = (port.width_rule(), region_width) else {
             return Ok(signal);
@@ -176,12 +184,12 @@ fn add_crossbar(
         };
         module.drive(
             signal,
-            Expr::plus(Expr::ident(wires.offset(controls, name)), local),
+            Expr::plus(Expr::ident(wires.offset(Some(source), name)), local),
         );
         Ok(raw)
     })?;
     let slaves = (0..conn.slave_count)
-        .map(|i| wires.slave(&conn.arg_name, i))
+        .map(|i| wires.slave(&bus, i))
         .collect::<Vec<_>>();
     crossbar_side(&mut core, &slaves, false, |prefix, port| {
         let wire = [prefix, port.suffix].concat();
@@ -199,18 +207,18 @@ fn add_crossbar(
 /// rejects an `M_ADDR_WIDTH` below 12, and one of 0 disables the region.
 const CROSSBAR_MIN_ADDR_WIDTH: u32 = 12;
 
-pub(crate) fn validate_mmap_connection(conn: &MMapConnection) -> Result<(), CodegenError> {
-    // The crossbar decodes each hmap channel as one region.
-    if let Some(width) = conn.geometry.channel_addr_width() {
-        if width < CROSSBAR_MIN_ADDR_WIDTH {
-            return Err(CodegenError::InvalidMmapConnection(format!(
-                "hmap `{}` has {}-byte channels; its M-AXI crossbar decodes \
-                 channels of at least {} bytes (chan_size * sizeof(T))",
-                conn.arg_name,
-                1u64 << width,
-                1u64 << CROSSBAR_MIN_ADDR_WIDTH
-            )));
-        }
+pub(super) fn validate_crossbar(name: &str, conn: &MMapConnection) -> Result<(), CodegenError> {
+    if let Some(width) = conn
+        .geometry
+        .channel_addr_width()
+        .filter(|&w| w < CROSSBAR_MIN_ADDR_WIDTH)
+    {
+        return Err(CodegenError::InvalidMmapConnection(format!(
+            "hmap `{name}` has {}-byte channels; its M-AXI crossbar decodes \
+             channels of at least {} bytes (chan_size * sizeof(T))",
+            1u64 << width,
+            1u64 << CROSSBAR_MIN_ADDR_WIDTH
+        )));
     }
     Ok(())
 }
@@ -285,30 +293,6 @@ pub(super) fn slave_signal(
     super::bit_range(wire, child - 1, 0)
 }
 
-/// Add each parent port and connect shared memories to the crossbar core.
-pub(super) fn add_m_axi_and_crossbars(
-    module: &mut Declarations<'_>,
-    mmap_conns: &Connections<'_>,
-    source: &ModulePorts<'_>,
-    wires: &WireNames,
-) -> Result<(), BuilderError> {
-    for conn in mmap_conns.values() {
-        let masters = master_ports(conn);
-        for port in &masters {
-            declare_master(module, source, port, conn.bus_width, conn.id_width)?;
-            for pin in m_axi_ports() {
-                if let Some(value) = pin.tie_off {
-                    module.drive(master_pin(port, pin.suffix), Expr::lit(value));
-                }
-            }
-        }
-        if conn.needs_crossbar() {
-            add_crossbar(module, conn, &masters, Some(source), wires)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,12 +301,11 @@ mod tests {
     use tapa_protocol::AXI_ID_WIDTH;
     use tapa_rtl::VerilogModule;
 
-    fn connection<'a>(
-        name: &'a str,
+    fn connection(
         width: u32,
         channels: Option<u32>,
         threads_and_ids: &[(u32, u32)],
-    ) -> Result<MMapConnection<'a>, CodegenError> {
+    ) -> Result<MMapConnection<'static>, CodegenError> {
         static CALL: std::sync::LazyLock<tapa_ir::TaskInstance> = std::sync::LazyLock::new(|| {
             serde_json::from_value(
                 serde_json::json!({"args":{"data":crate::fixture::mmap_arg("mem")}}),
@@ -347,18 +330,19 @@ mod tests {
                 id_widths: [id_width; 2],
             })
             .collect();
-        MMapConnection::new(name, geometry, width, slaves)
+        MMapConnection::new("mem", geometry, width, slaves)
     }
 
     #[track_caller]
-    fn check_crossbar(conn: &MMapConnection, expected: &[&str]) -> String {
+    fn check_crossbar(name: &str, conn: &MMapConnection, expected: &[&str]) -> String {
         let mut module = empty_module("top");
-        let masters = master_ports(conn);
+        let source = empty_module("source");
+        let pins = ModulePorts::new(&source.inner, None, None);
         let wires = WireNames {
             prefix: "__tapa_".into(),
             ..WireNames::default()
         };
-        add_crossbar(&mut module.declarations(), conn, &masters, None, &wires).unwrap();
+        add_m_axi(&mut module.declarations(), &pins, name, conn, &wires).unwrap();
         let text = module.emit().unwrap();
         text.assert_contains(expected);
         text
@@ -366,13 +350,13 @@ mod tests {
 
     #[test]
     fn crossbar_needed_for_multiple_threads() {
-        let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
+        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
         assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn no_crossbar_for_single_thread() {
-        let conn = connection("mem", 32, None, &[(1, 1)]).unwrap();
+        let conn = connection(32, None, &[(1, 1)]).unwrap();
         assert!(!conn.needs_crossbar());
     }
 
@@ -380,26 +364,27 @@ mod tests {
     fn crossbar_needed_for_single_channel_hmap() {
         // chan_count = Some(1) is still an hmap and needs the crossbar
         // (a plain mmap has chan_count = None).
-        let conn = connection("mem", 32, Some(1), &[(1, 1)]).unwrap();
+        let conn = connection(32, Some(1), &[(1, 1)]).unwrap();
         assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn crossbar_params_use_nested_slave_threads() {
-        let conn = connection("mem", 32, None, &[(1, 2), (2, 1)]).unwrap();
-        check_crossbar(&conn, &[".S_THREADS({32'd2, 32'd1})"]);
+        let conn = connection(32, None, &[(1, 2), (2, 1)]).unwrap();
+        check_crossbar("mem", &conn, &[".S_THREADS({32'd2, 32'd1})"]);
     }
 
     #[test]
     fn crossbar_needed_for_hmap_channels() {
-        let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
+        let conn = connection(32, Some(2), &[(1, 1), (1, 1)]).unwrap();
         assert!(conn.needs_crossbar());
     }
 
     #[test]
     fn crossbar_params_structure() {
-        let conn = connection("mem", 64, None, &[(1, 1), (1, 1)]).unwrap();
+        let conn = connection(64, None, &[(1, 1), (1, 1)]).unwrap();
         check_crossbar(
+            "mem",
             &conn,
             &[
                 ".DATA_WIDTH(64)",
@@ -412,14 +397,15 @@ mod tests {
 
     #[test]
     fn crossbar_params_expand_master_id_width_for_slave_routing() {
-        let conn = connection("mem", 64, None, &[(1, 1), (1, 1), (1, 1)]).unwrap();
-        check_crossbar(&conn, &[".S_ID_WIDTH(1)", ".M_ID_WIDTH(3)"]);
+        let conn = connection(64, None, &[(1, 1), (1, 1), (1, 1)]).unwrap();
+        check_crossbar("mem", &conn, &[".S_ID_WIDTH(1)", ".M_ID_WIDTH(3)"]);
     }
 
     #[test]
     fn crossbar_core_receives_both_dimensions() {
-        let conn = connection("mem", 32, Some(2), &[(1, 0), (1, 1), (1, 1)]).unwrap();
+        let conn = connection(32, Some(2), &[(1, 0), (1, 1), (1, 1)]).unwrap();
         check_crossbar(
+            "mem",
             &conn,
             &[
                 ".S_COUNT(3)",
@@ -432,8 +418,9 @@ mod tests {
 
     #[test]
     fn compact_widths_follow_axi_subports() {
-        let conn = connection("mem", 512, None, &[(1, 1), (1, 1)]).unwrap();
+        let conn = connection(512, None, &[(1, 1), (1, 1)]).unwrap();
         check_crossbar(
+            "mem",
             &conn,
             &[
                 "wire [63:0] __tapa_bus_slave_mem_s0_ARADDR;",
@@ -447,8 +434,9 @@ mod tests {
 
     #[test]
     fn crossbar_slave_suffix_width_only_widens_id_ports() {
-        let conn = connection("mem", 32, None, &[(1, 2), (1, 1)]).unwrap();
+        let conn = connection(32, None, &[(1, 2), (1, 1)]).unwrap();
         check_crossbar(
+            "mem",
             &conn,
             &[
                 "wire [1:0] __tapa_bus_slave_mem_s1_ARID;",
@@ -495,16 +483,19 @@ mod tests {
 
     #[test]
     fn crossbar_instance_sanitizes_indexed_names() {
-        let conn = connection("chan[0]", 32, None, &[(1, 1)]).unwrap();
-        let text = check_crossbar(&conn, &["axi_crossbar__chan_0", "m_axi_chan_0_ARADDR"]);
+        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
+        let text = check_crossbar(
+            "chan[0]",
+            &conn,
+            &["axi_crossbar__chan_0", "m_axi_chan_0_ARADDR"],
+        );
         assert!(!text.contains("chan[0]"), "got:\n{text}");
     }
 
     #[test]
     fn crossbar_instance_connects_multiple_parent_channels() {
-        let conn = connection("mat_a", 512, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        check_crossbar(
-            &conn,
+        let conn = connection(512, Some(2), &[(1, 1), (1, 1)]).unwrap();
+        check_crossbar("mat_a", &conn,
             &[
                 ".m_axi_araddr({__tapa_bus_raw_m_axi_mat_a_1_ARADDR, __tapa_bus_raw_m_axi_mat_a_0_ARADDR})",
                 ".M_BASE_ADDR({64'd65536, 64'd0})",
@@ -515,14 +506,14 @@ mod tests {
 
     #[test]
     fn validate_rejects_zero_slave_threads() {
-        let err = connection("mem", 32, None, &[(0, 1)]).expect_err("thread count must be nonzero");
+        let err = connection(32, None, &[(0, 1)]).expect_err("thread count must be nonzero");
         assert!(err.to_string().contains("thread count is 0"), "got: {err}");
     }
 
     #[test]
     fn validate_rejects_empty_crossbar_downstream() {
         // An hmap port with no downstream child connections.
-        let err = connection("mem", 32, Some(1), &[]).unwrap_err();
+        let err = connection(32, Some(1), &[]).unwrap_err();
         assert!(
             err.to_string().contains("no downstream connections"),
             "{err}"
@@ -531,8 +522,9 @@ mod tests {
 
     #[test]
     fn crossbar_rtl_generation() {
-        let conn = connection("mem", 32, None, &[(1, 1), (1, 1)]).unwrap();
+        let conn = connection(32, None, &[(1, 1), (1, 1)]).unwrap();
         let rtl = check_crossbar(
+            "mem",
             &conn,
             &[
                 "axi_crossbar #(",
@@ -541,7 +533,7 @@ mod tests {
                 ".m_axi_araddr(m_axi_mem_ARADDR)",
             ],
         );
-        let other = connection("other", 128, None, &[(2, 3), (1, 2)]).unwrap();
+        let other = connection(128, None, &[(2, 3), (1, 2)]).unwrap();
         assert_ne!(crossbar_parameters(&conn), crossbar_parameters(&other));
         let core =
             VerilogModule::parse(crate::support_assets::FILES["rtl/axi_crossbar.v"]).unwrap();
@@ -554,9 +546,8 @@ mod tests {
 
     #[test]
     fn crossbar_rtl_exposes_multi_channel_base_addresses() {
-        let conn = connection("mem", 32, Some(2), &[(1, 1), (1, 1)]).unwrap();
-        check_crossbar(
-            &conn,
+        let conn = connection(32, Some(2), &[(1, 1), (1, 1)]).unwrap();
+        check_crossbar("mem", &conn,
             &[
                 ".M_ADDR_WIDTH({2{32'd12}})",
                 ".M_BASE_ADDR({64'd4096, 64'd0})",

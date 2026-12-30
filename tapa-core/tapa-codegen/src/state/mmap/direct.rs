@@ -31,11 +31,10 @@ impl crate::state::Interfaces<'_> {
         connections: &Connections<'_>,
     ) -> Result<Vec<AxiBus>, CodegenError> {
         connections
-            .values()
-            .map(|connection| {
+            .iter()
+            .map(|(name, connection)| {
                 self.direct_mmap_interface(task_name, connection)
                     .map_err(|reason| {
-                        let name = &connection.arg_name;
                         CodegenError::InvalidMmapConnection(format!(
                             "direct M-AXI interface `{task_name}.{name}` {reason}"
                         ))

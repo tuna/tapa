@@ -175,7 +175,7 @@ impl ChildInstance<'_, '_> {
     ) -> Result<(), tapa_rtl::BuilderError> {
         let conn = &self.connections[wire];
         let slave = conn.slave(self.call, port);
-        let bus = conn.arg_name.as_ref();
+        let bus: &str = &ModulePorts::memory(self.parent, wire);
         let pipelined = self.pipelines.get(wire).copied();
         let channels = child_memory_channels(slave.channels());
         for (channel, index) in channels.zip(slave.first..) {
