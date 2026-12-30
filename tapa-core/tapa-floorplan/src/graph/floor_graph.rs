@@ -69,7 +69,7 @@ pub struct PlacementEdge {
     pub forward_width: u32,
 }
 
-/// One independent physical channel, in routing order.
+/// One independent routing choice, in solver order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectedNet {
     /// Source vertex index.
@@ -92,11 +92,10 @@ pub enum NetKind {
         bus: Arc<(AxiEndpoint, MemoryBank)>,
         channel: AxiChannel,
     },
-    /// One control bundle. The child vertex owns the instance name.
-    Control {
-        child: usize,
-        channel: ControlChannel,
-    },
+    /// The destination controller receives the launch word and reset together.
+    LaunchReset,
+    /// The source controller returns completion on its own path.
+    Completion,
 }
 
 /// A real RTL instance whose placement aliases a host vertex. Any resource

@@ -253,6 +253,6 @@ pub fn stream_nets(graph: &FloorGraph) -> impl Iterator<Item = (&str, u32, &Dire
         NetKind::Stream { storage, depth } => {
             Some((graph.co_located[storage].name.as_str(), depth, net))
         }
-        NetKind::Axi { .. } | NetKind::Control { .. } => None,
+        NetKind::Axi { .. } | NetKind::LaunchReset | NetKind::Completion => None,
     })
 }

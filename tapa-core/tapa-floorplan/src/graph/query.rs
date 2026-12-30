@@ -99,7 +99,6 @@ mod tests {
     use crate::graph::{NetKind, PlacementEdge};
     use tapa_ir::{
         global_controller_instance_name, local_controller_instance_name, Area, AxiChannel,
-        ControlChannel,
     };
 
     #[test]
@@ -133,26 +132,14 @@ mod tests {
         assert!(memory
             .iter()
             .all(|net| matches!(net.kind, NetKind::Axi { .. })));
-        let channels = control
+        let routes = control
             .iter()
-            .map(|net| {
-                let NetKind::Control { child, channel } = net.kind else {
-                    panic!("expected a control channel");
-                };
-                let instance = graph.vertices[child].name.as_str();
-                (instance, channel, net.src, net.dst, net.width)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            channels,
-            [
-                ("ticker[1]", ControlChannel::Launch, global, ticker, 9),
-                ("ticker[1]", ControlChannel::Reset, global, ticker, 1),
-                ("worker#0", ControlChannel::Launch, global, worker, 98),
-                ("worker#0", ControlChannel::Reset, global, worker, 1),
-                ("worker#0", ControlChannel::Completion, worker, global, 1),
-            ]
-        );
+            .map(|net| (&net.kind, net.src, net.dst, net.width));
+        assert!(routes.eq([
+            (&NetKind::LaunchReset, global, ticker, 10),
+            (&NetKind::LaunchReset, global, worker, 99),
+            (&NetKind::Completion, worker, global, 1),
+        ]));
 
         let mut slots = vec![(0, 0); graph.vertices.len()];
         slots[global] = (1, 1);

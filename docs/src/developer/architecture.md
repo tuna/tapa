@@ -281,11 +281,12 @@ The graph and its saved port widths stay unchanged.
 
 In `FloorGraph`, the `nets` field lists directed connections in routing
 order. Streams come first, followed by enabled fabric AXI channels and
-then distributed control channels in child order. Each `DirectedNet`
-records the source and destination vertex indices and physical width.
-Its `NetKind` points to the co-located FIFO and records its depth, shares
-an AXI endpoint and bank across channels, or identifies a control channel
-by its child vertex. Internal FIFO storage uses the FIFO key. External
+then distributed control in child order. Each `DirectedNet` records the
+source, destination and physical width of one routing choice. Its
+`NetKind` identifies a FIFO and its depth, an AXI channel with a shared
+endpoint and bank, or a controller connection. `LaunchReset` carries
+the launch word and one reset bit to the child. A joined child returns
+`Completion` on its own net. Internal FIFO storage uses the FIFO key. External
 frame views can use a separate storage alias. Stream and AXI payloads
 exclude the two handshake wires. Each unordered vertex pair in
 `placement_edges` has a total width and a forward width. The reverse

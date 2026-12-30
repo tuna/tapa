@@ -69,20 +69,19 @@ fn pipeline_reg_cells(route: &[Cell], scheme: PipelineScheme) -> Vec<Cell> {
 }
 
 impl DirectedNet {
-    fn route_net(&self, regions: &[Cell]) -> RouteNet {
-        RouteNet {
-            src: regions[self.src],
-            dst: regions[self.dst],
-            width: self.width,
-        }
+    fn channel_count(&self) -> usize {
+        1 + usize::from(self.kind == NetKind::LaunchReset)
     }
 
-    fn is_control(&self, expected: ControlChannel) -> bool {
-        matches!(self.kind, NetKind::Control { channel, .. } if channel == expected)
-    }
-
-    fn routed(&self, graph: &FloorGraph) -> RoutedChannel {
-        match &self.kind {
+    /// Launch and Reset share a path but own independent RTL registers.
+    fn channels(&self, graph: &FloorGraph) -> impl Iterator<Item = (RoutedChannel, u32)> {
+        let control = |child: usize, channel| RoutedChannel::Control {
+            instance: graph.vertices[child].name.clone(),
+            channel,
+        };
+        let mut width = self.width;
+        let mut reset = None;
+        let first = match &self.kind {
             NetKind::Stream { storage, .. } => RoutedChannel::Stream {
                 fifo: graph.co_located[*storage].name.clone(),
             },
@@ -91,34 +90,29 @@ impl DirectedNet {
                 bank: bus.1,
                 channel: *channel,
             },
-            NetKind::Control { child, channel } => RoutedChannel::Control {
-                instance: graph.vertices[*child].name.clone(),
-                channel: *channel,
-            },
-        }
+            NetKind::LaunchReset => {
+                width -= 1;
+                reset = Some((control(self.dst, ControlChannel::Reset), 1));
+                control(self.dst, ControlChannel::Launch)
+            }
+            NetKind::Completion => control(self.src, ControlChannel::Completion),
+        };
+        std::iter::once((first, width)).chain(reset)
     }
 }
 
-/// Launch and Reset share only the path. Each remains an independent
-/// channel for publication and resource accounting.
 fn cross_slot_nets<'g>(
     graph: &'g FloorGraph,
-    regions: &[Cell],
-) -> (Vec<RouteNet>, Vec<&'g [DirectedNet]>) {
-    graph
-        .nets
-        .chunk_by(|a, b| {
-            a.is_control(ControlChannel::Launch)
-                && b.is_control(ControlChannel::Reset)
-                && (a.src, a.dst) == (b.src, b.dst)
-        })
-        .filter_map(|group| {
-            let mut net = group[0].route_net(regions);
-            // Placement already checked the total for this vertex pair.
-            net.width = group.iter().map(|edge| edge.width).sum();
-            (net.src != net.dst).then_some((net, group))
-        })
-        .unzip()
+    regions: &'g [Cell],
+) -> impl Iterator<Item = (RouteNet, &'g DirectedNet)> {
+    graph.nets.iter().filter_map(move |edge| {
+        let net = RouteNet {
+            src: regions[edge.src],
+            dst: regions[edge.dst],
+            width: edge.width,
+        };
+        (net.src != net.dst).then_some((net, edge))
+    })
 }
 
 /// The flip-flops each slot may still spend on routed Body registers.
@@ -162,34 +156,35 @@ pub(crate) fn route_assignment(
     let regions = &assignment.regions;
     let usage = &mut assignment.slot_usage;
     let bodies = |path: &[Cell]| pipeline_reg_cells(path, scheme);
-    let (crossings, paths) = {
-        let (nets, crossings) = cross_slot_nets(graph, regions);
+    // Enumerate the directed nets in the same order at readback, without
+    // retaining a second list of owners alongside the solver inputs.
+    let mut outputs = 0;
+    let paths = {
+        let mut nets = Vec::new();
+        for (net, edge) in cross_slot_nets(graph, regions) {
+            nets.push(net);
+            outputs += edge.channel_count();
+        }
         let budget = RegisterBudget {
             bodies: &bodies,
             available: register_budgets(usage, device, caps),
         };
-        let paths = route_nets(&nets, device, Some(&budget), solver, opts)?;
-        (crossings, paths)
+        route_nets(&nets, device, Some(&budget), solver, opts)?
     };
-    let mut routes = Vec::with_capacity(crossings.iter().map(|edges| edges.len()).sum());
-    let mut publish = |edge: &DirectedNet, route, reg_regions| {
-        let route = PipelineRoute {
-            channel: edge.routed(graph),
-            route,
-            scheme,
-            reg_regions,
-        };
-        edge.account(usage, regions, &route)?;
-        routes.push(route);
-        Ok::<_, PipelineError>(())
-    };
-    for (group, path) in crossings.into_iter().zip(paths) {
+    let mut routes = Vec::with_capacity(outputs);
+    for (path, (_, edge)) in paths.into_iter().zip(cross_slot_nets(graph, regions)) {
         let registers = bodies(&path);
-        let (last, others) = group.split_last().expect("nonempty crossing");
-        for edge in others {
-            publish(edge, path.clone(), registers.clone())?;
+        let stages = std::iter::repeat_n((path, registers), edge.channel_count());
+        for ((channel, width), (route, reg_regions)) in edge.channels(graph).zip(stages) {
+            let route = PipelineRoute {
+                channel,
+                route,
+                scheme,
+                reg_regions,
+            };
+            edge.account(usage, regions, &route, width)?;
+            routes.push(route);
         }
-        publish(last, path, registers)?;
     }
     validate_realized_usage(usage, device, caps)?;
     Ok(routes)
@@ -217,9 +212,10 @@ impl DirectedNet {
         usage: &mut BTreeMap<Cell, Area>,
         regions: &[Cell],
         route: &PipelineRoute,
+        width: u32,
     ) -> Result<(), PipelineError> {
         let error = |detail: &str| accounting_error(channel_label(&route.channel), detail);
-        let RouteNet { src, dst, width } = self.route_net(regions);
+        let (src, dst) = (regions[self.src], regions[self.dst]);
         for (endpoint, actual, placed) in [
             ("Head", route.route.first(), src),
             ("Tail", route.route.last(), dst),
@@ -251,7 +247,7 @@ impl DirectedNet {
                 Some((payload, depth))
             }
             NetKind::Axi { .. } => Some((width - 2, AXI_PIPELINE_DEPTH)),
-            NetKind::Control { .. } => None,
+            NetKind::LaunchReset | NetKind::Completion => None,
         };
         let mut add = |region, area| {
             let current = usage.entry(region).or_default();
@@ -439,15 +435,16 @@ mod tests {
         routes: &[PipelineRoute],
     ) -> Result<BTreeMap<Cell, Area>, PipelineError> {
         let mut usage = baseline.clone();
-        let (_, crossings) = cross_slot_nets(graph, regions);
         for route in routes {
-            crossings
-                .iter()
-                .copied()
-                .flatten()
-                .find(|edge| edge.routed(graph) == route.channel)
-                .expect("test route must name a crossing")
-                .account(&mut usage, regions, route)?;
+            let (edge, width) = cross_slot_nets(graph, regions)
+                .find_map(|(_, edge)| {
+                    let (_, width) = edge
+                        .channels(graph)
+                        .find(|(channel, _)| channel == &route.channel)?;
+                    Some((edge, width))
+                })
+                .expect("test route must name a crossing");
+            edge.account(&mut usage, regions, route, width)?;
         }
         validate_realized_usage(
             &usage,
@@ -499,18 +496,18 @@ mod tests {
         assert_eq!(published["q64_Top"], published["Consumer_0"]);
         assert_eq!(graph.placement_edges.len(), 1);
         assert_eq!(graph.placement_edges[0].width, 35 + 67);
-        let (nets, streams) = cross_slot_nets(&graph, &regions);
+        let nets = cross_slot_nets(&graph, &regions).collect::<Vec<_>>();
         assert_eq!(nets.len(), 2);
         assert!(nets
             .iter()
-            .all(|net| (net.src, net.dst) == ((0, 0), (1, 0))));
+            .all(|(net, _)| (net.src, net.dst) == ((0, 0), (1, 0))));
         for (fifo, width) in [("q32_Top", 35), ("q64_Top", 67)] {
             let expected = RoutedChannel::Stream { fifo: fifo.into() };
             assert!(
-                streams
-                    .iter()
-                    .zip(&nets)
-                    .any(|(group, net)| group[0].routed(&graph) == expected && net.width == width),
+                nets.iter().any(|(net, edge)| edge
+                    .channels(&graph)
+                    .eq([(expected.clone(), width)])
+                    && net.width == width),
                 "{fifo}"
             );
         }
@@ -519,10 +516,11 @@ mod tests {
     #[test]
     fn axi_channels_share_the_router_with_protocol_correct_directions() {
         let (graph, regions) = one_mmap_graph();
-        let (nets, crossings) = cross_slot_nets(&graph, &regions);
+        let nets = cross_slot_nets(&graph, &regions).collect::<Vec<_>>();
         assert_eq!(nets.len(), 5);
-        for (net, group) in nets.iter().zip(crossings) {
-            let RoutedChannel::Axi { channel, .. } = group[0].routed(&graph) else {
+        for (net, group) in nets {
+            let (RoutedChannel::Axi { channel, .. }, _) = group.channels(&graph).next().unwrap()
+            else {
                 panic!("expected AXI net")
             };
             match channel {
@@ -562,32 +560,25 @@ mod tests {
     #[test]
     fn control_launch_and_reset_share_one_forward_router_net() {
         let (graph, regions) = one_controlled_task_graph();
-        let (nets, crossings) = cross_slot_nets(&graph, &regions);
-        assert_eq!(nets.len(), 2, "one forward bundle and one completion");
-        assert_eq!(nets[0].width, 35, "34-bit launch plus one reset bit");
-        let [launch, reset] = crossings[0] else {
-            panic!("expected two outward control channels")
+        let [(forward, launch), (back, _)]: [_; 2] = cross_slot_nets(&graph, &regions)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("one forward bundle and one completion");
+        assert_eq!(forward.width, 35, "34-bit launch plus one reset bit");
+        let control = |channel| RoutedChannel::Control {
+            instance: "worker#0".into(),
+            channel,
         };
-        assert_eq!(
-            launch.routed(&graph),
-            RoutedChannel::Control {
-                instance: "worker#0".to_string(),
-                channel: ControlChannel::Launch,
-            }
-        );
-        assert_eq!(
-            reset.routed(&graph),
-            RoutedChannel::Control {
-                instance: "worker#0".to_string(),
-                channel: ControlChannel::Reset,
-            }
-        );
-        assert_eq!((nets[0].src, nets[0].dst), ((0, 0), (0, 2)));
-        assert_eq!((nets[1].src, nets[1].dst), ((0, 2), (0, 0)));
+        assert!(launch.channels(&graph).eq([
+            (control(ControlChannel::Launch), 34),
+            (control(ControlChannel::Reset), 1)
+        ]));
+        assert_eq!((forward.src, forward.dst), ((0, 0), (0, 2)));
+        assert_eq!((back.src, back.dst), ((0, 2), (0, 0)));
 
         let colocated = [(1, 1); 2];
         assert!(
-            cross_slot_nets(&graph, &colocated).0.is_empty(),
+            cross_slot_nets(&graph, &colocated).next().is_none(),
             "co-located control remains a direct wire"
         );
     }

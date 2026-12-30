@@ -19,7 +19,7 @@ use crate::graph::floor_graph::{
 };
 
 /// Reserve every generated RTL name and attach each co-located instance
-/// to its placement vertex. Count the control channels as we validate them.
+/// to its placement vertex. Count the independent control nets as we validate them.
 pub(super) fn generated_aliases(
     top: &tapa_ir::Task,
     vertices: &[Vertex],
@@ -78,7 +78,7 @@ pub(super) fn generated_aliases(
         occupied.claim(local.clone(), NameOwner::Local(canonical))?;
         alias(local, child);
         for channel in instance.control_channels() {
-            control_count += 1;
+            control_count += usize::from(channel != ControlChannel::Reset);
             occupied.claim(
                 control_pipeline_instance_name(canonical, channel),
                 NameOwner::Control(channel, canonical),

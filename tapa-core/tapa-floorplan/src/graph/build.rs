@@ -318,15 +318,20 @@ impl FloorGraphBuilder<'_> {
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
             let canonical = &self.vertices[child].name;
             let launch_width = self.control_launch_width(definition, instance, canonical)?;
-            for channel in instance.control_channels() {
-                let (src, dst, width) = channel.connection(global, child, launch_width);
-                let kind = NetKind::Control { child, channel };
-                self.add_net(src, dst, width, kind).ok_or_else(|| {
-                    GraphError::ControlWidthOverflow {
-                        instance: self.vertices[child].name.clone(),
-                        channel,
-                    }
-                })?;
+            // Launch and the one-bit reset use the same path in every build.
+            let overflow = |name: &str, channel| GraphError::ControlWidthOverflow {
+                instance: name.into(),
+                channel,
+            };
+            launch_width
+                .checked_add(1)
+                .and_then(|width| self.add_net(global, child, width, NetKind::LaunchReset))
+                .ok_or_else(|| overflow(&self.vertices[child].name, ControlChannel::Reset))?;
+            if !instance.is_autorun() {
+                self.add_net(child, global, 1, NetKind::Completion)
+                    .ok_or_else(|| {
+                        overflow(&self.vertices[child].name, ControlChannel::Completion)
+                    })?;
             }
         }
         Ok(())
