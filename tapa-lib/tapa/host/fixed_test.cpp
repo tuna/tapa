@@ -246,6 +246,12 @@ TEST(FixedTest, StreamsAsItsValue) {
   std::ostringstream os;
   os << ufixed<8, 4>(1.5);
   EXPECT_EQ(os.str(), "1.5");
+  // Negative widths add no padding. Give an accidental unsigned
+  // conversion a small low word so it fails without a huge write.
+  os.str("");
+  os.width(std::numeric_limits<std::streamsize>::min() + 6);
+  os << ufixed<8, 4>(1.5);
+  EXPECT_EQ(os.str(), "1.5");
 }
 
 // The vendor's text, recorded from Vitis 2025.2's ap_fixed: `to_string`

@@ -1019,8 +1019,11 @@ Otherwise it prints the bit pattern.
 | `tapa::fixed<8, 4>(1.5).to_string(16)` | `0x1.8p0` |
 
 `os << x` rounds the decimal result half up to the stream's precision
-in significant digits and honors its field width and fill character.
-It ignores the basefield. It uses scientific notation for an integer
+in significant digits and ignores the basefield. A nonpositive field width
+adds no padding. For a positive width, the first fill character itself
+takes the field width, as in Vitis. For example, at width 5 with fill
+`*`, the value `1.5` prints as `******1.5`.
+It uses scientific notation for an integer
 that requires more digits than the precision (`1.23e+03` at precision 3)
 or a fraction with four or more leading zeros (`9.91821e-05`). TAPA
 preserves `-0` even where the vendor routine reads past it. Nonpositive

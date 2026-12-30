@@ -570,12 +570,12 @@ inline std::string vendor_precision(std::string text,
 template <int W, int I, bool S, q_mode Q, o_mode O, int N>
 inline std::ostream& operator<<(std::ostream& os,
                                 const fixed_base<W, I, S, Q, O, N>& x) {
-  const unsigned width = static_cast<unsigned>(os.width());
+  const auto width = os.width();
   const char fill = os.fill();
   const std::string text =
       internal::vendor_precision(x.to_string(10, S), os.precision());
-  if (width > text.size()) {
-    for (unsigned k = 0; k < width - text.size(); ++k) os << fill;
+  for (auto n = static_cast<std::streamsize>(text.size()); n < width; ++n) {
+    if (!(os << fill)) return os;
   }
   return os << text;
 }
