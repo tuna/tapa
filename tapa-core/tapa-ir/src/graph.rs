@@ -1743,6 +1743,21 @@ mod tests {
     }
 
     #[test]
+    fn an_upper_async_mmap_can_forward_a_plain_view() {
+        let doc = hls(
+            "Top",
+            json!({
+                "Top": {"level": "upper", "ports": [typed_port("mmap", "src", "int*", 32)],
+                    "tasks": {"Middle": [{"args": {"mem": arg("src", "async_mmap")}}]}},
+                "Middle": {"level": "upper", "ports": [typed_port("async_mmap", "mem", "int*", 32)],
+                    "tasks": {"Read": [{"args": {"in": arg("mem", "mmap")}}]}},
+                "Read": {"level": "lower", "ports": [typed_port("mmap", "in", "const int*", 32)]}
+            }),
+        );
+        parse(&doc).expect("one child takes the backing memory");
+    }
+
+    #[test]
     fn an_upper_task_takes_a_whole_mmaps_or_hmap_of_its_shape() {
         // `T` hands its mmaps `a` (2 regions) and its hmap `h` (2 channels of
         // 1024 elements) to the upper task `Mid`, whose hmap port `g` has

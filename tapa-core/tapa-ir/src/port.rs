@@ -254,12 +254,12 @@ impl ArgCategory {
     }
 
     /// Forwarded streams keep their direction across array and frame views.
-    /// A parent `mmap` can supply an `async_mmap` through the PL bridge.
+    /// An upper memory port can supply a plain or asynchronous view.
     pub(crate) fn matches_parent_port(self, port: Self) -> bool {
         self == port
             || (self.is_input_stream() && port.is_input_stream())
             || (self.is_output_stream() && port.is_output_stream())
-            || (self == Self::AsyncMmap && port == Self::Mmap)
+            || (self.is_mmap_like() && port.is_mmap_like())
     }
 
     /// Whether this is an input (consumer) stream port.

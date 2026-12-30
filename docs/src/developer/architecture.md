@@ -1340,8 +1340,9 @@ A stream carrying `vec_t<T, N>` packs integer and fixed-point lanes at
 their declared precision, recursively for nested vectors. The FIFO adds
 one EoT bit to the whole payload. Scalar vector parameters and memory
 elements retain the C++ object layout. A forwarded memory binding must
-preserve this element width, including when an `mmap` supplies an
-`async_mmap`. HLS can still transfer multiple elements per AXI beat.
+preserve this element width. A parent `mmap` can supply an `async_mmap`,
+and an upper `async_mmap` can supply one child with either view. HLS can
+still transfer multiple elements per AXI beat.
 
 Port names must be unique within a task because each invocation binds
 its arguments by port name. `tapa-ir` uses strict deserialization,
