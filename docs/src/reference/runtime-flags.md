@@ -67,7 +67,7 @@ want the built-in default.
 | Host flag | Environment variable | Effect |
 |---|---|---|
 | `-cosim_simulator NAME` | — | `xsim` by default (Linux, Vivado) or `verilator` (Linux/macOS, 5.044+). |
-| `-cosim_work_dir DIR` | `FRT_COSIM_WORK_DIR` | Keep generated files. Otherwise a temporary directory is removed on exit. Avoid spaces with Verilator and GNU Make. |
+| `-cosim_work_dir DIR` | `FRT_COSIM_WORK_DIR` | Keep generated files. Otherwise a temporary directory is removed on exit. Use a UTF-8 path for XSim. Avoid spaces with Verilator and GNU Make. |
 | `-cosim_work_dir_parallel` | `FRT_COSIM_WORK_DIR_PARALLEL` | Give each concurrent instance a unique subdirectory under the work directory. |
 | `-cosim_timeout_seconds N` | `FRT_COSIM_TIMEOUT_SECONDS` | Stop the simulator process group after `N` seconds of wall time. `0` disables the limit by default. |
 | `-cosim_setup_only` | `FRT_COSIM_SETUP_ONLY` | Write the simulation environment and inputs, then exit before simulation. |

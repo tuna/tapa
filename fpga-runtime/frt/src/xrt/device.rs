@@ -351,8 +351,7 @@ fn configure_emulation(target: XclbinTarget, platform: &str) -> Result<()> {
     let user = current_username(uid).unwrap_or_else(|| uid.to_string());
     std::env::set_var("USER", user);
 
-    let tmp_root = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_owned());
-    let frt_tmp = PathBuf::from(tmp_root).join(format!(".frt.{uid}"));
+    let frt_tmp = std::env::temp_dir().join(format!(".frt.{uid}"));
     std::fs::create_dir_all(&frt_tmp)?;
     if std::env::var_os("SDACCEL_EM_RUN_DIR").is_none() {
         std::env::set_var("SDACCEL_EM_RUN_DIR", &frt_tmp);
@@ -364,7 +363,7 @@ fn configure_emulation(target: XclbinTarget, platform: &str) -> Result<()> {
         return Ok(());
     }
 
-    let emconfig_dir = if let Some(path) = env_non_empty("EMCONFIG_PATH") {
+    let emconfig_dir = if let Some(path) = frt_shm::env_non_empty_os("EMCONFIG_PATH") {
         PathBuf::from(path)
     } else {
         let p = frt_tmp.join(format!("emconfig.{platform}"));

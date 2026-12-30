@@ -78,7 +78,7 @@ impl CosimDevice {
         let timeout_seconds =
             parse_timeout_seconds(env_non_empty(env::FRT_COSIM_TIMEOUT_SECONDS).as_deref())?;
         let setup_only = env_bool(env::FRT_COSIM_SETUP_ONLY);
-        let work_dir = env_non_empty(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
+        let work_dir = frt_shm::env_non_empty_os(env::FRT_COSIM_WORK_DIR).map(PathBuf::from);
         let parallel = env_bool(env::FRT_COSIM_WORK_DIR_PARALLEL);
         let (tb_dir, temp_tb) = make_tb_dir(work_dir.as_deref(), parallel)?;
         let (ctx, rings, runner) = if env_bool(env::FRT_COSIM_RESUME_FROM_POST_SIM) {

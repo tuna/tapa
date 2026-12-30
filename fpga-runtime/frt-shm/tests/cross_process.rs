@@ -1,3 +1,5 @@
+use std::os::unix::ffi::OsStrExt;
+
 use frt_shm::MmapSegment;
 
 const CHILD_TEST_NAME: &str = "child_shm_reader";
@@ -10,17 +12,18 @@ fn cross_process_read_write() {
     let path = seg.path().to_str().expect("utf8 path").to_owned();
     seg.as_mut_slice()[..5].copy_from_slice(b"xproc");
 
-    let out_file = std::env::temp_dir().join(format!(
-        "frt-shm-xproc-{}-{}.bin",
+    let mut out_file = std::env::temp_dir().join(format!(
+        "frt-shm-xproc-{}-{}",
         std::process::id(),
         std::thread::current().name().unwrap_or("t")
     ));
+    out_file.set_extension(std::ffi::OsStr::from_bytes(b"bin-\xff"));
     let _ = std::fs::remove_file(&out_file);
 
     let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
         .args(["--ignored", "--exact", CHILD_TEST_NAME])
-        .env(ENV_PATH, &path)
-        .env(ENV_OUT, out_file.to_string_lossy().to_string())
+        .env(ENV_PATH, format!("\u{2002}{path} "))
+        .env(ENV_OUT, &out_file)
         .output()
         .expect("spawn child");
 
@@ -39,14 +42,14 @@ fn cross_process_read_write() {
 #[test]
 #[ignore = "helper for cross_process_read_write; only invoked as a child process"]
 fn child_shm_reader() {
-    let Some(path) = std::env::var_os(ENV_PATH) else {
+    let Some(path) = frt_shm::env_non_empty(ENV_PATH) else {
         return;
     };
-    let Some(out_path) = std::env::var_os(ENV_OUT) else {
+    let Some(out_path) = frt_shm::env_non_empty_os(ENV_OUT) else {
         return;
     };
 
-    let seg = MmapSegment::open(&path.to_string_lossy()).expect("open segment");
+    let seg = MmapSegment::open(&path).expect("open segment");
     // Reserve the first free name in this child's counter sequence.
     let pid = std::process::id();
     let occupied = (0..=u64::MAX)
