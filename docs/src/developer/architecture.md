@@ -1798,6 +1798,10 @@ read port can serve a low counter even when writes need more bits.
 
 #### Verilator input files
 
+A relative `VERILATOR_BIN` is searched first under `RUNFILES_DIR`
+(or `TEST_SRCDIR` when unset), then in the launch directory. FRT
+keeps the selected location when it enters the build directory.
+
 Verilator searches both its working directory and the directory for
 generated C++ when a module or include is missing. FRT builds and runs
 in a fresh directory with its own testbench so neither Verilator nor

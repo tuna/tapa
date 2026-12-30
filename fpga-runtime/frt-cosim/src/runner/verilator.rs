@@ -57,7 +57,8 @@ fn resolve_verilator_bin(
         .map(|root| root.join(&bin))
         .filter(|p| p.exists())
     {
-        return Ok(path);
+        // Build steps change directory. Preserve the selected runfiles tree.
+        return Ok(std::path::absolute(path)?);
     }
     let path = std::env::current_dir()?.join(&bin);
     Ok(if path.exists() { path } else { bin })
@@ -494,6 +495,11 @@ mod tests {
             resolve_verilator_bin(Some(relative), Some(tmp.path().into())).unwrap(),
             bin
         );
+
+        // Exercise a relative root with an existing file, without changing
+        // directory for concurrent tests.
+        let local = resolve_verilator_bin(Some("Cargo.toml".into()), Some(".".into())).unwrap();
+        assert_eq!(local, std::env::current_dir().unwrap().join("Cargo.toml"));
 
         let headers = |dir: &Path| {
             std::fs::create_dir_all(dir.join("include")).unwrap();
