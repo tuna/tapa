@@ -21,21 +21,11 @@ module fifo_bram #(
 );
 
 (* ram_style = MEM_STYLE *)
-reg  [DATA_WIDTH-1:0] mem[0:DEPTH-1];
-reg  [DATA_WIDTH-1:0] q_buf;
-reg  [ADDR_WIDTH-1:0] waddr;
-reg  [ADDR_WIDTH-1:0] raddr;
-wire [ADDR_WIDTH-1:0] wnext;
-wire [ADDR_WIDTH-1:0] rnext;
-wire                  push;
-wire                  pop;
-reg  [ADDR_WIDTH-1:0] used;
-reg                   full_n;
-reg                   empty_n;
-reg  [DATA_WIDTH-1:0] q_tmp;
-reg                   show_ahead;
-reg  [DATA_WIDTH-1:0] dout_buf;
-reg                   dout_valid;
+reg [DATA_WIDTH-1:0] mem[0:DEPTH-1];
+reg [ADDR_WIDTH-1:0] waddr, raddr, used;
+reg full_n, empty_n;
+reg [DATA_WIDTH-1:0] dout_buf;
+reg dout_valid;
 
 localparam [ADDR_WIDTH-1:0] DepthM1 = DEPTH[ADDR_WIDTH-1:0] - 1'd1;
 
@@ -46,67 +36,55 @@ wire [CountWidth-1:0] occupancy = {{(CountWidth-ADDR_WIDTH){1'b0}}, used};
 assign if_full_n  = EARLY_BACKPRESSURE != 0 ? ~(occupancy >= DEPTH - 1 - GRACE_PERIOD) : full_n;
 assign if_empty_n = dout_valid;
 assign if_dout    = dout_buf;
-assign push       = full_n & if_write_ce & if_write;
-assign pop        = empty_n & if_read_ce & (~dout_valid | if_read);
-assign wnext      = !push              ? waddr              :
-                    (waddr == DepthM1) ? {ADDR_WIDTH{1'b0}} : waddr + 1'd1;
-assign rnext      = !pop               ? raddr              :
-                    (raddr == DepthM1) ? {ADDR_WIDTH{1'b0}} : raddr + 1'd1;
 
-always @(posedge clk) begin
-  if (reset) begin
-    waddr <= {ADDR_WIDTH{1'b0}};
-    raddr <= {ADDR_WIDTH{1'b0}};
-  end else begin
-    waddr <= wnext;
-    raddr <= rnext;
-  end
-end
+function [ADDR_WIDTH-1:0] next_addr(input [ADDR_WIDTH-1:0] addr, input enable);
+  next_addr = !enable ? addr : (addr == DepthM1 ? 0 : addr + 1'b1);
+endfunction
 
-// Simultaneous push and pop leave the RAM occupancy unchanged.
-always @(posedge clk) begin
-  if (reset) begin
-    used <= {ADDR_WIDTH{1'b0}};
-    full_n <= 1'b1;
-    empty_n <= 1'b0;
-  end else if (push && !pop) begin
-    used <= used + 1'b1;
-    full_n <= (used != DepthM1);
-    empty_n <= 1'b1;
-  end else if (!push && pop) begin
-    used <= used - 1'b1;
-    full_n <= 1'b1;
-    empty_n <= (used != {{(ADDR_WIDTH-1){1'b0}},1'b1});
-  end
-end
+wire push = full_n & if_write_ce & if_write;
+wire advance = if_read_ce & (~dout_valid | if_read);
+wire pop = empty_n & advance;
+wire [ADDR_WIDTH-1:0] rnext = next_addr(raddr, pop);
 
-// Keep the synchronous RAM read independent of forwarding so block
-// RAM and UltraRAM can absorb the read register.
+// Forward a push into empty RAM or one concurrent with taking its
+// last word. Keep the synchronous read separate so block RAM and
+// UltraRAM can absorb its register.
+reg [DATA_WIDTH-1:0] q_buf, q_tmp;
+reg show_ahead;
 always @(posedge clk) begin
-  if (push)
+  show_ahead <= 1'b0;
+  if (push) begin
     mem[waddr] <= if_din;
+    q_tmp <= if_din;
+    if (used == {{(ADDR_WIDTH-1){1'b0}},pop}) show_ahead <= 1'b1;
+  end
   q_buf <= mem[rnext];
 end
 
-// A push into an empty RAM, or a push while taking its last word,
-// supplies the next prefetch directly. A pop uses the previous prefetch.
+// A push and pop together leave both occupancy and RAM flags unchanged.
 always @(posedge clk) begin
-  show_ahead <= 1'b0;
   if (reset) begin
-    q_tmp <= {DATA_WIDTH{1'b0}};
-    dout_buf <= {DATA_WIDTH{1'b0}};
+    waddr <= 0;
+    raddr <= 0;
+    used <= 0;
+    full_n <= 1'b1;
+    empty_n <= 1'b0;
+    dout_buf <= 0;
     dout_valid <= 1'b0;
   end else begin
-    if (push)
-      q_tmp <= if_din;
-    if (push && used == {{(ADDR_WIDTH-1){1'b0}},pop})
-      show_ahead <= 1'b1;
-    if (pop) begin
-      dout_buf <= show_ahead ? q_tmp : q_buf;
-      dout_valid <= 1'b1;
-    end else if (if_read_ce & if_read) begin
-      dout_valid <= 1'b0;
+    waddr <= next_addr(waddr, push);
+    raddr <= rnext;
+    if (push && !pop) begin
+      used <= used + 1'b1;
+      full_n <= used != DepthM1;
+      empty_n <= 1'b1;
+    end else if (!push && pop) begin
+      used <= used - 1'b1;
+      full_n <= 1'b1;
+      empty_n <= used != 1;
     end
+    if (advance) dout_valid <= empty_n;
+    if (pop) dout_buf <= show_ahead ? q_tmp : q_buf;
   end
 end
 
