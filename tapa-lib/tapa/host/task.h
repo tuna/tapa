@@ -279,19 +279,6 @@ struct top_argument {
       return std::forward<Arg>(arg);  // retain buffer access tags
   }
 
-  template <typename Actual>
-  static decltype(auto) host(Actual&& arg) {
-    if constexpr (Port::value) {
-      Param port = from_start(arg);
-      stream_access::begin_software(port);
-      return port;
-    } else if constexpr (is_memory_handle<View>) {
-      return accessor<Param, Actual&>::access(arg);
-    } else {
-      return forward_scalar<Param>(std::forward<Actual>(arg));
-    }
-  }
-
   // A scheduled call owns every argument. A synchronous call borrows
   // references, unchanged scalars and conversions that need copy elision.
   static constexpr bool own =
@@ -301,14 +288,17 @@ struct top_argument {
        !std::is_same_v<View, std::decay_t<Arg>>);
   using Captured =
       std::conditional_t<own, View,
-                         std::conditional_t<Port::value, Param, Input&>>;
+                         std::conditional_t<Port::value, Param, Input>>;
   static Captured capture(Input& arg) {
     if constexpr (own)
       return accessor<Param, Arg>::access(std::forward<Arg>(arg));
-    else if constexpr (Port::value)
-      return from_start(arg);
     else
-      return arg;
+      return from_start(arg);
+  }
+
+  static decltype(auto) software(Captured& value) {
+    if constexpr (Port::value) stream_access::begin_software(value);
+    return std::forward<Captured>(value);
   }
 
   explicit top_argument(Captured arg) : input(std::forward<Captured>(arg)) {}
@@ -384,8 +374,10 @@ struct invoker {
     if (bitstream.empty()) {
       LOG(INFO) << "running software simulation with TAPA library";
       const auto tic = std::chrono::steady_clock::now();
-      f(top<Is, Args>::host(
-          std::forward<typename top<Is, Args>::Input>(args))...);
+      // Bind adapters and sequences left to right, as for a device launch.
+      std::tuple<typename top<Is, Args>::Captured...> values{
+          top<Is, Args>::capture(args)...};
+      f(top<Is, Args>::software(std::get<Is>(values))...);
       const auto toc = std::chrono::steady_clock::now();
       return std::chrono::duration_cast<std::chrono::nanoseconds>(toc - tic)
           .count();

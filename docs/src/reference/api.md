@@ -29,6 +29,10 @@ template <typename Func, typename... Args>
 int64_t invoke(Func&& f, const std::string& bitstream, Args&&... args);
 ```
 
+A [`tapa::seq`](#tapaseq) can supply successive scalar arguments.
+Passing `std::move(next)` more than once consumes one position per argument
+from left to right on every backend.
+
 Wrap each memory argument with the appropriate direction. For a stream
 argument pass a `tapa::stream`. XRT supports a top stream that reaches
 a [frame port](../concepts/streams.md#frames-from-and-to-the-host).

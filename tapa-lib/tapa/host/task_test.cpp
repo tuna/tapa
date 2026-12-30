@@ -300,6 +300,20 @@ TEST(TaskTest, TopStartsArraysAtZeroAndPreservesTheCallersPositions) {
   EXPECT_EQ(data[1][0], 8);
 }
 
+void StorePair(int first, int second, mmap<int> out) {
+  out[0] = first;
+  out[1] = second;
+}
+
+TEST(TaskTest, TopTakesSequenceValuesInArgumentOrder) {
+  seq next;
+  std::array<int, 2> out{};
+  tapa::invoke(StorePair, "", std::move(next), std::move(next),
+               write_only_mmap<int>(out));
+  EXPECT_EQ(out, (std::array<int, 2>{0, 1}));
+  EXPECT_EQ(next.pos, 2);
+}
+
 template <typename T>
 void ForwardInteger(T value, ostream<u<widthof<T>()>>& out) noexcept {
   using Word = u<widthof<T>()>;
