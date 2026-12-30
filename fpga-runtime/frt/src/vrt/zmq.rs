@@ -4,7 +4,7 @@
 //! independent of the libvrtd loader: opening a simulation VBIN never resolves
 //! or initializes a hardware VRT symbol.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr, OsString};
 use std::ptr;
 
 use crate::dl::{dl_api, Library};
@@ -230,7 +230,7 @@ impl Api {
     }
 }
 
-fn candidates(path: Option<&OsStr>) -> Vec<String> {
+fn candidates(path: Option<&OsStr>) -> Vec<OsString> {
     crate::dl::candidates(path, &[LIBRARY], &[])
 }
 
@@ -250,10 +250,9 @@ mod tests {
 
     #[test]
     fn an_explicit_library_precedes_only_the_versioned_soname() {
-        assert_eq!(
-            candidates(Some(OsStr::new("/sim/libzmq-custom.so"))),
-            vec!["/sim/libzmq-custom.so", LIBRARY]
-        );
+        use std::os::unix::ffi::OsStrExt;
+        let path = OsStr::from_bytes(b"/sim/libzmq-\xff.so");
+        assert_eq!(candidates(Some(path)), [path, OsStr::new(LIBRARY)]);
         assert_eq!(candidates(None), vec![LIBRARY]);
         assert_eq!(candidates(Some(OsStr::new(""))), vec![LIBRARY]);
     }

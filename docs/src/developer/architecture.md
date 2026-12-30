@@ -1483,6 +1483,9 @@ host and kernel objects linked into the executable and relink it.
   directories on kill or drop. Cleanup can retry a failed removal.
   It leaves user-specified work directories and any replacements of
   released directories untouched.
+  On Unix, FRT passes the original path bytes to XRT for the `.xclbin`
+  and to the dynamic loader for explicit XRT, libvrtd and libzmq paths.
+  The C entry point requires UTF-8 artifact paths.
 
 The linker and VRT deserialize the same `tapa_ir::vbin::SystemMap`.
 It contains one kernel, the execution platform, the shell (service by

@@ -2,8 +2,7 @@
 //!
 //! Every device, kernel, run and graph handle points at one [`Fake`], which
 //! logs each call made through it and holds the kernel's registers; a
-//! buffer handle points at a [`Bo`] that knows its `Fake`. No device
-//! opens, and every other call succeeds.
+//! buffer handle points at a [`Bo`] that knows its `Fake`.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_void};
@@ -108,14 +107,16 @@ macro_rules! fake_api {
 
 fake_api! {
     API: Api {
-        device_open(_: c_uint) -> Handle { std::ptr::null_mut() }
-        device_open_by_bdf(_: *const c_char) -> Handle { std::ptr::null_mut() }
+        device_open(_: c_uint) -> Handle { Fake::leak().handle() }
+        device_open_by_bdf(_: *const c_char) -> Handle { Fake::leak().handle() }
         device_close(device: Handle) -> c_int {
             fake(device).log("device_close".into());
             0
         }
-        device_load_xclbin_file(device: Handle, _: *const c_char) -> c_int {
-            fake(device).log("device_load_xclbin_file".into());
+        device_load_xclbin_file(device: Handle, path: *const c_char) -> c_int {
+            // SAFETY: the loader passes a C string for the duration of the call.
+            let path = unsafe { std::ffi::CStr::from_ptr(path) };
+            fake(device).log(format!("device_load_xclbin_file {path:?}"));
             0
         }
         device_get_xclbin_uuid(_: Handle, _: *mut u8) -> c_int { 0 }
@@ -229,4 +230,17 @@ fake_api! {
             0
         }
     }
+}
+
+#[test]
+fn xrt_loads_the_exact_path_that_supplied_the_metadata() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = c"design-\xff.xclbin";
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes.to_bytes()));
+    let (device, _) = super::device::load_xclbin(&API, path).expect("load");
+    assert_eq!(
+        fake(device.raw()).calls(),
+        [format!("device_load_xclbin_file {bytes:?}")]
+    );
 }

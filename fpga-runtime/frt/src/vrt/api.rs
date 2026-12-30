@@ -6,7 +6,7 @@
 //! The library is deliberately never unloaded: its function pointers remain
 //! valid for every device for the process lifetime.
 
-use std::ffi::{c_char, c_int, c_void, OsStr};
+use std::ffi::{c_char, c_int, c_void, OsStr, OsString};
 
 use crate::dl::{dl_api, Library};
 use crate::error::FrtError;
@@ -69,7 +69,7 @@ dl_api! {
 const LIBRARY: &str = "libvrtd.so";
 const SONAME: &str = "libvrtd.so.1";
 
-fn candidates(path: Option<&OsStr>) -> Vec<String> {
+fn candidates(path: Option<&OsStr>) -> Vec<OsString> {
     crate::dl::candidates(path, &[SONAME, LIBRARY], &["/usr/local/lib", "/usr/lib"])
 }
 
@@ -93,12 +93,10 @@ mod tests {
         assert_eq!(paths[0], "/board/libvrtd-custom.so");
         assert_eq!(paths[1], SONAME);
         assert_eq!(paths[2], LIBRARY);
-        assert!(paths.contains(&format!("/usr/local/lib/{SONAME}")));
-        assert!(paths.contains(&format!("/usr/lib/{LIBRARY}")));
+        assert!(paths.contains(&format!("/usr/local/lib/{SONAME}").into()));
+        assert!(paths.contains(&format!("/usr/lib/{LIBRARY}").into()));
 
-        let defaults = candidates(None);
-        assert_eq!(defaults[0], SONAME);
-        assert!(!defaults.iter().any(|path| path.contains("custom")));
+        assert_eq!(candidates(None), paths[1..]);
     }
 
     #[test]

@@ -87,7 +87,7 @@ pub(super) fn load_xclbin(api: &Api, xclbin_path: &Path) -> Result<(Arc<Owned>, 
                 .map_err(|e| FrtError::Xrt(format!("invalid device BDF `{value}`: {e}")))
         })
         .transpose()?;
-    let path = CString::new(xclbin_path.to_string_lossy().into_owned())
+    let path = CString::new(xclbin_path.as_os_str().as_encoded_bytes())
         .map_err(|e| FrtError::Xrt(format!("xclbin path: {e}")))?;
     let mut last_rc = 0;
     for index in 0..64 {
