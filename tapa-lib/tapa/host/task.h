@@ -307,7 +307,10 @@ struct top_argument {
   }
 
   static decltype(auto) software(Captured& value) {
-    if constexpr (Port::value) stream_access::begin_software(value);
+    if constexpr (Port::value)
+      stream_access::queues(
+          value, [](const auto& q) { q->reset_completion(); },
+          /*required=*/false);
     return std::forward<Captured>(value);
   }
 

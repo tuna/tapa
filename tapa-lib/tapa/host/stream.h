@@ -442,19 +442,6 @@ struct stream_use {
 using plio_ports = std::map<size_t, const frt::HostStream*>;
 
 struct stream_access {
-  // Bind only the supplied lanes. Resetting completion must neither
-  // consume a token nor require an unused handle to have a queue.
-  template <typename View>
-  static void begin_software(const View& view) {
-    if constexpr (stream_port<View>::array) {
-      if (!view.channels_) return;
-      for (uint64_t i = 0; i < View::length; ++i)
-        begin_software(view.channels_->refs[view.begin_ + i]);
-    } else if (view.queue) {
-      view.queue->reset_completion();
-    }
-  }
-
   template <typename T>
   static uint64_t drain(base_queue<T>& src, base_queue<T>& dst,
                         bool strip_eot) {
@@ -480,13 +467,19 @@ struct stream_access {
     return {task_reads, CHECK_NOTNULL(stream.queue)};
   }
 
+  // Device binding, recording and software reset all visit exactly the
+  // selected lanes. Software may leave an unused handle unconnected.
   template <typename View, typename Fn>
-  static void queues(const View& view, Fn fn) {
+  static void queues(const View& view, Fn fn, bool required = true) {
+    auto visit = [&](const auto& lane) {
+      if (required || lane.queue) fn(CHECK_NOTNULL(lane.queue));
+    };
     if constexpr (stream_port<View>::array) {
-      for (uint64_t i = 0; i < View::length; ++i)
-        fn(CHECK_NOTNULL(view.template at<View::length>(i).queue));
+      if (!View::length || (!required && !view.channels_)) return;
+      const auto& refs = CHECK_NOTNULL(view.channels_.get())->refs;
+      for (uint64_t i = 0; i < View::length; ++i) visit(refs[view.begin_ + i]);
     } else {
-      fn(CHECK_NOTNULL(view.queue));
+      visit(view);
     }
   }
 
@@ -496,19 +489,19 @@ struct stream_access {
   template <typename View>
   static View& substitute(View& view, const plio_ports& ports, size_t index) {
     using T = typename stream_port<View>::element_type;
-    auto copy = [&](const auto& lane) {
-      return std::make_shared<frt_queue<T>>(lane.queue->capacity,
+    auto copy = [&](const auto& queue) {
+      return std::make_shared<frt_queue<T>>(queue->capacity,
                                             ports.at(index++)->name, "");
     };
     if constexpr (stream_port<View>::array) {
       auto slots =
           std::make_shared<typename basic_streams<T>::channels>(View::length);
-      for (uint64_t i = 0; i < View::length; ++i)
-        slots->refs[i].queue = copy(view.template at<View::length>(i));
+      auto next = slots->refs.begin();
+      queues(view, [&](const auto& queue) { next++->queue = copy(queue); });
       view.begin_ = 0;
       view.channels_ = std::move(slots);
     } else {
-      view.queue = copy(view);
+      view.queue = copy(view.queue);
     }
     return view;
   }
