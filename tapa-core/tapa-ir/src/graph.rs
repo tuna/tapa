@@ -1236,7 +1236,7 @@ impl Task {
         })
     }
 
-    fn forwards_stream(&self, name: &str) -> bool {
+    pub(crate) fn forwards_stream(&self, name: &str) -> bool {
         self.fifos.get(name).is_none_or(|f| f.depth.is_none())
     }
 

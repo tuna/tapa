@@ -994,6 +994,34 @@ fn memory_tasks() -> Value {
 }
 
 #[test]
+fn local_queues_stop_plio_forwarding() {
+    // The Scale memory makes the host expand Stage. Its "in" FIFO
+    // shadows the unused formal fed by Load.
+    let mut tasks = memory_tasks();
+    let mut input = stream("istream", "in", 32);
+    input["aie_plio"] = json!(32);
+    tasks["Load"] = leaf(&[stream("ostream", "out", 32)], "hls");
+    tasks["Stage"] = json!({"level": "upper", "synth": "aie",
+        "ports": [typed_port("mmap", "buf", "float*", 32), scalar("n"), input],
+        "tasks": tasks["Top"]["tasks"], "fifos": {"in": {"depth": 2, "consumed_by": ["Scale", 0]}}});
+    tasks["Stage"]["tasks"]["Scale"][0]["args"]["in"] = arg("in", "istream");
+    input["aie_plio"] = json!(128);
+    tasks["Scale"]["ports"].as_array_mut().unwrap().push(input);
+    tasks["Top"]["tasks"] = json!({
+        "Load": [{"args": {"out": arg("q", "ostream")}}],
+        "Stage": [{"position": 1, "args": {"in": arg("q", "istream"), "n": arg("n", "scalar"),
+                                           "buf": arg("buf", "mmap")}}]});
+    tasks["Top"]["fifos"]["q"] = fifo(2, ("Load", 0), ("Stage", 0));
+    let g = graph(tasks);
+    g.validate().unwrap();
+    let host = host_tasks(&g).expect("independent local width and external PLIO");
+    assert!(matches!(host.as_slice(),
+        [_, HostTask::Pl { streams: sent }, _, HostTask::Aie { streams: local, .. }]
+        if sent[0].as_deref() == Some("q") && local == &[None]
+    ));
+}
+
+#[test]
 fn retained_aie_scopes_bound_kernel_and_host_vectors_separately() {
     let mut g = graph(memory_tasks());
     let partition = partition_of(&g);

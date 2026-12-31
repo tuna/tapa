@@ -560,6 +560,7 @@ impl AiePartition {
                     let next = call
                         .args
                         .iter()
+                        .filter(|(port, _)| def.forwards_stream(port))
                         .filter_map(|(port, arg)| crossing(arg).map(|plio| (port.as_str(), plio)))
                         .collect();
                     let local = local();
@@ -1161,7 +1162,7 @@ impl AiePartition {
                     if matches!(self.streams[i].kind, AieStreamKind::Plio { input, .. } if input == dir)
                     {
                         request(i, Some((child, port.as_str())))?;
-                        if def.level == TaskLevel::Upper {
+                        if def.level == TaskLevel::Upper && def.forwards_stream(port) {
                             next.insert(port.as_str(), i);
                         }
                     }
