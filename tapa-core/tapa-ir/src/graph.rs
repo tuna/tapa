@@ -9,7 +9,7 @@
 //! alphabetically, matching the sorted order `tapa analyze` writes.
 
 use std::borrow::Cow;
-use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{btree_map, hash_map, BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -541,7 +541,7 @@ impl TaskGraph {
                 let (key, def) = self.tasks.get_key_value(task)?;
                 // Only repeated lookups across declarations benefit from an index.
                 let entry = indexes.entry(key);
-                let scan = def.ports.len() <= 1 || matches!(entry, Entry::Vacant(_));
+                let scan = def.ports.len() <= 1 || matches!(entry, btree_map::Entry::Vacant(_));
                 let (ports, links) = entry.or_insert((None, None));
                 let own = declaration.take().or_else(|| {
                     if scan {
@@ -730,20 +730,33 @@ impl TaskGraph {
         Ok((tasks, forwarded))
     }
 
-    fn validate_forwarding(
-        &self,
+    fn validate_forwarding<'g>(
+        &'g self,
         owner: &str,
-        caller: &Task,
-        inputs: &BTreeMap<&str, Vec<Forwarding<'_>>>,
+        caller: &'g Task,
+        inputs: &mut HashMap<&'g String, Option<Box<[Forwarding<'g>]>>>,
     ) -> Result<(), ParseError> {
         for (child, calls) in caller.call_groups() {
             let Some(task) = self.tasks.get(child).filter(|t| !t.tasks.is_empty()) else {
                 continue;
             };
+            // Only repeated invocations need an index, whether in this
+            // group or in a second caller. Keep the first diagnostic site.
+            let entry = inputs.entry(child);
+            let repeated = calls.len() > 1 || matches!(entry, hash_map::Entry::Occupied(_));
+            let ports = entry.or_default();
+            if repeated {
+                ports.get_or_insert_with(|| {
+                    let mut seen = HashSet::new();
+                    task.forwarded_arguments()
+                        .filter(|(n, cat, ..)| seen.insert((*n, *cat)))
+                        .collect()
+                });
+            }
             for (i, call) in calls.iter().enumerate() {
                 let check = |(port, cat, target, dest): Forwarding| {
                     let problem = match call.args.get(port) {
-                        Some(arg) if cat.matches_parent_port(arg.cat) => return None,
+                        Some(arg) if cat.matches_parent_port(arg.cat) => return Ok(()),
                         Some(arg) => format!(
                             "cannot forward an incoming `{}` binding as `{}`",
                             arg.cat.as_str(),
@@ -751,19 +764,16 @@ impl TaskGraph {
                         ),
                         None => "has no incoming binding".into(),
                     };
-                    Some(ParseError::Schema {
+                    Err(ParseError::Schema {
                         path: arg_path(owner, (child, i, call), port),
                         message: format!(
                             "`{port}` bound to `{target}.{dest}` in `{child}` {problem}"
                         ),
                     })
                 };
-                let error = match inputs.get(child.as_str()) {
-                    Some(ports) => ports.iter().copied().find_map(check),
-                    None => task.forwarded_arguments().find_map(check),
-                };
-                if let Some(error) = error {
-                    return Err(error);
+                match ports {
+                    Some(ports) => ports.iter().copied().try_for_each(check)?,
+                    None => task.forwarded_arguments().try_for_each(check)?,
                 }
             }
         }
@@ -777,7 +787,7 @@ impl TaskGraph {
         mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<BTreeMap<&'g str, T>, E> {
         let mut complete = BTreeMap::new();
-        let mut inputs = BTreeMap::new();
+        let mut inputs = HashMap::new();
         let mut roots = roots.into_iter();
         let mut active = BTreeMap::new();
         let mut path: Vec<(&str, &Task, I)> = Vec::new();
@@ -785,7 +795,7 @@ impl TaskGraph {
             let name = if let Some((parent, task, children)) = path.last_mut() {
                 let Some(child) = children.next() else {
                     let result = summarize(parent, task, &complete)?;
-                    self.validate_forwarding(parent, task, &inputs)?;
+                    self.validate_forwarding(parent, task, &mut inputs)?;
                     complete.insert(*parent, result);
                     active.remove(*parent);
                     path.pop();
@@ -797,28 +807,13 @@ impl TaskGraph {
             } else {
                 return Ok(complete);
             };
+            if complete.contains_key(name) {
+                continue;
+            }
             // Invocation validation diagnoses missing definitions.
             let Some(task) = self.tasks.get(name) else {
                 continue;
             };
-            let done = complete.contains_key(name);
-            // Only repeated calls need an index. Mark them while visiting
-            // each edge. Check their bindings after checking the caller.
-            if !task.tasks.is_empty()
-                && path
-                    .last()
-                    .is_some_and(|(_, caller, ..)| done || caller.tasks[name].len() > 1)
-            {
-                inputs.entry(name).or_insert_with(|| {
-                    let mut seen = HashSet::new();
-                    task.forwarded_arguments()
-                        .filter(|(n, cat, ..)| seen.insert((*n, *cat)))
-                        .collect::<Vec<_>>()
-                });
-            }
-            if done {
-                continue;
-            }
             if let Some(start) = active.insert(name, path.len()) {
                 let parent = path.last().expect("an active task has a path").0;
                 let mut cycle: Vec<_> = path[start..].iter().map(|(name, ..)| *name).collect();
