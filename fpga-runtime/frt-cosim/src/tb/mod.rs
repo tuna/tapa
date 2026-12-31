@@ -373,8 +373,9 @@ fn bind_registers(spec: &mut KernelSpec, top: &str, shell: Option<ControlNames<'
     Ok(())
 }
 
-fn unique_binding(fresh: bool, kind: &str, key: &str) -> Result<()> {
-    fresh
+fn claim<'a>(bindings: &mut HashSet<&'a str>, kind: &str, key: &'a str) -> Result<()> {
+    bindings
+        .insert(key)
         .then_some(())
         .ok_or_else(|| CosimError::Metadata(format!("{kind} '{key}' is bound more than once")))
 }
@@ -392,12 +393,12 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
         let ArgKind::Stream { width, dir, .. } = arg.kind else {
             continue;
         };
-        unique_binding(hosts.insert(&arg.name), "host stream", &arg.name)?;
+        claim(&mut hosts, "host stream", &arg.name)?;
         if spec.mode == Mode::Hls {
             continue;
         }
         let base = arg.port.as_deref().unwrap_or(&arg.name);
-        unique_binding(ports.insert(base), "AXIS port", base)?;
+        claim(&mut ports, "AXIS port", base)?;
         let capacity = data_bytes(&arg.name, width)? * 8;
         base.clone_into(&mut name);
         for pin in axis_ports(dir == StreamDir::Out) {
@@ -541,23 +542,19 @@ fn classify_args<'a>(
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
     let (pins, mut primaries) = dut.pins(&fifos, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
-    let mut claimed = vec![false; if hls { dut.ports.len() } else { 0 }];
-    // Reuse the source index. Conditional direct inputs may have no declaration.
-    let mut implicit = HashSet::new();
-    let mut claim = |used: &mut [bool], name| match dut.ports.get_index_of(name) {
-        Some(i) => !std::mem::replace(&mut used[i], true),
-        None => implicit.insert(name),
-    };
-    let mut claim_fifo = |claimed: &mut [bool], [pin, status, transfer]: [_; 3]| {
+    // A connection owns its physical name, including a conditional direct
+    // input with no declaration in the source index.
+    let mut claimed = HashSet::new();
+    let claim_fifo = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
         // Check the selected group, so a malformed primary cannot redirect
         // the queue to a different alias. Peeks have no transfer pin.
         for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
             PinWidth::Signal(AxiWidth::Fixed(1), 0).check(dut.pin(name), dir)?;
             if !name.is_empty() {
-                claim(claimed, name);
+                claimed.insert(name);
             }
         }
-        unique_binding(claim(claimed, pin), "HLS FIFO pin", pin)
+        claim(claimed, "HLS FIFO pin", pin)
     };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
@@ -683,11 +680,7 @@ fn classify_args<'a>(
     if hls {
         // Even an inferred primary owns its pins before any optional peek.
         let suffix = tapa_protocol::ISTREAM_PORTS[0].suffix;
-        let inputs = dut
-            .ports
-            .keys()
-            .zip(&claimed)
-            .filter_map(|(pin, &used)| used.then_some(*pin)?.strip_suffix(suffix));
+        let inputs = claimed.iter().filter_map(|pin| pin.strip_suffix(suffix));
         primaries.extend(inputs.map(|base| (base, false)));
         let peek = dut.fifo_groups(&pins, &fifos, &primaries);
         for stream in &mut args.inputs {
@@ -705,9 +698,11 @@ fn classify_args<'a>(
             stream.peek = Some(pin.strip_suffix(suffix).unwrap().into());
         }
         // A reported FIFO keeps its pins even if a scalar lacks its own alias.
+        for pin in hls_handshake(native) {
+            claimed.insert(pin);
+        }
         for name in args.direct_inputs() {
-            let fresh = claim(&mut claimed, name) && !hls_handshake(native).any(|pin| pin == name);
-            unique_binding(fresh, "direct HLS pin", name)?;
+            claim(&mut claimed, "direct HLS pin", name)?;
         }
     }
     args.required_control_width = tapa_protocol::control_register_end(registers)
