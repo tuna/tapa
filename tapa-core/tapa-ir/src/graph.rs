@@ -881,14 +881,12 @@ impl<'g> PortDeclarations<'g> {
         let arguments = task.invocations().map(|(.., call)| call.args.len()).sum();
         let mut streams = HashMap::with_capacity(task.fifos.len().min(arguments));
         let mut missing = None;
-        for binding in self.bindings(owner, task) {
+        for (binding, fifo) in self.bound_arguments(owner, task) {
             let child = binding.invocation.0;
             let name = binding.port_name;
-            let key = binding.argument.name();
-            if binding.port.is_none() && key.is_some() {
+            if binding.port.is_none() && binding.argument.name().is_some() {
                 require(child)?;
             }
-            let fifo = key.and_then(|key| task.fifos.get(key));
             // A declared relay still carries its leaf's frame size.
             let end = forwarded.origin(binding);
             let port = end.map(|(_, p)| p);

@@ -401,6 +401,30 @@ fn upper_task_graph() -> TaskGraph {
 }
 
 #[test]
+fn a_local_net_and_a_forwarded_scalar_can_share_a_name() {
+    let mut g = upper_task_graph();
+    let mut mid = g.tasks["Top"].ports[0].clone();
+    mid.name = "mid".into();
+    g.tasks.get_mut("Pipe").unwrap().ports.push(mid);
+    calls_mut(&mut g, "Top", "Pipe")[0]
+        .args
+        .insert("mid".into(), Arg::named("n", Scalar));
+    calls_mut(&mut g, "Pipe", "Inc")[1]
+        .args
+        .insert("k".into(), Arg::named("mid", Scalar));
+
+    g.validate()
+        .expect("a 64-bit local net beside a 32-bit scalar");
+    let ports = PortDeclarations::of_tasks(&g.tasks);
+    let fifos = ports.fifo_bindings(&g, "Pipe", &g.tasks["Pipe"]);
+    let net = fifos["mid"];
+    assert!(net.port.is_none() && net.producer.unwrap().parent_port.is_none());
+    let partition = partition_of(&g);
+    assert!(matches!(&partition.kernels[1].ports[2].kind,
+        AiePortKind::Scalar { value: ArgSource::Name(name), .. } if name == "n"));
+}
+
+#[test]
 fn an_empty_instance_name_keeps_its_own_stream_bindings() {
     // Store calls an AI Engine sink on the private Add -> Store net.
     // Its formal a_q shadows the unrelated Load -> Add crossing.

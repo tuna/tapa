@@ -1804,9 +1804,7 @@ struct Scope<'g> {
 
 impl<'g> Scope<'g> {
     fn get(&self, key: &str) -> Option<&Binding<'g>> {
-        self.local
-            .get(key)
-            .or_else(|| argument(&self.arguments, key))
+        argument(&self.arguments, key)
     }
 }
 
@@ -1839,6 +1837,9 @@ impl<'g> Builder<'g> {
         };
         let parent = scope.task;
         if parent != self.graph.top {
+            if let Some(&stream) = scope.local.get(name).filter(|_| arg.cat.is_stream()) {
+                return Ok(stream);
+            }
             return scope.get(name).copied().ok_or_else(|| {
                 AieError(format!(
                     "`{name}` bound to `{child}.{port}` in the AI Engine task \

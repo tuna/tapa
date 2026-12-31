@@ -67,24 +67,61 @@ impl<'g> PortDeclarations<'g> {
         owner: &'a str,
         parent: &'g Task,
     ) -> impl Iterator<Item = PortBinding<'g>> + 'a {
-        parent.arguments().map(move |arg| self.binding(owner, arg))
+        self.bound_arguments(owner, parent)
+            .map(|(binding, _)| binding)
+    }
+
+    pub(crate) fn bound_arguments<'a>(
+        &'a self,
+        owner: &'a str,
+        parent: &'g Task,
+    ) -> impl Iterator<Item = (PortBinding<'g>, Option<&'g InterconnectDefinition>)> + 'a {
+        parent.arguments().map(move |arg| {
+            let fifo = arg.2.name().and_then(|name| parent.fifos.get(name));
+            (self.bind(owner, arg, fifo), fifo)
+        })
     }
 
     /// Resolve one argument from [`Task::arguments`] after selecting the
     /// connections a pass uses.
     #[must_use]
-    pub fn binding(
+    pub fn binding(&self, owner: &str, arg: (Invocation<'g>, &'g str, &'g Arg)) -> PortBinding<'g> {
+        let fifo = arg
+            .2
+            .stream_endpoint()
+            .and_then(|(name, _)| self.tasks?.get(owner)?.fifos.get(name));
+        self.bind(owner, arg, fifo)
+    }
+
+    // The physical scope decides whether storage shadows a stream port.
+    // A scalar or memory with the same spelling still uses its declaration.
+    fn bind(
         &self,
         owner: &str,
         (invocation, port_name, argument): (Invocation<'g>, &'g str, &'g Arg),
+        fifo: Option<&InterconnectDefinition>,
     ) -> PortBinding<'g> {
         PortBinding {
             invocation,
             port_name,
             argument,
             port: self.port(invocation.0, port_name),
-            parent_port: argument.name().and_then(|name| self.port(owner, name)),
+            parent_port: argument.name().and_then(|name| {
+                self.external_port(owner, name, fifo.filter(|_| argument.cat.is_stream()))
+            }),
         }
+    }
+
+    fn external_port(
+        &self,
+        owner: &str,
+        name: &str,
+        fifo: Option<&InterconnectDefinition>,
+    ) -> Option<&'g Port> {
+        if fifo.is_some_and(|f| f.depth.is_some()) {
+            return None;
+        }
+        self.port(owner, name)
     }
 
     /// Resolve all FIFOs in name order, including external streams bound
@@ -142,7 +179,7 @@ impl<'g> PortDeclarations<'g> {
     ) -> BTreeMap<&'g str, FifoBindings<'g>> {
         let fifo = |name: &str, definition| FifoBindings {
             definition,
-            port: self.port(owner, name),
+            port: self.external_port(owner, name, definition),
             producer: None,
             consumer: None,
             frame: None,
@@ -161,7 +198,7 @@ impl<'g> PortDeclarations<'g> {
                 Entry::Vacant(_) => continue,
             };
             role.select(&mut stream.producer, &mut stream.consumer)
-                .get_or_insert_with(|| self.binding(owner, arg));
+                .get_or_insert_with(|| self.bind(owner, arg, stream.definition));
         }
         fifos
     }
