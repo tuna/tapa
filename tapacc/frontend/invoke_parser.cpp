@@ -283,7 +283,6 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
                                  const clang::FunctionDecl* callee,
                                  Positions& positions, Names& names) {
   auto& ctx = caller->getASTContext();
-  const unsigned arity = invoke->getNumArgs();
   const auto* method = invoke->getMethodDecl();
   const auto* primary = method->getPrimaryTemplate();
   const auto* spec = method->getTemplateSpecializationArgs();
@@ -303,14 +302,15 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
 
   // Check the declared overload. An array forwarded through Args&&
   // also becomes an array reference after substitution.
+  auto args =
+      llvm::ArrayRef(invoke->getArgs(), invoke->getNumArgs()).drop_front();
+  if (args.empty()) return;
   const auto* overload = primary ? primary->getTemplatedDecl() : method;
-  unsigned first = 1;
-  if (arity > 1 && overload->getNumParams() > 1 &&
-      overload->getParamDecl(1)
-          ->getType()
-          .getNonReferenceType()
-          ->isArrayType()) {
-    const auto* arg = invoke->getArg(first++)->IgnoreParenImpCasts();
+  if (overload->getNumParams() > 1 && overload->getParamDecl(1)
+                                          ->getType()
+                                          .getNonReferenceType()
+                                          ->isArrayType()) {
+    const auto* arg = args.consume_front()->IgnoreParenImpCasts();
     std::optional<std::string> label;
     const auto* array = ctx.getAsConstantArrayType(arg->getType());
     if (array && !arg->isValueDependent() && !arg->HasSideEffects(ctx)) {
@@ -332,6 +332,10 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
       // Replication appends a suffix even after a leading null.
       name = std::move(*label);
     }
+  } else if (!mode && ClassifyTapaType(args.front()->getType()) ==
+                          TapaKind::kExecutable) {
+    // Only invoke(func, executable, args...) has a host override.
+    args = args.drop_front();
   }
   // Evaluate every argument before advancing any source. A temporary starts
   // at its source's initial position and advances independently.
@@ -355,52 +359,44 @@ InvokeArguments::InvokeArguments(const clang::CXXMemberCallExpr* invoke,
     }
     return start;
   };
-  // Keep pointers to the strides stable even for malformed calls.
-  ports.reserve(arity - first);
-  for (unsigned i = first; i < arity; ++i) {
-    const auto* arg = invoke->getArg(i);
+  // Allocate once for stable stride pointers. Count extra operands for
+  // the arity diagnostic, but only bind operands with a formal parameter.
+  ports.assign(args.size(), &kUnbound);
+  for (auto [arg, param, binding] :
+       llvm::zip(args, callee->parameters(), ports)) {
+    const auto type = param->getType();
+    if (arg->isValueDependent() || type->isDependentType()) continue;
     const auto kind = ClassifyTapaType(arg->getType());
-    // Only invoke(func, executable, args...) has a host override.
-    if (i == 1 && !mode && kind == TapaKind::kExecutable) continue;
-    const unsigned index = ports.size();
-    auto& binding = ports.emplace_back(&kUnbound);
-    // Count even malformed operands for the port count diagnostic.
-    if (index >= callee->getNumParams() || arg->isValueDependent()) continue;
-    const auto type = callee->getParamDecl(index)->getType();
-    if (type->isDependentType()) continue;
     const auto target = ClassifyTapaType(type);
     const bool stream = IsStreamInterface(target);
-    if (stream || kind != TapaKind::kSeq) {
-      const auto source = GetNamedSource(arg, stream ? &ctx : nullptr);
-      binding = ResolveBinding(arg, stream, caller, type, names, source);
-      if (auto* named = std::get_if<Named>(&binding);
-          named && (stream || IsMmapInterface(target))) {
-        named->compatible = CanBindChannel(ctx, kind, arg->getType(), target,
-                                           type.getNonReferenceType());
-        if (named->channels.value_or(0) && !named->indexed &&
-            !IsMmapArray(target)) {
-          const auto width = IsStreamArrayPort(target)
-                                 ? ArraySize(callee->getParamDecl(index))
-                                 : 1;
-          named->first =
-              take(named->stride, source->Declaration(),
-                   stream && !IsInputStream(target), width, named->temporary) %
-              *named->channels;
-        }
+    if (!stream && kind == TapaKind::kSeq) {
+      const auto [object, start] =
+          SequenceStart(Count() ? arg : nullptr, caller);
+      if (!start) {
+        binding = &kInvalidSequence;
+        continue;
+      }
+      auto& value = binding.emplace<Constant>(
+          Constant{ScalarType(ctx, type).Width(), {{*start}}});
+      if (object) {
+        auto& seq = value.sequences.front();
+        seq.first += static_cast<int64_t>(take(seq.stride, object));
       }
       continue;
     }
-    const auto [object, start] = SequenceStart(Count() ? arg : nullptr, caller);
-    if (!start) {
-      binding = &kInvalidSequence;
+    const auto source = GetNamedSource(arg, stream ? &ctx : nullptr);
+    binding = ResolveBinding(arg, stream, caller, type, names, source);
+    auto* named = std::get_if<Named>(&binding);
+    if (!named || (!stream && !IsMmapInterface(target))) continue;
+    named->compatible = CanBindChannel(ctx, kind, arg->getType(), target,
+                                       type.getNonReferenceType());
+    if (!named->channels.value_or(0) || named->indexed || IsMmapArray(target))
       continue;
-    }
-    auto& value = binding.emplace<Constant>(
-        Constant{ScalarType(ctx, type).Width(), {{*start}}});
-    if (object) {
-      auto& seq = value.sequences.front();
-      seq.first += static_cast<int64_t>(take(seq.stride, object));
-    }
+    const auto width = IsStreamArrayPort(target) ? ArraySize(param) : 1;
+    named->first =
+        take(named->stride, source->Declaration(),
+             stream && !IsInputStream(target), width, named->temporary) %
+        *named->channels;
   }
   // Each replica advances every shared counter by one complete set of ports.
   for (const auto& [key, use] : uses) {
