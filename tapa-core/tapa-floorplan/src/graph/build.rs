@@ -8,8 +8,8 @@ use tapa_ir::port::sanitize_array_name;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
-    global_controller_instance_name, Area, ControlChannel, EndpointRef, FifoBindings, MemoryBank,
-    PortBinding, TaskGraph,
+    global_controller_instance_name, Area, ArgCategory, ControlChannel, EndpointRef, FifoBindings,
+    MemoryBank, PortBinding, TaskGraph,
 };
 
 use crate::graph::floor_graph::{
@@ -377,49 +377,36 @@ impl FloorGraphBuilder<'_> {
             instance: instance_name.to_owned(),
             channel: ControlChannel::Launch,
         };
-        for port in self.flat.tasks[definition]
-            .ports
-            .iter()
-            .filter(|port| port.cat.is_scalar())
-        {
-            let Some(argument) = instance.args.get(&port.name) else {
-                return Err(metadata(
-                    &port.name,
-                    "child scalar port has no instance argument".into(),
-                ));
+        let formals = &self.flat.tasks[definition].ports;
+        for port in formals.iter().filter(|p| p.cat.is_scalar()) {
+            let detail = match instance.args.get(&port.name).map(|arg| arg.cat) {
+                Some(ArgCategory::Scalar) if port.width > 0 => {
+                    width = width.checked_add(port.width).ok_or_else(overflow)?;
+                    continue;
+                }
+                Some(ArgCategory::Scalar) => "scalar width must be greater than zero".into(),
+                None => "child scalar port has no instance argument".into(),
+                Some(cat) => format!(
+                    "child port is scalar but its instance argument is {}",
+                    cat.as_str()
+                ),
             };
-            if !argument.cat.is_scalar() {
-                return Err(metadata(
-                    &port.name,
-                    format!(
-                        "child port is scalar but its instance argument is {}",
-                        argument.cat.as_str()
-                    ),
-                ));
-            }
-            if port.width == 0 {
-                return Err(metadata(
-                    &port.name,
-                    "scalar width must be greater than zero".into(),
-                ));
-            }
-            width = width.checked_add(port.width).ok_or_else(overflow)?;
+            return Err(metadata(&port.name, detail));
         }
-
-        for (name, argument) in &instance.args {
-            if argument.cat.is_scalar()
-                && self
-                    .ports
-                    .port(definition, name)
-                    .is_none_or(|port| !port.cat.is_scalar())
-            {
-                return Err(metadata(
-                    name,
-                    "instance argument is scalar but child scalar port metadata is missing".into(),
-                ));
-            }
-            if argument.cat.is_mmap_like() {
+        // Declarations supply scalar widths. Each validated direct memory
+        // contributes one address, including an async bridge.
+        for (name, arg) in &instance.args {
+            if arg.cat.is_mmap_like() {
                 width = width.checked_add(64).ok_or_else(overflow)?;
+            } else if arg.cat.is_scalar() {
+                let formal = self.ports.port(definition, name);
+                if formal.is_none_or(|p| !p.cat.is_scalar()) {
+                    return Err(metadata(
+                        name,
+                        "instance argument is scalar but child scalar port metadata is missing"
+                            .into(),
+                    ));
+                }
             }
         }
         Ok(width)
