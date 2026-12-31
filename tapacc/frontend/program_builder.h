@@ -113,7 +113,11 @@ class ProgramBuilder {
   // The first sighting owns the ports and graph. A shared
   // definition has one task name, target and template binding.
   struct Function : TaskModel {
-    explicit Function(const clang::FunctionDecl* decl);
+    Function(const clang::FunctionDecl* decl, bool internal)
+        : plain_name(decl->getNameAsString()),
+          fqn(decl->getQualifiedNameAsString()),
+          is_template_spec(decl->isFunctionTemplateSpecialization()),
+          internal(internal) {}
     TranslationUnit* tu = nullptr;
     std::string loc;                               // presumed file:line:col
     std::pair<const std::string*, unsigned> site;  // Mirror file and offset.
@@ -133,7 +137,7 @@ class ProgramBuilder {
     bool shared = false;
     bool hidden = false;
     bool pattern = false;
-    bool is_template_spec = false;
+    const bool is_template_spec;
     bool selected = false;
     bool returns = false;
     bool no_exit = false;
@@ -180,11 +184,9 @@ class ProgramBuilder {
             const std::set<clang::FileID>& files, SourcePass pass, bool single);
 
     struct Binding : SourceFunction {
-      Binding(Function& task, size_t length)
-          : task(task), name_length(length) {}
+      explicit Binding(Function& task) : task(task) {}
       Function& task;
       bool changed_graph = false;
-      size_t name_length;  // Before the internal linkage suffix.
     };
     // Both stages refer to the same program-owned keys. A declaration
     // absent from the index has no task to rewrite in the second pass.

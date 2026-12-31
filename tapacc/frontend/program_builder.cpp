@@ -87,11 +87,6 @@ std::string MoverName(const std::string& task, const std::string& port,
 
 }  // namespace
 
-ProgramBuilder::Function::Function(const clang::FunctionDecl* decl)
-    : plain_name(decl->getNameAsString()),
-      fqn(decl->getQualifiedNameAsString()),
-      internal(!IsExternalFreeFunction(decl)) {}
-
 void ProgramBuilder::IndexDefinition(TuIndex& tu,
                                      const TuIndex::Binding& source) {
   const auto* def = source.decl;
@@ -116,9 +111,8 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   if (first && !owner.internal &&
       (source.chain || !def->getDescribedFunctionTemplate()))
     owner.ports = IndexPorts(def);
-  const bool specialization = def->isFunctionTemplateSpecialization();
   bool implicit = false;
-  if (specialization) {
+  if (owner.is_template_spec) {
     implicit = def->getTemplateSpecializationKind() ==
                clang::TSK_ImplicitInstantiation;
     signature = CanonicalSignature(def);
@@ -176,9 +170,6 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
   owner.readable_name = std::move(name);
   owner.signature = std::move(signature);
   owner.pattern = def->isDependentContext();
-  owner.is_template_spec = specialization;
-  owner.name = specialization ? owner.key.substr(0, source.name_length)
-                              : owner.plain_name;
   if (source.chain || owner.is_template_spec) {
     const auto* scope =
         source.chain ? def->getLexicalDeclContext() : def->getDeclContext();
@@ -186,7 +177,7 @@ void ProgramBuilder::IndexDefinition(TuIndex& tu,
             llvm::dyn_cast<clang::NamespaceDecl>(scope->getRedeclContext()))
       owner.entry_scope = ns->getQualifiedNameAsString() + "::";
   }
-  if (specialization)
+  if (owner.is_template_spec)
     if (const auto* pattern = def->getTemplateInstantiationPattern())
       owner.primary = &tu.Lookup(pattern)->task;
 }

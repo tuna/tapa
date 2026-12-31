@@ -111,12 +111,17 @@ ProgramBuilder::TuIndex::Binding* ProgramBuilder::TuIndex::Lookup(
   const auto length = key.size();
   if (internal) key += "@" + unit.file;
   auto& functions = builder_.functions_;
-  auto symbol = index_ ? functions.try_emplace(std::move(key), func).first
-                       : functions.find(key);
+  auto symbol =
+      index_ ? functions.try_emplace(std::move(key), func, internal).first
+             : functions.find(key);
   if (symbol == functions.end()) return nullptr;
   auto& [name, task] = *symbol;
-  if (task.key.empty()) task.key = name;
-  it->second = &visible.try_emplace(task.key, task, length).first->second;
+  if (task.key.empty()) {
+    task.key = name;
+    task.name =
+        task.is_template_spec ? task.key.substr(0, length) : task.plain_name;
+  }
+  it->second = &visible.try_emplace(task.key, task).first->second;
   return it->second;
 }
 
