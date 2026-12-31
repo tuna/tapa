@@ -58,24 +58,50 @@ pub(super) fn emit_post_synth_util(
         return Ok(design);
     }
     let rtl_digest = rtl_tree_digest(&rtl_dir)?;
+    let measure = |module_name: &str| -> Result<Area> {
+        let rpt_path = post_syn_rpt_path(work_dir, module_name);
+        let settings_path = rpt_path.with_extension("settings");
+        let prev_mtime = optional_mtime(&rpt_path);
+        let tcl = build_report_util_tcl(module_name, part_num);
+        let settings = report_settings(&rtl_digest, &tcl);
+        let reusable = fs::read_to_string(&settings_path).ok().filter(|saved| {
+            saved.len() > settings.len()
+                && saved.starts_with(&settings)
+                && prev_mtime
+                    .zip(sources.newest_dependency())
+                    .is_some_and(|(report, input)| report >= input)
+        });
+        if let Some(saved) = reusable {
+            let result = read_report(&rpt_path, &settings);
+            if result.is_err() {
+                fs::remove_file(&settings_path)?;
+            }
+            let (stamp, area) = result?;
+            if saved == stamp {
+                return Ok(area);
+            }
+        }
+        super::refresh_cache(&settings_path, || {
+            run_one(runner, &rtl_dir, &rpt_path, &tcl)?;
+            // A missing report sorts before any timestamp, including on a first run.
+            if optional_mtime(&rpt_path) <= prev_mtime {
+                return Err(CliError::Codegen(format!(
+                    "post-synth util: Vivado returned success but the \
+                 utilization report for `{module_name}` was not \
+                 (re)written at {}",
+                    rpt_path.display(),
+                )));
+            }
+            read_report(&rpt_path, &settings)
+        })
+    };
     let workers = resolve_worker_count(jobs, modules.len());
     let results = crate::util::run_ordered(
         modules,
         workers,
         "post-synth utilization",
         CliError::Codegen,
-        |name| {
-            measure_module(
-                runner,
-                work_dir,
-                &rtl_dir,
-                &rtl_digest,
-                &name,
-                part_num,
-                sources,
-            )
-            .map(|area| (name, area))
-        },
+        |name| measure(&name).map(|area| (name, area)),
     )?;
     // The requested top owns the measurement. Vivado may print the RTL
     // declaration's spelling instead, e.g. an escaped identifier or alias.
@@ -86,52 +112,6 @@ pub(super) fn emit_post_synth_util(
         }
     }
     Ok(design)
-}
-
-fn measure_module(
-    runner: &dyn ToolRunner,
-    work_dir: &Path,
-    rtl_dir: &Path,
-    rtl_digest: &str,
-    module_name: &str,
-    part_num: &str,
-    sources: &TaskSources,
-) -> Result<Area> {
-    let rpt_path = post_syn_rpt_path(work_dir, module_name);
-    let settings_path = rpt_path.with_extension("settings");
-    let prev_mtime = optional_mtime(&rpt_path);
-    let tcl = build_report_util_tcl(module_name, part_num);
-    let settings = report_settings(rtl_digest, &tcl);
-    let reusable = fs::read_to_string(&settings_path).ok().filter(|saved| {
-        saved.len() > settings.len()
-            && saved.starts_with(&settings)
-            && prev_mtime
-                .zip(sources.newest_dependency())
-                .is_some_and(|(report, input)| report >= input)
-    });
-    if let Some(saved) = reusable {
-        let result = read_report(&rpt_path, &settings);
-        if result.is_err() {
-            fs::remove_file(&settings_path)?;
-        }
-        let (stamp, area) = result?;
-        if saved == stamp {
-            return Ok(area);
-        }
-    }
-    super::refresh_cache(&settings_path, || {
-        run_one(runner, rtl_dir, &rpt_path, &tcl)?;
-        // A missing report sorts before any timestamp, including on a first run.
-        if optional_mtime(&rpt_path) <= prev_mtime {
-            return Err(CliError::Codegen(format!(
-                "post-synth util: Vivado returned success but the \
-                 utilization report for `{module_name}` was not \
-                 (re)written at {}",
-                rpt_path.display(),
-            )));
-        }
-        read_report(&rpt_path, &settings)
-    })
 }
 
 /// Parse and fingerprint the same bytes. A different valid report is a
