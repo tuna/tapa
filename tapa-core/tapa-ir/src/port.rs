@@ -465,12 +465,8 @@ impl Port {
         let count = self.stream_channels();
         (0..count.unwrap_or(1)).map(move |i| match count {
             None => Cow::Borrowed(self.name.as_str()),
-            Some(_) => Cow::Owned(self.indexed_stream(i)),
+            Some(_) => Cow::Owned(format!("{}[{i}]", self.name)),
         })
-    }
-
-    pub(crate) fn indexed_stream(&self, lane: u32) -> String {
-        format!("{}[{lane}]", self.name)
     }
 
     /// Whether this parameter contributes memory or ring address controls.

@@ -607,15 +607,13 @@ impl TaskGraph {
         // Valid rings have a frame on every lane. For unchecked arrays
         // with gaps, index the explicit bindings only after a miss so even
         // a last lane near u32::MAX can be reached in numeric order.
-        let mut lanes = std::cell::LazyCell::new(|| {
-            let mut lanes = HashMap::<_, Vec<_>>::new();
-            for (base, i) in top.named_arguments().filter_map(|(name, ..)| {
-                let (base, digits) = name.strip_suffix(']')?.rsplit_once('[')?;
-                Some((base, crate::port::channel_index(digits)?))
-            }) {
-                lanes.entry(base).or_default().push(i);
-            }
-            lanes
+        let lanes = std::cell::LazyCell::new(|| {
+            top.named_arguments()
+                .filter_map(|(name, ..)| {
+                    let (base, digits) = name.strip_suffix(']')?.rsplit_once('[')?;
+                    Some(((base, crate::port::channel_index(digits)?), name))
+                })
+                .collect::<BTreeMap<_, _>>()
         });
         let mut rings = Vec::new();
         for port in &top.ports {
@@ -635,14 +633,11 @@ impl TaskGraph {
                 if add(name).is_some() {
                     continue;
                 }
-                let Some(n) = port.stream_channels() else {
-                    break;
-                };
-                if let Some(indices) = lanes.get_mut(port.name.as_str()) {
-                    indices.sort_unstable();
-                    indices.dedup();
-                    for &i in indices.iter().filter(|&&i| lane < i && i < n) {
-                        add(Cow::Owned(port.indexed_stream(i)));
+                let n = port.stream_channels().unwrap_or(1);
+                if lane + 1 < n {
+                    let base = port.name.as_str();
+                    for (_, &name) in lanes.range((base, lane + 1)..(base, n)) {
+                        add(Cow::Borrowed(name));
                     }
                 }
                 break;
