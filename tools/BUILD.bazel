@@ -9,6 +9,8 @@ cargo_artifacts(
     srcs = [
         "test-tools/Cargo.lock",
         "test-tools/Cargo.toml",
+        "//tapa-core:tapa-ir-srcs",
+        "//tapa-core:tapa-protocol-srcs",
     ] + glob([
         "test-tools/src/**/*.rs",
     ]),

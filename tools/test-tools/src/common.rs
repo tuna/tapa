@@ -1,9 +1,10 @@
-use serde_json::Value as JsonValue;
+use serde::Deserialize;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use tapa_ir::{TaskGraph, TaskLevel};
 use tempfile::TempDir;
 use zip::ZipArchive;
 
@@ -43,10 +44,25 @@ pub fn workspace_path(rel: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-pub fn read_json(path: &Path) -> Result<JsonValue> {
-    let data = fs::read_to_string(path)
+/// Read the emitted graph using the compiler's port and binding rules.
+pub fn read_graph(work_dir: &Path) -> Result<TaskGraph> {
+    let path = work_dir.join(tapa_ir::work_state::FILE_NAME);
+    let data = fs::read_to_string(&path)
         .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    serde_json::from_str(&data).map_err(|error| format!("invalid JSON {}: {error}", path.display()))
+    let state: serde_json::Value = serde_json::from_str(&data)
+        .map_err(|error| format!("invalid JSON {}: {error}", path.display()))?;
+    let raw = &state["graph"];
+    let graph = TaskGraph::deserialize(raw)
+        .map_err(|error| format!("invalid graph in {}: {error}", path.display()))?;
+    graph.validate().map_err(|error| error.to_string())?;
+    // Readers default an absent FIFO map. The emitter must still write
+    // one for every upper task, even when the map is empty.
+    for (name, task) in &graph.tasks {
+        if task.level == TaskLevel::Upper && raw["tasks"][name].get("fifos").is_none() {
+            return Err(format!("task '{name}' missing 'fifos'"));
+        }
+    }
+    Ok(graph)
 }
 
 pub fn require_file(path: &Path) -> Result<()> {

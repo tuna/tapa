@@ -1201,6 +1201,12 @@ their own projects and reports directly.
 
 ### Frontend and IR conformance
 
+`//tests/apps:analyze_test` checks each sample's graph with
+`tapa_ir::TaskGraph` and verifies the rewritten source manifests.
+The saved graph must explicitly include an upper task's `fifos` map,
+even when empty. The bandwidth and GEMV kernels use portable TAPA
+integers, so the analysis test can run both without vendor headers.
+
 Compare [frontend output](https://github.com/tuna/tapa/blob/main/tapacc/frontend/program_builder.cpp)
 with [graph bindings](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-ir/src/bindings.rs)
 when changing a schema field or invocation. `tapacc` tracks one port

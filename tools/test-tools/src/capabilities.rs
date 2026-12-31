@@ -5,14 +5,13 @@
 //! fails the test with the manifest naming the contract that broke.
 
 use serde::Deserialize;
-use serde_json::{Map, Value as JsonValue};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use tempfile::TempDir;
 
-use crate::common::{read_json, require_file, run_analyze, workspace_path, Result, VADD_TASKS};
+use crate::common::{read_graph, require_file, run_analyze, workspace_path, Result, VADD_TASKS};
 
 /// Manifest location, relative to the workspace root.
 const MANIFEST: &str = "tests/functional/multi-file/testdata/capabilities.json";
@@ -143,8 +142,7 @@ fn probe_sanity_vadd_analyze(env: &Env) -> Result<ProbeOutcome> {
         AnalyzeOutcome::Failure(reason) => Ok(ProbeOutcome::Fail(reason)),
         AnalyzeOutcome::Success { work_dir } => {
             let graph = read_graph(work_dir.path())?;
-            let mut actual = task_names(&graph)?;
-            actual.sort_unstable();
+            let actual: Vec<_> = graph.tasks.keys().map(String::as_str).collect();
             let mut expected = VADD_TASKS.to_vec();
             expected.sort_unstable();
             if actual == expected {
@@ -167,7 +165,7 @@ fn probe_multi_tu_analyze(env: &Env) -> Result<ProbeOutcome> {
         AnalyzeOutcome::Success { work_dir } => work_dir,
     };
     let graph = read_graph(work_dir.path())?;
-    let tasks = tasks_object(&graph)?;
+    let tasks = &graph.tasks;
     for name in ["MultiFileTop", "Produce", "Consume"] {
         if !tasks.contains_key(name) {
             let found: Vec<&String> = tasks.keys().collect();
@@ -178,7 +176,7 @@ fn probe_multi_tu_analyze(env: &Env) -> Result<ProbeOutcome> {
     }
     let readable: Vec<&str> = tasks
         .values()
-        .filter_map(|task| task.get("readable_name").and_then(JsonValue::as_str))
+        .map(|task| task.readable_name.as_str())
         .collect();
     if readable.contains(&"Combine<float>") {
         Ok(ProbeOutcome::Pass)
@@ -198,14 +196,12 @@ fn probe_macro_invoke_seen(env: &Env) -> Result<ProbeOutcome> {
         AnalyzeOutcome::Success { work_dir } => work_dir,
     };
     let graph = read_graph(work_dir.path())?;
-    let top = tasks_object(&graph)?
+    let top = graph
+        .tasks
         .get("MultiFileTop")
         .ok_or_else(|| "graph has no task 'MultiFileTop'".to_string())?;
-    let instances = top
-        .get("tasks")
-        .and_then(JsonValue::as_object)
-        .ok_or_else(|| "MultiFileTop missing object 'tasks' (instances)".to_string())?;
-    match instances.get("Consume").and_then(JsonValue::as_array) {
+    let instances = &top.tasks;
+    match instances.get("Consume") {
         Some(found) if !found.is_empty() => Ok(ProbeOutcome::Pass),
         _ => {
             let found: Vec<&String> = instances.keys().collect();
@@ -356,25 +352,13 @@ fn one_line_reason(output: &Output) -> String {
 /// text out of `tapa.json` into the rewritten tree; each task's `srcs`
 /// manifest names the files under `<work_dir>/rewritten/`.
 fn per_task_hls_texts(work_dir: &Path) -> Result<Vec<(String, String)>> {
-    let state = read_json(&work_dir.join("tapa.json"))?;
-    let tasks = state
-        .get("graph")
-        .and_then(|graph| graph.get("tasks"))
-        .and_then(JsonValue::as_object)
-        .ok_or_else(|| "tapa.json missing graph.tasks".to_string())?;
+    let graph = read_graph(work_dir)?;
     let mut texts = Vec::new();
-    for (name, task) in tasks {
-        let srcs = task
-            .get("srcs")
-            .and_then(JsonValue::as_array)
-            .ok_or_else(|| format!("task '{name}' missing array 'srcs'"))?;
-        if srcs.is_empty() {
+    for (name, task) in graph.tasks {
+        if task.srcs.is_empty() {
             return Err(format!("task '{name}' has empty srcs"));
         }
-        for src in srcs {
-            let src = src
-                .as_str()
-                .ok_or_else(|| format!("task '{name}': srcs entries must be strings, got {src}"))?;
+        for src in &task.srcs {
             let text = std::fs::read_to_string(work_dir.join("rewritten").join(src))
                 .map_err(|e| format!("task '{name}': cannot read rewritten src '{src}': {e}"))?;
             if text.is_empty() {
@@ -384,23 +368,4 @@ fn per_task_hls_texts(work_dir: &Path) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(texts)
-}
-
-fn read_graph(work_dir: &Path) -> Result<JsonValue> {
-    let mut state = read_json(&work_dir.join("tapa.json"))?;
-    state
-        .get_mut("graph")
-        .map(JsonValue::take)
-        .ok_or_else(|| "tapa.json missing 'graph'".to_string())
-}
-
-fn tasks_object(graph: &JsonValue) -> Result<&Map<String, JsonValue>> {
-    graph
-        .get("tasks")
-        .and_then(JsonValue::as_object)
-        .ok_or_else(|| "tapa.json graph missing object 'tasks'".to_string())
-}
-
-fn task_names(graph: &JsonValue) -> Result<Vec<String>> {
-    Ok(tasks_object(graph)?.keys().cloned().collect())
 }

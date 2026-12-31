@@ -7,6 +7,7 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+tapa-ir = { path = "../../tapa-core/tapa-ir" }
 tar = "0.4"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
