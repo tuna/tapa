@@ -1,15 +1,13 @@
-//! `mf-capabilities`: end-to-end contract test for the multi-file
-//! frontend. `tests/functional/multi-file/testdata/capabilities.json` names one
-//! probe per entry; every probe drives `tapa analyze` (the multi-file
-//! app, plus a vadd positive control) and must pass, so a regression
-//! fails the test with the manifest naming the contract that broke.
+//! Run each frontend application once. The manifest names the independent
+//! properties to check on its graph and its rewritten translation units.
 
 use serde::Deserialize;
+use std::cell::LazyCell;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Output;
-use tempfile::TempDir;
+use tapa_ir::TaskGraph;
 
 use crate::common::{read_graph, require_file, run_analyze, workspace_path, Result, VADD_TASKS};
 
@@ -35,43 +33,20 @@ struct Entry {
     note: String,
 }
 
-/// What the current pipeline actually did with a capability.
-enum ProbeOutcome {
-    Pass,
-    Fail(String),
+struct Analysis {
+    graph: TaskGraph,
+    // Manifest order matters when a task compiles more than one unit.
+    texts: Vec<(String, String)>,
 }
 
-/// Shared probe context: the tools to drive.
-struct Env<'a> {
-    tapa: &'a Path,
-    tapa_lib: &'a Path,
+/// A compiler failure belongs in each affected row. A harness error
+/// (e.g. a missing input or unreadable output) aborts the test.
+enum AnalyzeOutcome {
+    Success(Analysis),
+    Failure(String),
 }
 
-impl Env<'_> {
-    /// The flag putting `tapa_lib` on the compiler's include path. It rides
-    /// `-isystem`, the same class of entry production `tapa analyze` adds
-    /// through `get_tapacc_cflags`: tapa-lib is vendor support, not user
-    /// code the mirror owns.
-    fn tapa_lib_flag(&self) -> String {
-        format!("-isystem{}", self.tapa_lib.display())
-    }
-}
-
-/// A named probe: runs one capability check against the current
-/// pipeline and reports what actually happened.
-type Probe = fn(&Env) -> Result<ProbeOutcome>;
-
-const PROBES: &[(&str, Probe)] = &[
-    ("sanity_vadd_analyze", probe_sanity_vadd_analyze),
-    ("multi_tu_analyze", probe_multi_tu_analyze),
-    ("macro_invoke_seen", probe_macro_invoke_seen),
-    (
-        "synthesis_branch_preserved",
-        probe_synthesis_branch_preserved,
-    ),
-    ("header_not_inlined", probe_header_not_inlined),
-    ("line_directive_present", probe_line_directive_present),
-];
+type Probe = fn(&Analysis) -> Result<()>;
 
 pub fn mf_capabilities() -> Result<()> {
     let manifest: Manifest = serde_json::from_str(
@@ -80,31 +55,49 @@ pub fn mf_capabilities() -> Result<()> {
     )
     .map_err(|error| format!("invalid manifest {MANIFEST}: {error}"))?;
 
-    let tapa = workspace_path("tapa-core/tapa");
-    let tapa_lib = workspace_path("tapa-lib");
-    let mut rows = Vec::new();
-    for entry in &manifest.capabilities {
-        let probe = PROBES
-            .iter()
-            .find(|(name, _)| *name == entry.name)
-            .map(|(_, probe)| *probe)
-            .ok_or_else(|| format!("unknown capability '{}' in {MANIFEST}", entry.name))?;
-        let env = Env {
-            tapa: &tapa,
-            tapa_lib: &tapa_lib,
-        };
-        let actual = probe(&env)?;
-        rows.push((entry, actual));
-    }
+    let vadd = LazyCell::new(|| {
+        let source = workspace_path(VADD_SOURCE);
+        let dir = source
+            .parent()
+            .ok_or_else(|| format!("source has no parent: {}", source.display()))?;
+        let include = format!("-I{}", dir.display());
+        tapa_analyze("VecAdd", &[source], include)
+    });
+    let multi = LazyCell::new(|| {
+        let sources = [workspace_path(APP_A), workspace_path(APP_B)];
+        let include = format!("-I{}", workspace_path(APP_EXT_INCLUDE).display());
+        tapa_analyze("MultiFileTop", &sources, include)
+    });
 
-    print_table(&rows);
-
+    let mut table = String::new();
+    writeln!(table, "{:<27} {:<7} note", "capability", "actual")
+        .expect("write to String cannot fail");
     let mut failures = Vec::new();
-    for (entry, actual) in &rows {
-        if let ProbeOutcome::Fail(reason) = actual {
-            failures.push(format!("  {}: {reason}", entry.name));
-        }
+    for entry in &manifest.capabilities {
+        let (run, probe): (&Result<AnalyzeOutcome>, Probe) = match entry.name.as_str() {
+            "sanity_vadd_analyze" => (&vadd, sanity_vadd_analyze),
+            "multi_tu_analyze" => (&multi, multi_tu_analyze),
+            "macro_invoke_seen" => (&multi, macro_invoke_seen),
+            "synthesis_branch_preserved" => (&multi, synthesis_branch_preserved),
+            "header_not_inlined" => (&multi, header_not_inlined),
+            "line_directive_present" => (&multi, line_directive_present),
+            name => return Err(format!("unknown capability '{name}' in {MANIFEST}")),
+        };
+        let result = match run.as_ref().map_err(Clone::clone)? {
+            AnalyzeOutcome::Success(app) => probe(app),
+            AnalyzeOutcome::Failure(reason) => Err(reason.clone()),
+        };
+        let actual = match result {
+            Ok(()) => "pass".to_string(),
+            Err(reason) => {
+                failures.push(format!("  {}: {reason}", entry.name));
+                format!("fail ({reason})")
+            }
+        };
+        writeln!(table, "{:<27} {:<7} {}", entry.name, actual, entry.note)
+            .expect("write to String cannot fail");
     }
+    println!("{table}");
     if failures.is_empty() {
         return Ok(());
     }
@@ -114,216 +107,129 @@ pub fn mf_capabilities() -> Result<()> {
     ))
 }
 
-fn print_table(rows: &[(&Entry, ProbeOutcome)]) {
-    let mut table = String::new();
-    writeln!(table, "{:<27} {:<7} note", "capability", "actual")
-        .expect("write to String cannot fail");
-    for (entry, actual) in rows {
-        let actual = match actual {
-            ProbeOutcome::Pass => "pass".to_string(),
-            ProbeOutcome::Fail(reason) => format!("fail ({reason})"),
-        };
-        writeln!(table, "{:<27} {:<7} {}", entry.name, actual, entry.note)
-            .expect("write to String cannot fail");
+fn sanity_vadd_analyze(app: &Analysis) -> Result<()> {
+    let actual: Vec<_> = app.graph.tasks.keys().map(String::as_str).collect();
+    let mut expected = VADD_TASKS.to_vec();
+    expected.sort_unstable();
+    if actual != expected {
+        return Err(format!("tasks are {actual:?}, expected {expected:?}"));
     }
-    println!("{table}");
+    Ok(())
 }
 
-/// `sanity_vadd_analyze` (positive control): single-TU analyze of
-/// tests/apps/vadd succeeds and yields exactly the four vadd tasks;
-/// proves the harness can detect a pass.
-fn probe_sanity_vadd_analyze(env: &Env) -> Result<ProbeOutcome> {
-    let source = workspace_path(VADD_SOURCE);
-    let source_dir = source
-        .parent()
-        .ok_or_else(|| format!("source has no parent: {}", source.display()))?;
-    let cflags = [format!("-I{}", source_dir.display()), env.tapa_lib_flag()];
-    match tapa_analyze(env, "VecAdd", &[source], &cflags)? {
-        AnalyzeOutcome::Failure(reason) => Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => {
-            let graph = read_graph(work_dir.path())?;
-            let actual: Vec<_> = graph.tasks.keys().map(String::as_str).collect();
-            let mut expected = VADD_TASKS.to_vec();
-            expected.sort_unstable();
-            if actual == expected {
-                Ok(ProbeOutcome::Pass)
-            } else {
-                Ok(ProbeOutcome::Fail(format!(
-                    "tasks are {actual:?}, expected {expected:?}"
-                )))
-            }
-        }
-    }
-}
-
-/// `multi_tu_analyze`: the app's two-TU analyze succeeds and the graph
-/// contains `MultiFileTop`, `Produce`, `Consume`, and a task whose
-/// `readable_name` is "Combine<float>".
-fn probe_multi_tu_analyze(env: &Env) -> Result<ProbeOutcome> {
-    let work_dir = match analyze_multi_file(env)? {
-        AnalyzeOutcome::Failure(reason) => return Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => work_dir,
-    };
-    let graph = read_graph(work_dir.path())?;
-    let tasks = &graph.tasks;
+fn multi_tu_analyze(app: &Analysis) -> Result<()> {
+    let tasks = &app.graph.tasks;
     for name in ["MultiFileTop", "Produce", "Consume"] {
         if !tasks.contains_key(name) {
-            let found: Vec<&String> = tasks.keys().collect();
-            return Ok(ProbeOutcome::Fail(format!(
+            let found: Vec<_> = tasks.keys().collect();
+            return Err(format!(
                 "task '{name}' missing from the graph; found {found:?}"
-            )));
+            ));
         }
     }
-    let readable: Vec<&str> = tasks
+    let readable: Vec<_> = tasks
         .values()
         .map(|task| task.readable_name.as_str())
         .collect();
-    if readable.contains(&"Combine<float>") {
-        Ok(ProbeOutcome::Pass)
-    } else {
-        Ok(ProbeOutcome::Fail(format!(
+    if !readable.contains(&"Combine<float>") {
+        return Err(format!(
             "no task with readable_name 'Combine<float>'; readable names: {readable:?}"
-        )))
+        ));
     }
+    Ok(())
 }
 
-/// `macro_invoke_seen`: two-TU analyze succeeds AND `MultiFileTop`'s
-/// instances include `Consume` (the invoke wrapped in the
-/// `INVOKE_CONSUME` macro is in the graph).
-fn probe_macro_invoke_seen(env: &Env) -> Result<ProbeOutcome> {
-    let work_dir = match analyze_multi_file(env)? {
-        AnalyzeOutcome::Failure(reason) => return Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => work_dir,
-    };
-    let graph = read_graph(work_dir.path())?;
-    let top = graph
+fn macro_invoke_seen(app: &Analysis) -> Result<()> {
+    let top = app
+        .graph
         .tasks
         .get("MultiFileTop")
         .ok_or_else(|| "graph has no task 'MultiFileTop'".to_string())?;
-    let instances = &top.tasks;
-    match instances.get("Consume") {
-        Some(found) if !found.is_empty() => Ok(ProbeOutcome::Pass),
-        _ => {
-            let found: Vec<&String> = instances.keys().collect();
-            Ok(ProbeOutcome::Fail(format!(
-                "MultiFileTop does not instantiate Consume; instances: {found:?}"
-            )))
-        }
+    if top.tasks.get("Consume").is_none_or(Vec::is_empty) {
+        let found: Vec<_> = top.tasks.keys().collect();
+        return Err(format!(
+            "MultiFileTop does not instantiate Consume; instances: {found:?}"
+        ));
     }
+    Ok(())
 }
 
-/// `synthesis_branch_preserved`: two-TU analyze succeeds AND `Produce`'s
-/// per-task HLS text contains BOTH `kLanes = 4` and `kLanes = 1` (the
-/// `#ifdef __SYNTHESIS__` arms survive for the downstream consumer).
-fn probe_synthesis_branch_preserved(env: &Env) -> Result<ProbeOutcome> {
-    let work_dir = match analyze_multi_file(env)? {
-        AnalyzeOutcome::Failure(reason) => return Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => work_dir,
-    };
-    let texts = per_task_hls_texts(work_dir.path())?;
-    let Some(code) = texts
+fn synthesis_branch_preserved(app: &Analysis) -> Result<()> {
+    let (_, code) = app
+        .texts
         .iter()
         .find(|(name, _)| name == "Produce")
-        .map(|(_, code)| code)
-    else {
-        return Ok(ProbeOutcome::Fail("no task named 'Produce'".to_string()));
-    };
-    let mut missing = Vec::new();
-    if !code.contains("kLanes = 4") {
-        missing.push("`kLanes = 4`");
-    }
-    if !code.contains("kLanes = 1") {
-        missing.push("`kLanes = 1`");
-    }
-    if missing.is_empty() {
-        Ok(ProbeOutcome::Pass)
-    } else {
-        Ok(ProbeOutcome::Fail(format!(
+        .ok_or_else(|| "no task named 'Produce'".to_string())?;
+    let missing: Vec<_> = ["kLanes = 4", "kLanes = 1"]
+        .into_iter()
+        .filter(|arm| !code.contains(arm))
+        .map(|arm| format!("`{arm}`"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
             "Produce's HLS text lacks {} (an #ifdef arm was baked in)",
             missing.join(" and ")
-        )))
+        ));
     }
+    Ok(())
 }
 
-/// `header_not_inlined`: two-TU analyze succeeds AND no task's HLS text
-/// contains `a_q.read() + b_q.read()` (the template task body from
-/// multi-file.h must live in a header, not be inlined into every task's
-/// source).
-fn probe_header_not_inlined(env: &Env) -> Result<ProbeOutcome> {
-    let work_dir = match analyze_multi_file(env)? {
-        AnalyzeOutcome::Failure(reason) => return Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => work_dir,
-    };
-    let texts = per_task_hls_texts(work_dir.path())?;
-    match texts
+fn header_not_inlined(app: &Analysis) -> Result<()> {
+    if let Some((name, _)) = app
+        .texts
         .iter()
         .find(|(_, code)| code.contains("a_q.read() + b_q.read()"))
     {
-        Some((name, _)) => Ok(ProbeOutcome::Fail(format!(
+        return Err(format!(
             "Combine body from multi-file.h is inlined into task '{name}'"
-        ))),
-        None => Ok(ProbeOutcome::Pass),
+        ));
     }
+    Ok(())
 }
 
-/// `line_directive_present`: two-TU analyze succeeds AND some task's
-/// HLS text contains a `#line` directive (natural line alignment /
-/// re-snap).
-fn probe_line_directive_present(env: &Env) -> Result<ProbeOutcome> {
-    let work_dir = match analyze_multi_file(env)? {
-        AnalyzeOutcome::Failure(reason) => return Ok(ProbeOutcome::Fail(reason)),
-        AnalyzeOutcome::Success { work_dir } => work_dir,
-    };
-    let texts = per_task_hls_texts(work_dir.path())?;
-    let has_line_directive = texts.iter().any(|(_, code)| {
+fn line_directive_present(app: &Analysis) -> Result<()> {
+    if app.texts.iter().any(|(_, code)| {
         code.lines()
             .any(|line| line.trim_start().starts_with("#line"))
-    });
-    if has_line_directive {
-        Ok(ProbeOutcome::Pass)
+    }) {
+        Ok(())
     } else {
-        Ok(ProbeOutcome::Fail(
-            "no '#line' directive in any task's HLS text".to_string(),
-        ))
+        Err("no '#line' directive in any task's HLS text".to_string())
     }
 }
 
-/// Analyze the multi-file app with both translation units, mirroring how
-/// `analyze-smoke` invokes `tapa` (see `run_analyze_app` in analyze.rs).
-fn analyze_multi_file(env: &Env) -> Result<AnalyzeOutcome> {
-    let inputs = [workspace_path(APP_A), workspace_path(APP_B)];
-    let cflags = [
-        format!("-I{}", workspace_path(APP_EXT_INCLUDE).display()),
-        env.tapa_lib_flag(),
-    ];
-    tapa_analyze(env, "MultiFileTop", &inputs, &cflags)
-}
-
-/// Outcome of one `tapa analyze` run. `Failure` carries a one-line reason.
-enum AnalyzeOutcome {
-    Success { work_dir: TempDir },
-    Failure(String),
-}
-
-/// Run `tapa analyze` in a fresh temp work dir. A non-zero exit is a
-/// probe failure (one-line reason), while harness problems (missing tools
-/// or inputs, a successful run without `tapa.json`) are fatal errors.
-fn tapa_analyze(
-    env: &Env,
-    top: &str,
-    inputs: &[PathBuf],
-    cflags: &[String],
-) -> Result<AnalyzeOutcome> {
-    require_file(env.tapa)?;
+fn tapa_analyze(top: &str, inputs: &[PathBuf], include: String) -> Result<AnalyzeOutcome> {
+    let tapa = workspace_path("tapa-core/tapa");
+    require_file(&tapa)?;
     for input in inputs {
         require_file(input)?;
     }
-    let (work_dir, output) = run_analyze(env.tapa, "tapa-capabilities-", top, inputs, cflags)?;
+    // The mirror treats tapa-lib as vendor support, outside the user's tree.
+    let flags = [
+        include,
+        format!("-isystem{}", workspace_path("tapa-lib").display()),
+    ];
+    let (work_dir, output) = run_analyze(&tapa, "tapa-capabilities-", top, inputs, &flags)?;
     if !output.status.success() {
         return Ok(AnalyzeOutcome::Failure(one_line_reason(&output)));
     }
-    require_file(&work_dir.path().join("tapa.json"))?;
-    Ok(AnalyzeOutcome::Success { work_dir })
+    let graph = read_graph(work_dir.path())?;
+    let rewritten = work_dir.path().join("rewritten");
+    let mut texts = Vec::new();
+    for (name, task) in &graph.tasks {
+        if task.srcs.is_empty() {
+            return Err(format!("task '{name}' has empty srcs"));
+        }
+        for src in &task.srcs {
+            let text = fs::read_to_string(rewritten.join(src))
+                .map_err(|e| format!("task '{name}': cannot read rewritten src '{src}': {e}"))?;
+            if text.is_empty() {
+                return Err(format!("task '{name}': rewritten src '{src}' is empty"));
+            }
+            texts.push((name.clone(), text));
+        }
+    }
+    Ok(AnalyzeOutcome::Success(Analysis { graph, texts }))
 }
 
 /// One line naming why `tapa analyze` failed: the first line containing
@@ -346,26 +252,4 @@ fn one_line_reason(output: &Output) -> String {
         }
     }
     first.unwrap_or_else(|| format!("exit status {}", output.status))
-}
-
-/// Per-task HLS source text: `(task name, source)`. Schema v3 moved the
-/// text out of `tapa.json` into the rewritten tree; each task's `srcs`
-/// manifest names the files under `<work_dir>/rewritten/`.
-fn per_task_hls_texts(work_dir: &Path) -> Result<Vec<(String, String)>> {
-    let graph = read_graph(work_dir)?;
-    let mut texts = Vec::new();
-    for (name, task) in graph.tasks {
-        if task.srcs.is_empty() {
-            return Err(format!("task '{name}' has empty srcs"));
-        }
-        for src in &task.srcs {
-            let text = std::fs::read_to_string(work_dir.join("rewritten").join(src))
-                .map_err(|e| format!("task '{name}': cannot read rewritten src '{src}': {e}"))?;
-            if text.is_empty() {
-                return Err(format!("task '{name}': rewritten src '{src}' is empty"));
-            }
-            texts.push((name.clone(), text));
-        }
-    }
-    Ok(texts)
 }

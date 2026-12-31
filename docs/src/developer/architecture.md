@@ -1206,6 +1206,9 @@ their own projects and reports directly.
 The saved graph must explicitly include an upper task's `fifos` map,
 even when empty. The bandwidth and GEMV kernels use portable TAPA
 integers, so the analysis test can run both without vendor headers.
+The multi-file capability tests share one analysis of the two input
+translation units. A separate single-file vector addition checks that
+the frontend produces the expected four tasks.
 
 Compare [frontend output](https://github.com/tuna/tapa/blob/main/tapacc/frontend/program_builder.cpp)
 with [graph bindings](https://github.com/tuna/tapa/blob/main/tapa-core/tapa-ir/src/bindings.rs)
