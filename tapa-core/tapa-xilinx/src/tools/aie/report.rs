@@ -190,16 +190,9 @@ struct BlockType {
 struct BlockInstance {
     block_type: Box<str>,
     logical_name: Option<Box<str>>,
-    // The block type determines whether this describes a PLIO.
-    #[serde(default, deserialize_with = "read_width")]
-    data_width: Option<serde_json::Result<u32>>,
+    // The block type determines whether dataWidth describes a PLIO.
+    data_width: Option<serde_json::Value>,
     fabric: Option<Box<str>>,
-}
-
-fn read_width<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> std::result::Result<Option<serde_json::Result<u32>>, D::Error> {
-    Ok(Option::<serde_json::Value>::deserialize(de)?.map(serde_json::from_value))
 }
 
 #[derive(Deserialize)]
@@ -300,6 +293,7 @@ fn parse_compiler(
                     direction,
                     width_bits: instance
                         .data_width
+                        .map(serde_json::from_value)
                         .transpose()
                         .map_err(|_| format!("PLIO `{name}` has an invalid dataWidth"))?,
                 };
