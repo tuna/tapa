@@ -90,6 +90,10 @@ impl ArgSpec {
         }
     }
 
+    pub(crate) fn stream_port(&self) -> &str {
+        self.port.as_deref().unwrap_or(&self.name)
+    }
+
     pub(crate) fn memory_port(&self, base: &str) -> Cow<'_, str> {
         self.port.as_deref().map_or_else(
             || format!("{}{}", tapa_protocol::M_AXI_PREFIX, base).into(),
@@ -245,23 +249,16 @@ impl KernelSpec {
         // still uses the original HLS controls.
         let n = self.args.len();
         let first = n.checked_sub(self.rings.len() * 3).unwrap_or(n);
-        let (users, controls) = self.args.split_at(first);
+        let pins = self.args.iter().take(first).map(|arg| match arg.kind {
+            ArgKind::Mmap { .. } => Cow::Owned(names.offset(&arg.name)),
+            ArgKind::Scalar { .. } | ArgKind::Stream { .. } => Cow::Borrowed(arg.name.as_str()),
+        });
         let registers = self
             .rings
             .iter()
             .flat_map(|ring| names.ring_registers(&ring.port))
             .map(|reg| Cow::Owned(reg.name));
-        users
-            .iter()
-            .map(|arg| {
-                let pin = if matches!(arg.kind, ArgKind::Mmap { .. }) {
-                    Cow::Owned(names.offset(&arg.name))
-                } else {
-                    Cow::Borrowed(arg.name.as_str())
-                };
-                (arg, pin)
-            })
-            .chain(controls.iter().zip(registers))
+        self.args.iter().zip(pins.chain(registers))
     }
 
     fn apply_state(&mut self, state: WorkState) -> Result<()> {

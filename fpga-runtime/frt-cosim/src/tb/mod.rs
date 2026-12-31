@@ -204,7 +204,7 @@ impl<'src> Dut<'src> {
                 return group(names.pin_group(peek)?);
             }
             if !peek {
-                let base = arg.port.as_deref().unwrap_or(&arg.name);
+                let base = arg.stream_port();
                 // A partial primary cannot silently redirect a host queue.
                 let exact = [pins.fifo(base), data.suffix].concat();
                 if self.ports.contains_key(exact.as_str()) {
@@ -263,8 +263,7 @@ impl<'src> Dut<'src> {
                 let ArgKind::Stream { dir, .. } = &arg.kind else {
                     return None;
                 };
-                let name = arg.port.as_deref().unwrap_or(&arg.name);
-                Some(((name, *dir == StreamDir::Out), order))
+                Some(((arg.stream_port(), *dir == StreamDir::Out), order))
             })
             .collect();
         let pins = HlsPins::with_fifos(
@@ -397,7 +396,7 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
         if spec.mode == Mode::Hls {
             continue;
         }
-        let base = arg.port.as_deref().unwrap_or(&arg.name);
+        let base = arg.stream_port();
         claim(&mut ports, "AXIS port", base)?;
         let capacity = data_bytes(&arg.name, width)? * 8;
         base.clone_into(&mut name);
@@ -646,7 +645,7 @@ fn classify_args<'a>(
             }
             ArgKind::Stream { width, dir, .. } => {
                 let writes = *dir == StreamDir::Out;
-                let base = arg.port.as_deref().unwrap_or(&arg.name);
+                let base = arg.stream_port();
                 let width_bytes = data_bytes(&arg.name, *width)?;
                 let (base, payload_width_bits) = if hls {
                     let suffix = tapa_protocol::stream_ports(writes)[0].suffix;
