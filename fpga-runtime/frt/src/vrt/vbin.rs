@@ -213,6 +213,7 @@ mod tests {
     use super::{
         bind_scalar, buffer_target, parse_system_map, ArgKind, MemoryTarget, Platform, Vbin,
     };
+    use crate::checks::expect_error;
     use crate::vrt::tests::vbin_bytes;
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write;
@@ -295,10 +296,10 @@ mod tests {
             buffer_target(&kernel, 2).unwrap(),
             (MemoryTarget::HbmVnoc, 0)
         );
-        assert!(buffer_target(&kernel, 1)
-            .expect_err("only binding the disconnected port should fail")
-            .to_string()
-            .contains("no memory connection for port `missing`"));
+        expect_error(
+            buffer_target(&kernel, 1),
+            &["no memory connection for port `missing`"],
+        );
     }
 
     #[test]
@@ -306,15 +307,9 @@ mod tests {
         let second_kernel =
             "<Kernel><Name>other</Name><BaseAddress>0</BaseAddress><Range>0x1000</Range></Kernel>";
         let xml = VADD_MAP.replace("</SystemMap>", &format!("{second_kernel}</SystemMap>"));
-        assert!(parse_system_map(&xml)
-            .expect_err("two kernels")
-            .to_string()
-            .contains("duplicate field `Kernel`"));
+        expect_error(parse_system_map(&xml), &["duplicate field `Kernel`"]);
         let xml = VADD_MAP.replace("target=\"HBM0\"", "target=\"HOST\"");
-        assert!(parse_system_map(&xml)
-            .expect_err("HOST is not a device allocation")
-            .to_string()
-            .contains("unsupported memory target"));
+        expect_error(parse_system_map(&xml), &["unsupported memory target"]);
     }
 
     #[test]
@@ -333,10 +328,7 @@ mod tests {
         );
 
         let xml = VADD_MAP.replace("<Platform>", "<ShellType>bogus</ShellType><Platform>");
-        assert!(parse_system_map(&xml)
-            .expect_err("unknown shell")
-            .to_string()
-            .contains("cannot parse system_map.xml"));
+        expect_error(parse_system_map(&xml), &["cannot parse system_map.xml"]);
     }
 
     #[test]
@@ -345,8 +337,7 @@ mod tests {
             let temp = tempfile::tempdir().expect("temp dir");
             let path = temp.path().join("unsafe.vbin");
             archive(&path, VADD_MAP, false, Some((member, b"bad")));
-            let error = Vbin::open(&path).expect_err("unsafe path must fail");
-            assert!(error.to_string().contains(expected), "{error}");
+            expect_error(Vbin::open(&path), &[expected]);
             assert!(!temp.path().join("escape").exists());
         }
     }
@@ -361,10 +352,10 @@ mod tests {
             bind_scalar(&mut kernel, 2, &[0xff; 8][..bytes]).expect("value fits");
             let mask = u64::MAX >> (64 - kernel.args[2].bits);
             assert_eq!(kernel.args[2].kind, ArgKind::Scalar(Some(mask)));
-            assert!(bind_scalar(&mut kernel, 2, &[1; 9][..=bytes])
-                .expect_err("wide scalar")
-                .to_string()
-                .contains("does not fit"));
+            expect_error(
+                bind_scalar(&mut kernel, 2, &[1; 9][..=bytes]),
+                &["does not fit"],
+            );
         }
     }
 
@@ -372,10 +363,7 @@ mod tests {
     fn writable_words_cannot_alias_each_other_or_start() {
         for offset in ["0", "0x14", "0x1c"] {
             let xml = VADD_MAP.replace(r#"offset="0x20""#, &format!(r#"offset="{offset}""#));
-            assert!(parse_system_map(&xml)
-                .expect_err("conflicting register")
-                .to_string()
-                .contains("overlaps"));
+            expect_error(parse_system_map(&xml), &["overlaps"]);
         }
         let kernel = parse_system_map(VADD_MAP).expect("distinct words").kernel;
         kernel
@@ -390,10 +378,7 @@ mod tests {
             ("0x20200000000", "0xffffffffffffffdc"),
         ] {
             let xml = VADD_MAP.replace(from, to);
-            assert!(parse_system_map(&xml)
-                .expect_err("upper word wraps")
-                .to_string()
-                .contains("overflow"));
+            expect_error(parse_system_map(&xml), &["overflow"]);
         }
     }
 }

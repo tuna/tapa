@@ -3,9 +3,10 @@
 use serde_json::{json, Value};
 
 use super::{flatten, flatten_with_origins, OccurrenceId};
-use crate::fixtures::{arg, hls, parse, stream, task_graph, typed_port};
+use crate::fixtures::{
+    arg, assert_endpoint, expect_error, hls, parse, stream, task_graph, typed_port,
+};
 use crate::graph::TaskGraph;
-use crate::interconnect::EndpointRef;
 use crate::synth_target::SynthTarget;
 use crate::task::TaskLevel;
 
@@ -42,8 +43,8 @@ fn flatten_collapses_two_level_hierarchy() {
     let b_inst = &new_top.tasks["B"][0];
     assert_eq!(b_inst.args["in"].name(), Some("fifo_VecAdd"));
     let fifo = new_top.fifos.get("fifo_VecAdd").expect("fifo renamed");
-    assert_eq!(fifo.consumed_by, Some(EndpointRef("B".to_string(), 0)));
-    assert_eq!(fifo.produced_by, Some(EndpointRef("A".to_string(), 0)));
+    assert_endpoint(fifo.consumed_by.as_ref(), "B", 0);
+    assert_endpoint(fifo.produced_by.as_ref(), "A", 0);
     assert_eq!(fifo.depth, Some(2));
 }
 
@@ -60,11 +61,7 @@ fn a_partial_graph_cannot_forward_two_stream_directions_through_one_argument() {
     let call = |q| json!({"args": {"fifo": arg(q, "ostream"), "n": arg("n", "scalar")}});
     tasks["Top"] = json!({"level": "upper", "tasks": {"VecAdd": [call("x"), call("y")]}});
     let nested = serde_json::from_value(hls("Top", tasks)).unwrap();
-    let error = flatten(&nested).unwrap_err().to_string();
-    assert!(
-        error.contains("B.in") && error.contains("ostream") && error.contains("istream"),
-        "{error}"
-    );
+    expect_error(flatten(&nested), &["B.in", "ostream", "istream"]);
 }
 
 #[test]
@@ -97,8 +94,7 @@ fn flat_endpoint_indices_include_the_entire_u32_range() {
         .expect("root")
         .tasks
         .insert("T32".into(), vec![call]);
-    let error = super::flat_definitions(&graph).expect_err("cycle in typed input");
-    assert!(error.to_string().contains("cycle"), "{error}");
+    expect_error(super::flat_definitions(&graph), &["cycle"]);
 }
 
 /// Kernel stream ports retain their boundary names when hierarchy flattening
@@ -129,14 +125,8 @@ fn flatten_preserves_external_stream_boundary_names() {
         assert!(top.fifos.contains_key(output), "external output {output}");
         assert_eq!(top.tasks["B"][0].args["in"].name(), Some(input));
         assert_eq!(top.tasks["A"][0].args["out"].name(), Some(output));
-        assert_eq!(
-            top.fifos[input].consumed_by,
-            Some(EndpointRef("B".into(), 0))
-        );
-        assert_eq!(
-            top.fifos[output].produced_by,
-            Some(EndpointRef("A".into(), 0))
-        );
+        assert_endpoint(top.fifos[input].consumed_by.as_ref(), "B", 0);
+        assert_endpoint(top.fifos[output].produced_by.as_ref(), "A", 0);
 
         // External ports do not need FIFO entries. Without one, a second
         // call would drive the same data or read strobe as the first.
@@ -146,11 +136,7 @@ fn flatten_preserves_external_stream_boundary_names() {
             top.fifos.clear();
             let calls = top.tasks.get_mut(task).unwrap();
             calls.push(calls[0].clone());
-            let error = flatten(&repeated).unwrap_err().to_string();
-            assert!(
-                error.contains(&format!("{action} more than once")),
-                "{error}"
-            );
+            expect_error(flatten(&repeated), &[&format!("{action} more than once")]);
         }
     }
 }
@@ -243,8 +229,7 @@ fn flatten_rejects_external_internal_fifo_name_collision() {
     // Two explicit FIFO declarations must never merge.
     graph["tasks"]["VecAdd"]["fifos"][boundary_name] = json!({"consumed_by": ["B", 1]});
 
-    let error = flatten(&parse(&graph)).expect_err("distinct FIFOs must not merge");
-    assert!(error.to_string().contains(boundary_name), "{error}");
+    expect_error(flatten(&parse(&graph)), &[boundary_name]);
 }
 
 #[test]
@@ -459,23 +444,14 @@ fn flatten_uses_instance_paths_for_nested_fifos_and_named_leaves() {
         assert_eq!(source.name, Some(format!("worker_{scope}")));
         assert_eq!(source.args["out"].name(), Some(fifo.as_str()));
         assert_eq!(sink.args["in"].name(), Some(fifo.as_str()));
-        assert_eq!(
-            top.fifos[&fifo].produced_by,
-            Some(EndpointRef("Source".into(), index))
-        );
-        assert_eq!(
-            top.fifos[&fifo].consumed_by,
-            Some(EndpointRef("Sink".into(), index))
-        );
+        assert_endpoint(top.fifos[&fifo].produced_by.as_ref(), "Source", index);
+        assert_endpoint(top.fifos[&fifo].consumed_by.as_ref(), "Sink", index);
     }
     assert_eq!(top.tasks["Source"][2].name.as_deref(), Some("worker"));
     for instance in &top.tasks["Sink"] {
         assert_eq!(instance.name, None);
     }
-    assert_eq!(
-        top.fifos["direct_out"].produced_by,
-        Some(EndpointRef("Source".to_owned(), 2))
-    );
+    assert_endpoint(top.fifos["direct_out"].produced_by.as_ref(), "Source", 2);
 }
 
 fn stream_bundle() -> Value {
@@ -515,15 +491,14 @@ fn flatten_resolves_indexed_stream_bundle_args_through_parent_binding() {
     );
 
     let fifo = top.fifos.get("qs[7]_Outer").expect("fifo renamed");
-    assert_eq!(fifo.consumed_by, Some(EndpointRef("Leaf".to_string(), 0)));
+    assert_endpoint(fifo.consumed_by.as_ref(), "Leaf", 0);
 
     // Direct lowering must not trust a scalar tag on an array lane.
     let mut wrong = graph.clone();
     wrong["tasks"]["Outer"]["tasks"]["Stage"][0]["args"]["in_q[3]"] =
         json!({"cat": "scalar", "arg": {"width": 64, "value": 1}});
     let raw = serde_json::from_value(wrong).unwrap();
-    let error = flatten(&raw).unwrap_err().to_string();
-    assert!(error.contains("in_q[3]") && error.contains("constant"));
+    expect_error(flatten(&raw), &["in_q[3]", "constant"]);
 
     // Neither a whole-array argument nor an unindexed parent can
     // identify the channel being forwarded.

@@ -684,6 +684,7 @@ impl Device for CosimDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
     use crate::device::BufferAccess;
     use crate::fixtures::{mmap, scalar, stream32};
     use frt_cosim::metadata::{ArgSpec, Mode, StreamDir};
@@ -790,8 +791,10 @@ mod tests {
             parse_timeout_seconds(Some("3600")).expect("positive timeout"),
             Some(3600)
         );
-        let err = parse_timeout_seconds(Some("1h")).expect_err("invalid timeout");
-        assert!(err.to_string().contains("FRT_COSIM_TIMEOUT_SECONDS"));
+        expect_error(
+            parse_timeout_seconds(Some("1h")),
+            &["FRT_COSIM_TIMEOUT_SECONDS"],
+        );
     }
 
     #[test]
@@ -1004,10 +1007,10 @@ mod tests {
         resumed.write_to_device().unwrap();
         resumed.exec().unwrap();
         resumed.read_from_device().unwrap();
-        let error = resumed
-            .set_buffer_arg(0, buffer(BUFFER_GRANULE + 1))
-            .expect_err("outside saved segment");
-        assert!(error.to_string().contains("buf0"));
+        expect_error(
+            resumed.set_buffer_arg(0, buffer(BUFFER_GRANULE + 1)),
+            &["buf0"],
+        );
         resumed.finish().unwrap();
         assert_eq!(output[..4], 0x1234_5678u32.to_le_bytes());
 
@@ -1159,8 +1162,7 @@ mod tests {
         let mut dev = device(spec, 0.0);
         let path = dev.ctx.streams["direct"].path.clone();
         dev.set_stream_arg(0, &path).unwrap();
-        let err = dev.exec().expect_err("two writers").to_string();
-        assert!(err.contains("both writers"), "{err}");
+        expect_error(dev.exec(), &["both writers"]);
     }
 
     #[test]
@@ -1314,9 +1316,10 @@ mod tests {
 
     #[test]
     fn oversized_buffer_is_rejected_instead_of_wrapping_its_allocation() {
-        let err = padded_buffer_bytes(isize::MAX as usize)
-            .expect_err("a rounded slice cannot exceed isize::MAX");
-        assert!(err.to_string().contains("too large to page-align"), "{err}");
+        expect_error(
+            padded_buffer_bytes(isize::MAX as usize),
+            &["too large to page-align"],
+        );
     }
 
     fn check_dpi_library(
@@ -1412,12 +1415,9 @@ mod tests {
             serde_json::json!({"streams": []}),
         ] {
             validate_resume_stream_bindings(&[], &malformed).expect("no stream arguments");
-            let error = validate_resume_stream_bindings(args, &malformed).expect_err("all missing");
-            assert!(
-                error
-                    .to_string()
-                    .contains("'s_in' (arg index 1), 's_out' (arg index 2)"),
-                "{error}"
+            expect_error(
+                validate_resume_stream_bindings(args, &malformed),
+                &["'s_in' (arg index 1), 's_out' (arg index 2)"],
             );
         }
         let partial = serde_json::json!({"streams": {"s_in": {}}});
@@ -1484,13 +1484,9 @@ mod tests {
         assert_eq!(dev.ctx.streams[&stream_name].path, "/dev/shm/host_s",);
 
         // Unknown stream indices were already an error outside resume mode.
-        let err = dev
-            .set_stream_arg(9, "/dev/shm/nope")
-            .expect_err("unknown stream arg index");
-        assert!(
-            err.to_string()
-                .contains("declares no stream argument at index 9"),
-            "{err}"
+        expect_error(
+            dev.set_stream_arg(9, "/dev/shm/nope"),
+            &["declares no stream argument at index 9"],
         );
     }
 }

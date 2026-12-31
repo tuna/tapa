@@ -8,6 +8,9 @@ pub mod tb;
 #[cfg(test)]
 extern crate self as frt_cosim;
 #[cfg(test)]
+#[path = "../../../tapa-core/tapa-ir/tests/common/checks.rs"]
+mod checks;
+#[cfg(test)]
 #[path = "../tests/common/args.rs"]
 mod fixtures;
 

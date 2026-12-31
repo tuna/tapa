@@ -38,6 +38,7 @@ pub fn open(path: impl AsRef<Path>, sim: &Simulator) -> Result<Box<dyn Device>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
 
     #[test]
     fn the_file_kind_decides_the_backend() {
@@ -56,9 +57,6 @@ mod tests {
 
     #[test]
     fn an_unrunnable_path_names_itself() {
-        let err = open("kernel.bit", &Simulator::Verilator)
-            .err()
-            .expect("not runnable");
-        assert!(err.to_string().contains("kernel.bit"), "{err}");
+        expect_error(open("kernel.bit", &Simulator::Verilator), &["kernel.bit"]);
     }
 }

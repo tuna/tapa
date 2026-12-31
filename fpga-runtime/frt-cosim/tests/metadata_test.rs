@@ -7,9 +7,12 @@ use tapa_ir::{HostTask, SynthTarget, Target, Task, TaskGraph, TaskLevel};
 
 #[path = "common/archive.rs"]
 mod archive;
+#[path = "../../../tapa-core/tapa-ir/tests/common/checks.rs"]
+mod checks;
 #[path = "../../../tapa-core/tapa-ir/tests/common/tasks.rs"]
 mod tasks;
 use archive::write_archive;
+use checks::expect_error;
 
 fn verilator_wrapper(spec: &KernelSpec, ctx: &CosimContext) -> frt_cosim::error::Result<String> {
     verilator::render_tb(spec, ctx).map(|tb| tb.wrapper)
@@ -50,12 +53,9 @@ fn zero_width_ports_are_rejected_by_both_testbenches() {
         spec.args[0].register = metadata::Register::Decoded(0x10);
         spec.args[1].register = metadata::Register::Decoded(0x1c);
         for render in [verilator_wrapper, xsim::render_tb] {
-            let error = render(&spec, &CosimContext::default()).expect_err("zero data width");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("zero data width for argument {arg:?}")),
-                "{error}"
+            expect_error(
+                render(&spec, &CosimContext::default()),
+                &[&format!("zero data width for argument {arg:?}")],
             );
         }
     }
@@ -405,11 +405,9 @@ fn hmap_category_is_rejected_by_the_schema() {
                  "chan_count": 2, "chan_size": 131072}
             ]}}
     }"#;
-    let err = serde_json::from_str::<TaskGraph>(json)
-        .expect_err("the hmap wire category must be rejected");
-    assert!(
-        err.to_string().contains("unknown port category `hmap`"),
-        "error must name the rejected category; got {err}",
+    expect_error(
+        serde_json::from_str::<TaskGraph>(json),
+        &["unknown port category `hmap`"],
     );
 }
 
@@ -418,8 +416,7 @@ fn hmap_category_is_rejected_by_the_schema() {
 fn invalid_channel_counts_are_rejected() {
     for (cat, count) in [(ArgCategory::Mmap, Some(0)), (ArgCategory::Ostreams, None)] {
         let graph = task_graph(vec![port("mat_a", cat, 512, count)]);
-        let err = spec_from_task_graph(&graph).expect_err("invalid channel count");
-        assert!(err.to_string().contains("mat_a"), "{err}");
+        expect_error(spec_from_task_graph(&graph), &["mat_a"]);
     }
 }
 
@@ -542,19 +539,12 @@ fn vitis_ring_binds_its_own_argument_beside_an_mmaps_lane() {
         let mut ctx = CosimContext::new(&spec).unwrap();
         render(&spec, &ctx).expect("valid frame ring");
         ctx.scalars.insert(3, 4u32.to_le_bytes().to_vec());
-        let error = render(&spec, &ctx).expect_err("host must not prefill the ring");
-        assert!(
-            error.to_string().contains("a_0_tapa_tapa_host_frames"),
-            "{error}"
-        );
+        // The host must not prefill the ring.
+        expect_error(render(&spec, &ctx), &["a_0_tapa_tapa_host_frames"]);
         ctx.scalars.clear();
         let mut unclaimed = spec.clone();
         unclaimed.rings.clear();
-        let error = render(&unclaimed, &ctx).expect_err("unclaimed ring");
-        assert!(
-            error.to_string().contains("disagree on frame rings"),
-            "{error}"
-        );
+        expect_error(render(&unclaimed, &ctx), &["disagree on frame rings"]);
     }
 }
 
@@ -609,8 +599,7 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
             for pin in [format!("{data}_read"), format!("{peek}_empty_n")] {
                 let wide = module.replace(&pin, &format!("[1:0] {pin}"));
                 std::fs::write(&rtl, wide).unwrap();
-                let error = render(&spec, &CosimContext::default()).unwrap_err();
-                assert!(error.to_string().contains(&pin), "{error}");
+                expect_error(render(&spec, &CosimContext::default()), &[&pin]);
             }
             // A complete q_V cannot compensate for the selected primary.
             for broken in [
@@ -618,8 +607,7 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
                 module.replacen("output", "input", 1),
             ] {
                 std::fs::write(&rtl, broken).unwrap();
-                let error = render(&spec, &CosimContext::default()).unwrap_err();
-                assert!(error.to_string().contains("q_s_dout"), "{error}");
+                expect_error(render(&spec, &CosimContext::default()), &["q_s_dout"]);
             }
         }
     }
@@ -644,15 +632,16 @@ fn hls_fifo_requires_a_handshake_and_allows_a_peek_without_read() {
                 pin.into(),
                 ArgKind::Scalar { width },
             ));
-            let error = render(&clash, &CosimContext::default()).unwrap_err();
-            assert!(error.to_string().contains(pin), "{error}");
+            expect_error(render(&clash, &CosimContext::default()), &[pin]);
         }
     }
     // Even a complete final group cannot override an earlier binding.
     let first = entry.replace(r#""f""#, r#""g""#);
     std::fs::write(report, format!("{{{first},{entry}}}")).unwrap();
-    let error = xsim::render_tb(&spec, &CosimContext::default()).unwrap_err();
-    assert!(error.to_string().contains("duplicate key `q_s`"), "{error}");
+    expect_error(
+        xsim::render_tb(&spec, &CosimContext::default()),
+        &["duplicate key `q_s`"],
+    );
 }
 
 #[test]
@@ -714,11 +703,7 @@ fn stream_arrays_keep_queue_names_and_bind_distinct_peek_groups() {
 fn missing_top_task_is_rejected() {
     let mut graph = task_graph(vec![]);
     graph.top = "nonexistent".to_owned();
-    let err = spec_from_task_graph(&graph).expect_err("missing top must be rejected");
-    assert!(
-        err.to_string().contains("nonexistent"),
-        "error must name the missing top task; got {err}",
-    );
+    expect_error(spec_from_task_graph(&graph), &["nonexistent"]);
 }
 
 /// ZIP uses root metadata to select its loader. XO also accepts nested IP.
@@ -777,11 +762,9 @@ fn archive_dispatch_respects_metadata_paths() {
     assert_eq!(spec.top_name, "vadd");
     assert_eq!(spec.part_num.as_deref(), Some("part"));
 
-    let error =
-        load("vadd.zip", &[("nottapa.json", &state(None))]).expect_err("package has no tapa.json");
-    assert!(
-        error.to_string().contains("no tapa.json"),
-        "unexpected error: {error}"
+    expect_error(
+        load("vadd.zip", &[("nottapa.json", &state(None))]),
+        &["no tapa.json"],
     );
 }
 
@@ -834,15 +817,15 @@ fn control_registers_follow_the_simulated_module() {
     let pair = "module vadd; Actual u(); Local local_inst(); endmodule";
     assert_eq!(load(pair, other, literal).unwrap(), 0x10);
     let pair = "module vadd; Actual u(); Unused h(); endmodule";
-    assert!(load(pair, other, literal)
-        .unwrap_err()
-        .to_string()
-        .contains("ambiguous control register maps"));
+    expect_error(
+        load(pair, other, literal),
+        &["ambiguous control register maps"],
+    );
     assert_eq!(load("", other, literal).unwrap(), 0x20);
-    let error = load("", "child_control_s_axi.v", literal).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("ambiguous control register maps"));
+    expect_error(
+        load("", "child_control_s_axi.v", literal),
+        &["ambiguous control register maps"],
+    );
 
     // A prefix, comment or the N_OFFSET alias would all give 0x10.
     let group = "localparam [7:0] ADDR_A_DATA_0=8'h24, ADDR_N_DATA_0=8'h10 + 12;";
@@ -916,8 +899,10 @@ fn renamed_control_registers_bind_before_checking_xml_offsets() {
         // 0x18 : Data signal of A_r1
         // 0x20 : Data signal of A_r_r";
     load(r#"offset="0x18""#, extra).unwrap();
-    let err = load(r#"offset="0x10""#, extra).unwrap_err();
-    assert!(err.to_string().contains("slave decodes it at 0x18"));
+    expect_error(
+        load(r#"offset="0x10""#, extra),
+        &["slave decodes it at 0x18"],
+    );
 }
 
 /// XRT writes an argument at its `kernel.xml` offset and the testbench where

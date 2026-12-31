@@ -1240,7 +1240,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::fixtures::{self, arg, fifo, hls, stream, typed_port};
+    use crate::fixtures::{self, arg, expect_error, fifo, hls, stream, typed_port};
 
     fn parse(graph: &Value) -> Result<TaskGraph, ParseError> {
         TaskGraph::from_json(&graph.to_string())
@@ -1248,21 +1248,12 @@ mod tests {
 
     /// The same invalid graph must fail both at analysis and when the
     /// compiler or runtime reads a persisted work state.
+    #[track_caller]
     fn reject(graph: &Value, path: &str, detail: &str) {
+        expect_error(parse(graph), &[&format!("at {path}:"), detail]);
         let state = json!({"version": crate::work_state::VERSION, "graph": graph, "flow": {}});
-        for (prefix, error) in [
-            ("", parse(graph).expect_err("invalid graph")),
-            (
-                "graph.",
-                crate::WorkState::from_json(&state.to_string()).expect_err("invalid state"),
-            ),
-        ] {
-            let message = error.to_string();
-            assert!(
-                message.contains(&format!("at {prefix}{path}:")) && message.contains(detail),
-                "{message} for {graph}"
-            );
-        }
+        let restored = crate::WorkState::from_json(&state.to_string());
+        expect_error(restored, &[&format!("at graph.{path}:"), detail]);
     }
 
     fn port(name: &str, cat: &str) -> Value {
@@ -1301,8 +1292,7 @@ mod tests {
         assert!(old.to_string().contains("regenerate"), "{old}");
 
         doc["schema_version"] = json!(999);
-        let new = parse(&doc).expect_err("future graph").to_string();
-        assert!(new.contains("999") && new.contains("regenerate"), "{new}");
+        expect_error(parse(&doc), &["999", "regenerate"]);
     }
 
     fn constant_graph(ctype: &str, width: u32, value: u64) -> Value {
@@ -1439,8 +1429,7 @@ mod tests {
         reject(&graph, "tasks.Leaf.tasks.Child[0]", detail);
 
         let raw = serde_json::from_value(graph).expect("structurally valid graph");
-        let error = crate::transforms::flatten(&raw).expect_err("would drop Child");
-        assert!(error.to_string().contains(detail), "{error}");
+        expect_error(crate::transforms::flatten(&raw), &[detail]);
     }
 
     #[test]
@@ -1504,8 +1493,7 @@ mod tests {
     fn missing_root_target_rejected() {
         let mut graph = hls("T", json!({"T": {"level": "upper"}}));
         graph.as_object_mut().unwrap().remove("target");
-        let err = parse(&graph).expect_err("missing root target");
-        assert!(err.to_string().contains("target"), "{err}");
+        expect_error(parse(&graph), &["target"]);
     }
 
     #[test]
@@ -1526,35 +1514,30 @@ mod tests {
                 }),
             )
         };
-        let error = parse(&graph(4)).expect_err("a frame of 8 in depth 4");
-        let message = error.to_string();
-        assert!(
-            message.contains("stream `q` of task `T` has depth 4"),
-            "{message}"
+        expect_error(
+            parse(&graph(4)),
+            &[
+                "stream `q` of task `T` has depth 4",
+                "`Mid.out` moves frames of 8",
+            ],
         );
-        assert!(message.contains("`Mid.out` moves frames of 8"), "{message}");
         parse(&graph(8)).expect("depth 8 holds a frame of 8");
 
         // Direct physical callers need the same checks, even without a relay port.
-        let lower = |g| {
-            crate::flatten(&serde_json::from_value(g).unwrap())
-                .unwrap_err()
-                .to_string()
-        };
+        let lower = |g| crate::flatten(&serde_json::from_value(g).unwrap());
         let mut mismatch = graph(8);
         mismatch["tasks"]["Sink"]["ports"][0]["frame"] = json!(4);
-        assert!(lower(mismatch).contains("frames of 8"));
+        expect_error(lower(mismatch), &["frames of 8"]);
         let mut shallow = graph(4);
         shallow["tasks"]["Mid"]["ports"] = json!([]);
-        assert!(lower(shallow).contains("`Mid.out` moves frames of 8"));
+        expect_error(lower(shallow), &["`Mid.out` moves frames of 8"]);
     }
 
     #[test]
     fn a_task_named_after_a_support_module_is_rejected() {
         let graph = |name: &str| hls(name, json!({(name): {"level": "lower"}}));
         for name in ["fifo", "relay_station", "axi_crossbar"] {
-            let message = parse(&graph(name)).expect_err(name).to_string();
-            assert!(message.contains(&format!("module `{name}`")), "{message}");
+            expect_error(parse(&graph(name)), &[&format!("module `{name}`")]);
         }
         for name in [
             "fifos",
@@ -1791,16 +1774,12 @@ mod tests {
             );
         }
         for (bound, chan_size) in [("h", 2048), ("a[0]", 1024)] {
-            let message = parse(&graph(bound, chan_size))
-                .expect_err(bound)
-                .to_string();
-            assert!(
-                message.contains("tasks.T.tasks.Mid[0].args.g")
-                    && message.contains(&format!(
-                        "the hmap port `Mid.g` takes an hmap of its own shape, which `T.{bound}` \
-                         is not"
-                    )),
-                "{message}"
+            let detail = format!(
+                "the hmap port `Mid.g` takes an hmap of its own shape, which `T.{bound}` is not"
+            );
+            expect_error(
+                parse(&graph(bound, chan_size)),
+                &["tasks.T.tasks.Mid[0].args.g", &detail],
             );
         }
     }
@@ -1925,13 +1904,9 @@ mod tests {
             )
         };
 
+        let field = "tasks.Top.ports[0].ring";
         for slots in [0, 3, 1 << 31] {
-            let malformed = graph(slots);
-            reject(
-                &malformed,
-                "tasks.Top.ports[0].ring",
-                &format!("has {slots} slots"),
-            );
+            reject(&graph(slots), field, &format!("has {slots} slots"));
         }
         for slots in [1, 4, 1 << 30] {
             parse(&graph(slots)).expect("a power-of-two ring size");
@@ -1975,22 +1950,18 @@ mod tests {
             .as_object_mut()
             .expect("leaf port")
             .remove("frame");
-        reject(&no_frame, "tasks.Top.ports[0].ring", "reaches a frame port");
+        reject(&no_frame, field, "reaches a frame port");
 
         let mut upper_frame = no_frame;
         upper_frame["tasks"]["Top"]["ports"][0]["frame"] = json!(8);
-        reject(
-            &upper_frame,
-            "tasks.Top.ports[0].ring",
-            "reaches a frame port",
-        );
+        reject(&upper_frame, field, "reaches a frame port");
 
         for target in ["xilinx-hls", "xilinx-slash"] {
             let mut non_vitis = graph(4);
             non_vitis["target"] = json!(target);
             reject(
                 &non_vitis,
-                "tasks.Top.ports[0].ring",
+                field,
                 "rings exist only in `xilinx-vitis` graphs",
             );
         }
@@ -2111,10 +2082,7 @@ mod tests {
     #[test]
     fn a_frame_port_reaches_a_frame_channel_whose_ends_agree_on_the_frame() {
         let check = |tasks| parse(&hls("T", tasks));
-        let rejects = |tasks, needle: &str| {
-            let message = check(tasks).expect_err("rejected").to_string();
-            assert!(message.contains(needle), "{message}");
-        };
+        let rejects = |tasks, needle: &str| expect_error(check(tasks), &[needle]);
         let writer = framed("out", "oframes", 8);
         let reader = framed("in", "iframes", 8);
         check(stream_pair(&writer, &port("in", "istream"), "hls")).expect("view to stream");

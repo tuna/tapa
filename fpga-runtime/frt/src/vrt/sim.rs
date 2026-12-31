@@ -361,6 +361,7 @@ mod tests {
         endpoint, validated_vpp_sim, Backend, FrameTransport, MemoryWindows, SimDevice, SimProcess,
         DDR_BASE, HBM_BASE, MEMORY_WINDOW_BYTES,
     };
+    use crate::checks::expect_error;
     use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::error::{FrtError, Result};
     use crate::vrt::tests::vbin_bytes;
@@ -540,11 +541,7 @@ mod tests {
         .expect("host buffer");
         device.set_buffer_arg(0, buffer).expect("bind buffer");
         // A missing scalar must leave both address registers untouched.
-        assert!(device
-            .exec()
-            .expect_err("unbound n")
-            .to_string()
-            .contains("unbound scalar"));
+        expect_error(device.exec(), &["unbound scalar"]);
         assert!(state.lock().expect("fake state").registers.is_empty());
         device
             .set_scalar_arg(1, &0x0123_4567_89ab_cdef_u64.to_le_bytes())
@@ -603,16 +600,11 @@ mod tests {
         device
             .set_scalar_arg(1, &8_u32.to_le_bytes())
             .expect("idle");
-        assert!(device
-            .kill()
-            .expect_err("kill is unsupported")
-            .to_string()
-            .contains("no kernel cancellation"));
-        assert!(device
-            .set_stream_arg(9, "unused")
-            .expect_err("streams are unsupported")
-            .to_string()
-            .contains("host streams are unsupported"));
+        expect_error(device.kill(), &["no kernel cancellation"]);
+        expect_error(
+            device.set_stream_arg(9, "unused"),
+            &["host streams are unsupported"],
+        );
     }
 
     /// An empty `std::vector` passed as an mmap: the kernel's argument
@@ -656,18 +648,13 @@ mod tests {
         assert_eq!(second, first.end..first.end + 4096);
         let ddr = windows.allocate(Ddr, 4097, None).unwrap();
         assert_eq!(ddr, DDR_BASE..DDR_BASE + 8192);
-        assert!(windows
-            .allocate(Hbm(0), u64::MAX, None)
-            .unwrap_err()
-            .to_string()
-            .contains("overflow"));
+        expect_error(windows.allocate(Hbm(0), u64::MAX, None), &["overflow"]);
 
         // A failed replacement leaves both live ranges intact.
-        assert!(windows
-            .allocate(Hbm(0), MEMORY_WINDOW_BYTES, Some(&first))
-            .unwrap_err()
-            .to_string()
-            .contains("128MiB"));
+        expect_error(
+            windows.allocate(Hbm(0), MEMORY_WINDOW_BYTES, Some(&first)),
+            &["128MiB"],
+        );
         let tail = windows
             .allocate(Hbm(1), MEMORY_WINDOW_BYTES - 4096, Some(&second))
             .unwrap();
@@ -776,8 +763,7 @@ exit 0
 
     #[test]
     fn malformed_and_error_replies_are_rejected() {
-        let error = super::expect_ok(b"ERR no model", "start").expect_err("ERR reply");
-        assert!(error.to_string().contains("no model"));
+        expect_error(super::expect_ok(b"ERR no model", "start"), &["no model"]);
         super::json_reply::<u32>(b"[]", "scalar fetch").expect_err("not a scalar");
         super::expect_ok(b"null", "reg").expect_err("not OK");
     }

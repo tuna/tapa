@@ -263,6 +263,7 @@ impl CosimContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
     use crate::fixtures::{mmap, stream32};
     use crate::metadata::{Mode, StreamDir};
 
@@ -325,8 +326,10 @@ mod tests {
         let mut saved: serde_json::Value = serde_json::from_str(&ctx.dpi_config_json()).unwrap();
         CosimContext::open_from_config(&spec, &saved).unwrap();
         saved["buffers"]["c"]["base_addr"] = 1.into();
-        let err = CosimContext::open_from_config(&spec, &saved).err().unwrap();
-        assert!(err.to_string().contains("12-bit address space"), "{err}");
+        expect_error(
+            CosimContext::open_from_config(&spec, &saved),
+            &["12-bit address space"],
+        );
     }
 
     #[test]
@@ -345,8 +348,7 @@ mod tests {
         ctx.buffers.get_mut("c").unwrap().base_addr = BUFFER_STRIDE + 4;
         ctx.resize_buffer("a", 8).unwrap();
         let saved = serde_json::from_str(&ctx.dpi_config_json()).unwrap();
-        let err = CosimContext::open_from_config(&spec, &saved).err().unwrap();
-        assert!(err.to_string().contains("overlaps"), "{err}");
+        expect_error(CosimContext::open_from_config(&spec, &saved), &["overlaps"]);
         ctx.prepare_buffers(&spec).unwrap();
         assert_eq!(ctx.buffers["a"].base_addr, BUFFER_STRIDE);
         assert_eq!(ctx.buffers["b"].base_addr, BUFFER_STRIDE + 64);
@@ -357,12 +359,8 @@ mod tests {
         // A late overflow must not commit a pending move on another bus.
         ctx.buffers.get_mut("b").unwrap().base_addr = BUFFER_STRIDE + 4;
         ctx.resize_buffer("c", 2).unwrap();
-        let error = ctx.prepare_buffers(&spec).unwrap_err();
+        expect_error(ctx.prepare_buffers(&spec), &["64-bit address space"]);
         assert_eq!(ctx.buffers["b"].base_addr, BUFFER_STRIDE + 4);
-        assert!(
-            error.to_string().contains("64-bit address space"),
-            "{error}"
-        );
     }
 
     #[test]

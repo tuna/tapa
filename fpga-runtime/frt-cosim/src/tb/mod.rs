@@ -964,6 +964,7 @@ mod direct_offsets;
 #[cfg(test)]
 mod tests {
     use super::{classify_args, CosimContext, Dut, KernelSpec, Mode, StreamDir};
+    use crate::checks::expect_error;
     use crate::fixtures::{mmap, scalar, stream32};
 
     fn scalar_spec(mode: Mode) -> KernelSpec {
@@ -986,11 +987,7 @@ mod tests {
     #[test]
     fn missing_register_offset_is_an_error_in_vitis_mode() {
         let spec = scalar_spec(Mode::Vitis);
-        let error = scalar_offset(&spec).expect_err("offset 0 fallback must not happen");
-        assert!(
-            error.to_string().contains("control register offset"),
-            "unexpected error: {error}"
-        );
+        expect_error(scalar_offset(&spec), &["control register offset"]);
     }
 
     /// HLS-mode testbenches drive ports directly and never consult the
@@ -1068,10 +1065,7 @@ mod tests {
         ] {
             spec.args[4].name = name.into();
             spec.args[4].port = Some(port.into());
-            let error = super::resolve_interfaces(&mut spec, None)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(duplicate), "{error}");
+            expect_error(super::resolve_interfaces(&mut spec, None), &[duplicate]);
         }
     }
 
@@ -1088,10 +1082,11 @@ mod tests {
                 ],
             )
         };
-        let Err(error) = classify(&spec("q_V_s"), &Dut::parse(&fifo("q_V"))) else {
-            panic!("one read strobe would consume both host inputs");
-        };
-        assert!(error.to_string().contains("q_V_dout"), "{error}");
+        // One read strobe would consume both host inputs.
+        expect_error(
+            classify(&spec("q_V_s"), &Dut::parse(&fifo("q_V"))),
+            &["q_V_dout"],
+        );
 
         let ports = [fifo("q_s"), fifo("q_peek")].concat();
         let mut spec = spec("q_peek_s");
@@ -1125,12 +1120,9 @@ mod tests {
         assert_eq!(args.inputs[0].peek.as_deref(), Some("din_peek"));
 
         let narrow = ports.replace("[31:0]", "[1:0]");
-        let error = classify(&spec, &Dut::parse(&narrow))
-            .err()
-            .expect("truncated scalar");
-        assert!(
-            error.to_string().contains("pin 'din_s_r' has 2 bits"),
-            "{error}"
+        expect_error(
+            classify(&spec, &Dut::parse(&narrow)),
+            &["pin 'din_s_r' has 2 bits"],
         );
 
         let partial = ports.replace(", din_peek_read", "");
@@ -1139,10 +1131,7 @@ mod tests {
         assert!(args.inputs[0].peek.is_none(), "a scalar is not a peek port");
         let ambiguous =
             format!("{ports} input [32:0] din_s9_dout; input din_s9_empty_n; output din_s9_read;");
-        let Err(error) = classify(&spec, &Dut::parse(&ambiguous)) else {
-            panic!("two complete FIFO aliases cannot select a unique stream");
-        };
-        assert!(error.to_string().contains("din_s_dout"), "{error}");
+        expect_error(classify(&spec, &Dut::parse(&ambiguous)), &["din_s_dout"]);
     }
 
     /// HLS 2025.2 transfers a three-word record on a four-word bus.
@@ -1283,10 +1272,7 @@ mod tests {
         );
         let dut = Dut::parse(&ports);
         let args = classify(&spec, &dut).unwrap();
-        let Err(err) = super::mmap_buses(&args, &dut, &spec.mode) else {
-            panic!("shared AXI scalar")
-        };
-        assert!(err.to_string().contains(pin), "{err}");
+        expect_error(super::mmap_buses(&args, &dut, &spec.mode), &[pin]);
         let distinct = format!("{ports} input [31:0] {pin}_r;");
         let args = classify(&spec, &Dut::parse(&distinct)).unwrap();
         assert_eq!(args.scalars[0].port, "m_axi_data_RDATA_r");
@@ -1313,10 +1299,10 @@ mod tests {
             ports.to_owned(),
             ports.replace("data_offset", "data_offset_r"),
         ] {
-            let Err(err) = classify(&spec, &Dut::parse(&pins)) else {
-                panic!("a scalar and mmap cannot drive the same pin");
-            };
-            assert!(err.to_string().contains("belongs to a scalar"), "{err}");
+            expect_error(
+                classify(&spec, &Dut::parse(&pins)),
+                &["belongs to a scalar"],
+            );
         }
         spec.args.push(scalar(5, "data_offset_tapa", 32));
         let code =

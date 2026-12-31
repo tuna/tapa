@@ -1234,6 +1234,7 @@ impl<'a> RoutedFloorplan<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::expect_error;
 
     use serde_json::json;
 
@@ -1437,8 +1438,7 @@ mod tests {
                 bank,
                 channel: ReadAddress,
             };
-            let error = bad.routed(None).unwrap_err();
-            assert!(error.contains(reason), "{error}");
+            expect_error(bad.routed(None), &[reason]);
         }
         let mut second = plan.routes[0].clone();
         second.channel = RoutedChannel::Axi {
@@ -1453,14 +1453,12 @@ mod tests {
         plan.routes.push(second);
         assert_eq!(plan.routed(None).unwrap().buses.len(), 2);
         plan.routes.last_mut().unwrap().route[1] = (0, 1);
-        let error = plan.routed(None).unwrap_err();
-        assert!(error.contains("different bank-side slots"), "{error}");
+        expect_error(plan.routed(None), &["different bank-side slots"]);
         // The same child must also occupy one slot across both buses
         // when the saved plan has no explicit instance placement.
         plan.regions.clear();
         plan.routes.last_mut().unwrap().route = vec![(0, 1), TERMINAL];
-        let error = plan.routed(None).unwrap_err();
-        assert!(error.contains("must start at child slot"), "{error}");
+        expect_error(plan.routed(None), &["must start at child slot"]);
     }
 
     fn sample_result() -> FloorplanResult {
@@ -1524,17 +1522,20 @@ mod tests {
         let back: FloorplanResult = serde_json::from_str(&json).expect("parse");
         assert_eq!(back, result, "the contract must survive a JSON round trip");
         let duplicate = json.replace("Top/b", "Top/a");
-        let err = serde_json::from_str::<FloorplanResult>(&duplicate).unwrap_err();
-        assert!(err.to_string().contains("duplicate key `Top/a`"), "{err}");
+        expect_error(
+            serde_json::from_str::<FloorplanResult>(&duplicate),
+            &["duplicate key `Top/a`"],
+        );
         let mut wire = serde_json::to_value(&result).unwrap();
         wire["slot_usage"]["SLOT_X0Y0"] = wire["slot_usage"]["SLOT_X0Y0_TO_SLOT_X0Y0"].clone();
-        let err = serde_json::from_value::<FloorplanResult>(wire).unwrap_err();
-        assert!(err.to_string().contains("duplicate usage"), "{err}");
+        expect_error(
+            serde_json::from_value::<FloorplanResult>(wire),
+            &["duplicate usage"],
+        );
         for bad in ["NOT_A_REGION", "SLOT_X1Y1_TO_SLOT_X0Y1"] {
             let mut wire = serde_json::to_value(&result).unwrap();
             wire["regions"]["Top/a"] = bad.into();
-            let err = serde_json::from_value::<FloorplanResult>(wire).unwrap_err();
-            assert!(err.to_string().contains(bad), "{err}");
+            expect_error(serde_json::from_value::<FloorplanResult>(wire), &[bad]);
         }
     }
 
@@ -1551,13 +1552,8 @@ mod tests {
                 "SLOT_X0Y0_TO_SLOT_X0Y4294967295",
             ] {
                 route[field][1] = stage.into();
-                let err = crate::error::parse_json::<PipelineRoute>(&route.to_string())
-                    .unwrap_err()
-                    .to_string();
-                assert!(
-                    err.contains(stage) && err.contains(&format!("{field}[1]")),
-                    "{err}"
-                );
+                let parsed = crate::error::parse_json::<PipelineRoute>(&route.to_string());
+                expect_error(parsed, &[stage, &format!("{field}[1]")]);
             }
             route[field][1] = saved;
         }

@@ -485,6 +485,7 @@ fn run_pump(api: &Api, gmio: &GmioApi, device: &Owned, pump: &Pump) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
     use crate::xrt::api::Handle;
     use crate::xrt::fake::{Fake, API, GMIO, SYNC_FAILURE};
     use frt_shm::SharedMemoryQueue;
@@ -587,8 +588,7 @@ mod tests {
         let narrow = SharedMemoryQueue::create(4, 4).unwrap();
         top.set_stream_arg(1, &narrow.path().to_string_lossy())
             .unwrap();
-        let err = top.exec().expect_err("no end flag").to_string();
-        assert!(err.contains("too narrow"), "{err}");
+        expect_error(top.exec(), &["too narrow"]);
         assert!(top.threads.is_empty(), "input pumps could steal a frame");
 
         // Reproduce the state left if spawning the second thread failed.
@@ -603,8 +603,7 @@ mod tests {
         let link = dir.path().join("same");
         std::os::unix::fs::symlink(inputs[0].path(), &link).unwrap();
         top.set_stream_arg(1, &link.to_string_lossy()).unwrap();
-        let err = top.exec().expect_err("second reader").to_string();
-        assert!(err.contains("both readers"), "{err}");
+        expect_error(top.exec(), &["both readers"]);
         assert_eq!(top.threads.len(), 1);
         assert_eq!(fake.count("graph_run"), 0);
 
@@ -660,8 +659,7 @@ mod tests {
             );
             std::thread::sleep(POLL);
         }
-        let error = top.is_finished().expect_err("failed transfer").to_string();
-        assert!(error.contains("sync the buffer"), "{error}");
+        expect_error(top.is_finished(), &["sync the buffer"]);
         assert_eq!(fake.count("graph_reset"), 1);
         assert!(top.is_finished().expect("stopped"));
         top.exec().expect_err("the pump was cancelled");
@@ -771,8 +769,8 @@ mod tests {
         top.finish().expect_err("drain flag rejected");
         top.exec().expect("no drain was launched");
         top.finish().expect_err("drain wait failed");
-        let err = top.exec().expect_err("drain still in flight");
-        assert!(err.to_string().contains("frames"), "{err}");
+        // The previous drain is still in flight.
+        expect_error(top.exec(), &["frames"]);
 
         release_and_retry(&mut top);
         top.finish().expect("drained the retry");

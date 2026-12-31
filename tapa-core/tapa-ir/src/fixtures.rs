@@ -8,6 +8,16 @@ use crate::Target;
 mod document;
 pub use document::{arg, fifo, graph, parse, task_graph, typed_port};
 
+#[path = "../tests/common/checks.rs"]
+mod checks;
+pub use checks::expect_error;
+
+#[track_caller]
+pub fn assert_endpoint(end: Option<&crate::EndpointRef>, task: &str, index: u32) {
+    let actual = end.map(|e| (e.0.as_str(), e.1));
+    assert_eq!(actual, Some((task, index)));
+}
+
 pub fn hls(top: &str, tasks: Value) -> Value {
     graph(top, Target::XilinxHls, tasks)
 }

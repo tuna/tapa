@@ -145,6 +145,7 @@ fn program(graph: &AieGraph, values: Option<&Scalars>) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
     use crate::xrt::metadata::AieRtp;
 
     const T0: AieTile = AieTile { column: 24, row: 0 };
@@ -277,31 +278,27 @@ mod tests {
         graph.rtps[0].pong_address = 0x3_fffc;
         program(&graph, Some(&values)).expect("last aligned word");
         graph.rtps[0].bytes = 8;
-        let err = program(&graph, Some(&values)).expect_err("second word crosses address limit");
-        assert!(err.to_string().contains("18 bits"), "{err}");
+        expect_error(program(&graph, Some(&values)), &["18 bits"]);
     }
 
     #[test]
     fn parameters_outside_the_kernels_tiles_or_double_buffered_are_rejected() {
-        let error = |graph: &AieGraph| validate(graph).unwrap_err().to_string();
         let mut double = graph(false);
         double.rtps[0].pong_address = 0x2000;
-        assert!(error(&double).contains("single-buffered"));
+        expect_error(validate(&double), &["single-buffered"]);
         let mut far = graph(false);
         far.rtps[0].tile = AieTile { column: 25, row: 1 };
-        assert!(
-            error(&far).contains("not RTP `g.n` in tile (25, 1)"),
-            "{}",
-            error(&far)
-        );
+        expect_error(validate(&far), &["not RTP `g.n` in tile (25, 1)"]);
         let mut far = graph(false);
         far.iterations[0].0 = AieTile { column: 25, row: 1 };
-        assert!(error(&far).contains("not an iteration count in tile (25, 1)"));
+        expect_error(validate(&far), &["not an iteration count in tile (25, 1)"]);
     }
 
     #[test]
     fn missing_scalars_are_errors() {
-        let error = program(&graph(false), Some(&Scalars::new())).unwrap_err();
-        assert!(error.to_string().contains("not a scalar"), "{error}");
+        expect_error(
+            program(&graph(false), Some(&Scalars::new())),
+            &["not a scalar"],
+        );
     }
 }

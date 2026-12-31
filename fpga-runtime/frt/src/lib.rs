@@ -12,6 +12,9 @@ mod vrt;
 mod xrt;
 
 #[cfg(test)]
+#[path = "../../../tapa-core/tapa-ir/tests/common/checks.rs"]
+mod checks;
+#[cfg(test)]
 #[path = "../../frt-cosim/tests/common/args.rs"]
 mod fixtures;
 

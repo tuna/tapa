@@ -599,6 +599,7 @@ fn current_username(uid: libc::uid_t) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{emulation_mode_env_value, ArgSpec, XrtDevice};
+    use crate::checks::expect_error;
     use crate::device::{BufferAccess, Device, HostBuffer};
     use crate::fixtures::{mmap, scalar};
     use crate::xrt::fake::{Fake, API};
@@ -784,11 +785,7 @@ mod tests {
             .set_scalar_arg(1, &0x7f80_0001u32.to_le_bytes())
             .unwrap();
         device.set_scalar_arg(2, &(-5i16).to_le_bytes()).unwrap();
-        assert!(device
-            .exec()
-            .unwrap_err()
-            .to_string()
-            .contains("argument 4 is 16 bytes"));
+        expect_error(device.exec(), &["argument 4 is 16 bytes"]);
         assert_eq!(
             fake.calls(),
             [

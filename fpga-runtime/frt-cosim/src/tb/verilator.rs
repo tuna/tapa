@@ -98,6 +98,7 @@ pub(crate) fn bind_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checks::expect_error;
     use crate::fixtures::{mmap, scalar};
     use crate::metadata::Mode;
 
@@ -123,10 +124,9 @@ mod tests {
                 VL_OUT8(&m_axi_chan__05b0__05d_WLAST,0,0);
                 VL_OUT8(&m_axi_chan__05b0__05d_AWID,2,0);";
         let tb = bind(header).unwrap();
-        let reversed = bind(&header.replace("VL_OUT64", "VL_IN64")).unwrap_err();
-        assert!(
-            reversed.to_string().contains("wrong direction"),
-            "{reversed}"
+        expect_error(
+            bind(&header.replace("VL_OUT64", "VL_IN64")),
+            &["wrong direction"],
         );
         let mut ctx = CosimContext::new(&spec).unwrap();
         ctx.buffers.get_mut("chan[0]").unwrap().base_addr = 0xff0;
@@ -138,12 +138,13 @@ mod tests {
             error.contains("m_axi_chan[0]_ARADDR") && error.contains("0x1000"),
             "{error}"
         );
-        let wide = bind(&header.replace("_WLAST,0", "_WLAST,1")).unwrap_err();
-        assert!(wide.to_string().contains("m_axi_chan[0]_WLAST"), "{wide}");
-        let error = bind(&header.replace("_BID,2", "_BID,1")).unwrap_err();
-        assert!(
-            error.to_string().contains("conflicting ID widths"),
-            "{error}"
+        expect_error(
+            bind(&header.replace("_WLAST,0", "_WLAST,1")),
+            &["m_axi_chan[0]_WLAST"],
+        );
+        expect_error(
+            bind(&header.replace("_BID,2", "_BID,1")),
+            &["conflicting ID widths"],
         );
         // The wrapper and the width checks use the same Verilog names.
         for pin in [
@@ -176,8 +177,7 @@ mod tests {
             ("q_TDATA", "VL_IN(&q_TDATA,30,0);"),
             ("q_TREADY", "VL_IN8(&q_TREADY,0,0);"),
         ] {
-            let error = bind(header).unwrap_err();
-            assert!(error.to_string().contains(pin), "{error}");
+            expect_error(bind(header), &[pin]);
         }
     }
 
