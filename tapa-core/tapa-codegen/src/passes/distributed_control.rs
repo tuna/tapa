@@ -293,7 +293,8 @@ impl<'a> DistributedControlPlan<'a> {
         if let Some(ports) = launch {
             child.connect(module, Launch, ports.map(super::packed));
         }
-        module.add_instance(signals.controller(Some((start, release)), &reset_n, done.as_deref()));
+        let join = release.as_deref().zip(done.as_deref());
+        module.add_instance(signals.controller(Some((&start, &reset_n)), join));
         Ok(reset_n)
     }
 

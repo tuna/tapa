@@ -15,8 +15,9 @@ use super::instance::ChildInstance;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::passes::{
-    add_wire, controllers::GlobalController, passthrough, AxiPipeline, ControlSource, LocalControl,
-    TaskControl, WireNames,
+    add_wire,
+    controllers::{GlobalController, DONE_Q},
+    passthrough, AxiPipeline, ControlSource, LocalControl, TaskControl, WireNames,
 };
 use crate::rtl_state::Connections;
 use crate::state::Interfaces;
@@ -131,8 +132,8 @@ impl LocalControl<'_> {
             }
             self.forward(port)?;
         }
-        self.fsm
-            .add_instance(sig.controller(None, HANDSHAKE_RST_N, completion.as_deref()));
+        let join = completion.as_deref().map(|done| (DONE_Q, done));
+        self.fsm.add_instance(sig.controller(None, join));
         self.completions.extend(completion);
         // The output port carries the same range as its parent wire.
         // An unbounded reg marks that port as the one-cycle storage.

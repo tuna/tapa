@@ -14,44 +14,42 @@ use super::{add_wire, passthrough, DistributedControlPlan};
 use crate::instance_signals::InstanceSignals;
 
 const START_Q: &str = "__tapa_start_q";
-const DONE_Q: &str = "__tapa_done_q";
+pub(super) const DONE_Q: &str = "__tapa_done_q";
 
 impl InstanceSignals<'_> {
     /// A detached child only consumes start and ready. A joined child also
     /// consumes the parent's release and holds its completion until then.
     pub(super) fn controller(
         &self,
-        launch: Option<(String, Option<String>)>,
-        reset_n: &str,
-        completion: Option<&str>,
+        distributed: Option<(&str, &str)>,
+        join: Option<(&str, &str)>,
     ) -> ModuleInstance {
-        let autorun = self.invocation.is_autorun();
-        let mode = ParamArg::int("AUTORUN", autorun);
-        let (name, params) = if launch.is_some() {
+        debug_assert_eq!(
+            join.is_none(),
+            self.invocation.is_autorun(),
+            "only a detached child can omit the release and completion pins"
+        );
+        let mode = ParamArg::int("AUTORUN", join.is_none());
+        let (name, params) = if distributed.is_some() {
             let name = local_controller_instance_name(self.instance_name());
             (name, vec![mode])
         } else {
             let local = ParamArg::int("DISTRIBUTED", false);
             (self.name("state"), vec![mode, local])
         };
-        let completion = completion.map_or_else(|| Expr::lit(""), Expr::ident);
-        // Detached local tasks must see exactly the launch accepted in
-        // IDLE. Joined children already gate the parent's return to IDLE.
-        let (start, release) = launch.unwrap_or_else(|| {
-            if autorun {
-                (START_Q.to_owned(), None)
-            } else {
-                (HANDSHAKE_START.to_owned(), Some(DONE_Q.to_owned()))
-            }
-        });
-        let [release, done, idle] = if let Some(pin) = release {
+        // Detached local tasks see only the launch accepted in IDLE.
+        // Joined children already gate the parent's return to IDLE.
+        let local_start = join.map_or(START_Q, |_| HANDSHAKE_START);
+        let (start, reset_n) = distributed.unwrap_or((local_start, HANDSHAKE_RST_N));
+        let [release, done, idle, completion] = if let Some((release, completion)) = join {
             [
-                Expr::ident(pin),
+                Expr::ident(release),
                 self.expr(HANDSHAKE_DONE),
                 self.expr(HANDSHAKE_IDLE),
+                Expr::ident(completion),
             ]
         } else {
-            ["1'b0"; 3].map(Expr::lit)
+            ["1'b0", "1'b0", "1'b0", ""].map(Expr::lit)
         };
         ModuleInstance::new("tapa_local_controller", name)
             .with_params(params)
