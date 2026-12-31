@@ -13,9 +13,10 @@ use tapa_rtl::mutation::{Declarations, MutableModule};
 use tapa_rtl::port::{Port, Width};
 use tapa_rtl::BuilderError;
 
-use super::{memory_channel, packed, ModulePorts, WireNames};
+use super::{packed, ModulePorts, WireNames};
 use crate::error::CodegenError;
 use crate::rtl_state::MMapConnection;
+use crate::state::memory_lanes;
 
 /// One bit per compact pin, in the order used for both width checks and wiring.
 pub(crate) fn compact_pins() -> impl Iterator<Item = (u64, &'static AxiPort)> {
@@ -67,8 +68,7 @@ pub(super) fn idle_masters(
     control_s_axi: bool,
 ) -> Result<(), BuilderError> {
     let bus = source.controls.memory(&port.name);
-    for channel in crate::rtl_state::child_memory_channels(port.chan_count) {
-        let name = memory_channel(&bus, channel);
+    for (_, name) in memory_lanes(&bus, port.chan_count) {
         // A partial direct shell can omit even a very large unused hmap.
         if !control_s_axi && source.address_pin(&name).is_none() {
             break;
@@ -165,8 +165,7 @@ pub(super) fn add_m_axi(
     let bus = source.controls.memory(name);
     let count = conn.geometry.channels().map(|(count, _)| count);
     let mut masters = Vec::with_capacity(count.unwrap_or(0) as usize);
-    for channel in crate::rtl_state::child_memory_channels(count) {
-        let port = memory_channel(&bus, channel);
+    for (_, port) in memory_lanes(&bus, count) {
         declare_master(module, source, &port, conn.bus_width, conn.id_width)?;
         for pin in m_axi_ports() {
             if let Some(value) = pin.tie_off {

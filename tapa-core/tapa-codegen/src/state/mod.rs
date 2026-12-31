@@ -20,6 +20,18 @@ pub mod rtl_state;
 /// needs an editable copy.
 pub type ModuleTable = BTreeMap<String, Arc<VerilogModule>>;
 
+/// Address controls and both sides of a crossbar use the same numbered lanes.
+pub fn memory_lanes(
+    bus: &str,
+    count: Option<u32>,
+) -> impl Iterator<Item = (Option<u32>, Cow<'_, str>)> {
+    mmap::memory_channels(count).map(move |i| (i, memory_channel(bus, i)))
+}
+
+pub fn memory_channel(bus: &str, channel: Option<u32>) -> Cow<'_, str> {
+    channel.map_or(Cow::Borrowed(bus), |i| Cow::Owned(format!("{bus}_{i}")))
+}
+
 /// Scalar and address inputs of an upper task in C++ signature order.
 /// The AXI-Lite slave has the same inputs followed by ring counters.
 pub fn control_inputs(
@@ -30,13 +42,12 @@ pub fn control_inputs(
     for port in &task.ports {
         if port.cat.is_scalar() {
             inputs.push((tapa_ir::port::sanitize_array_name(&port.name), port.width));
-        } else if port.cat.is_mmap_like() && port.chan_count.is_some() {
-            for lane in controls.kernel_arg_names(port, tapa_ir::Target::XilinxHls) {
+        } else if port.has_base_address() {
+            let bus = controls.memory(&port.name);
+            let count = port.chan_count.filter(|_| port.cat.is_mmap_like());
+            for (_, lane) in memory_lanes(&bus, count) {
                 inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
             }
-        } else if port.has_base_address() {
-            let lane = controls.memory(&port.name);
-            inputs.push((controls.offset(&lane), tapa_protocol::AXI_ADDR_WIDTH));
         }
     }
     inputs

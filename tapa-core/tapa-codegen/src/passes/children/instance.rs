@@ -16,9 +16,9 @@ use tapa_rtl::mutation::Declarations;
 use crate::instance_signals::InstanceSignals;
 
 use crate::passes::frames::frame_wire;
-use crate::passes::{async_mmap, m_axi, memory_channel, passthrough, PrivateStream, WireNames};
-use crate::rtl_state::{child_memory_channels, Connections};
-use crate::state::ModulePorts;
+use crate::passes::{async_mmap, m_axi, passthrough, PrivateStream, WireNames};
+use crate::rtl_state::Connections;
+use crate::state::{memory_lanes, ModulePorts};
 
 /// One invocation with its borrowed bindings and RTL signals.
 pub(super) struct ChildInstance<'a, 'rtl> {
@@ -180,15 +180,14 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
         let bus: &str = &ModulePorts::memory(self.parent, wire);
         let pipelined = self.pipelines.get(wire).copied();
         let formal = ModulePorts::memory(self.ports, port);
-        let channels = child_memory_channels(slave.channels());
-        for (channel, index) in channels.zip(slave.first..) {
+        let lanes = memory_lanes(&formal, slave.channels());
+        for ((channel, interface), index) in lanes.zip(slave.first..) {
             let direct = if conn.needs_crossbar() {
                 self.wires.slave(bus, index)
             } else {
                 m_axi::master_pin(bus, "")
             };
             let prefix = pipelined.unwrap_or(&direct);
-            let interface = memory_channel(&formal, channel);
             let offset = self.sig.offset(&interface);
             let source = (self.parent, self.wires.control_s_axi);
             let (child_port, address) =

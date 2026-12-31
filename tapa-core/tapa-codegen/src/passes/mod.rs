@@ -31,7 +31,7 @@ use self::distributed_control::DistributedControlPlan;
 use crate::error::CodegenError;
 use crate::instance_signals::InstanceSignals;
 use crate::rtl_state::{Connections, MMapConnection};
-use crate::state::{Interfaces, ModulePorts};
+use crate::state::{memory_channel, memory_lanes, Interfaces, ModulePorts};
 
 type StreamBindings<'a> = BTreeMap<&'a str, FifoBindings<'a>>;
 
@@ -507,7 +507,7 @@ impl ControlSource<'_, '_> {
                 _ => None,
             };
             let formal = ModulePorts::memory(pins, port);
-            for channel in crate::rtl_state::child_memory_channels(count) {
+            for (channel, lane) in memory_lanes(&formal, count) {
                 let base = match (self, channel, width) {
                     // A plain mmap indexes the entire hmap from zero.
                     (_, None, _) if source.is_some_and(|p| p.chan_count.is_some()) => {
@@ -522,7 +522,7 @@ impl ControlSource<'_, '_> {
                         Expr::ident(wires.offset(ports, &ModulePorts::memory(ports, parent)))
                     }
                 };
-                let name = instance.offset(&memory_channel(&formal, channel));
+                let name = instance.offset(&lane);
                 let address = ControlWidth {
                     name: port,
                     declared: Some(tapa_protocol::AXI_ADDR_WIDTH),
@@ -593,14 +593,5 @@ impl<'a> ModulePorts<'a> {
             args.push(PortArg::new(&pin.name, Expr::lit(zero)));
         }
         Ok(())
-    }
-}
-
-/// A plain mmap has one unindexed master. Each hmap channel adds its
-/// index to the physical bus name, including a single channel.
-fn memory_channel(bus: &str, channel: Option<u32>) -> Cow<'_, str> {
-    match channel {
-        Some(i) => Cow::Owned(format!("{bus}_{i}")),
-        None => Cow::Borrowed(bus),
     }
 }

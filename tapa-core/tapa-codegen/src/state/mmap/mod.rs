@@ -56,15 +56,10 @@ fn merge_mmap_port_metadata(
     )
 }
 
-fn lane_count(channels: Option<u32>) -> u32 {
-    channels.unwrap_or(1)
-}
-
-/// The M-AXI interfaces through which a child port reaches the
-/// memory bound to it: the port itself (`None`), or each channel of an
-/// upper task's hmap port, which carries that channel of the parent's hmap.
-pub fn child_memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<u32>> + Clone {
-    (0..lane_count(count)).map(move |i| count.map(|_| i))
+/// A plain mmap has one unindexed lane. Even a one-channel hmap
+/// has a numbered lane. Expand only when emitting physical connections.
+pub fn memory_channels(count: Option<u32>) -> impl Iterator<Item = Option<u32>> {
+    (0..count.unwrap_or(1)).map(move |i| count.map(|_| i))
 }
 
 /// A child port bound to an mmap argument. An upper child's hmap
@@ -188,7 +183,7 @@ impl<'g> MMapConnection<'g> {
     /// Expand hmap channels only when emitting wires, in child port order.
     pub fn slaves(&self) -> impl Iterator<Item = (&MMapSlave<'g>, Option<u32>)> {
         self.ports.iter().flat_map(|slave| {
-            child_memory_channels(slave.channels()).map(move |channel| (slave, channel))
+            memory_channels(slave.channels()).map(move |channel| (slave, channel))
         })
     }
 
@@ -289,7 +284,7 @@ impl<'g> crate::state::Interfaces<'g> {
                 id_widths,
                 declared,
             };
-            let count = lane_count(slave.channels());
+            let count = binding.port.map_or(1, IrPort::kernel_arg_count);
             let Some(end) = slave.first.checked_add(count) else {
                 // Report the first overflowing bus by name after checking all bindings.
                 overflow = Some(parent_arg_name.min(overflow.unwrap_or(parent_arg_name)));
