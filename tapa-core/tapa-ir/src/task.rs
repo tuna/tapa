@@ -1,6 +1,6 @@
 //! Task definition types.
 
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -231,8 +231,8 @@ impl Task {
     /// win over indexed stream channels, including an expanded memory port
     /// whose name already has an index.
     pub fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
-        let ports = port_map(self.ports.iter().map(|port| ((), port)));
-        move |name| resolve_port(name, |key| ports.get(key).map(|&((), port)| port))
+        let ports = port_map(self.ports.iter().enumerate());
+        move |name| resolve_binding(name, |key| exact(&ports, key)).map(|(_, p, _)| p)
     }
 
     /// Resolve an instance's port name to its declaration. Exact declarations
@@ -247,7 +247,7 @@ impl Task {
 /// One entry per declaration, without expanding individual array channels.
 #[derive(Default)]
 pub struct PortDeclarations<'g> {
-    by_name: BTreeMap<(&'g str, &'g str), &'g Port>,
+    by_name: BTreeMap<&'g str, Vec<(usize, &'g Port)>>,
     pub(crate) tasks: Option<&'g BTreeMap<String, Task>>,
 }
 
@@ -264,20 +264,21 @@ impl<'g> PortDeclarations<'g> {
 
     /// Keep the first declaration and report the first duplicate in source order.
     pub(crate) fn add(&mut self, name: &'g str, task: &'g Task) -> Option<(usize, &'g Port)> {
-        let mut duplicate = None;
-        for (index, port) in task.ports.iter().enumerate() {
-            if let Entry::Vacant(entry) = self.by_name.entry((name, &port.name)) {
-                entry.insert(port);
-            } else {
-                duplicate.get_or_insert((index, port));
-            }
+        if task.ports.is_empty() {
+            return None;
         }
+        let ports = port_map(task.ports.iter().enumerate());
+        let duplicate = ports
+            .array_windows()
+            .filter_map(|[(_, first), next]| (first.name == next.1.name).then_some(*next))
+            .min_by_key(|p| p.0);
+        self.by_name.insert(name, ports);
         duplicate
     }
 
     /// Lookup by declaration name, including expanded memory ports.
     pub fn exact(&self, task: &str, name: &str) -> Option<&'g Port> {
-        self.by_name.get(&(task, name)).copied()
+        exact(self.by_name.get(task)?, name).map(|(_, p)| p)
     }
 
     /// As with [`Task::port`], an indexed stream can refer to its base port.
@@ -294,18 +295,21 @@ pub fn kernel_arg_index<'p>(
 ) -> impl Fn(&str) -> Option<u32> + 'p {
     let ports = port_map(args);
     move |name| {
-        let (start, _, channel) = resolve_binding(name, |key| ports.get(key).copied())?;
+        let (start, _, channel) = resolve_binding(name, |key| exact(&ports, key))?;
         start.checked_add(channel)
     }
 }
 
 // Keep the first declaration, including in unchecked graphs.
-fn port_map<'g, T>(ports: impl Iterator<Item = (T, &'g Port)>) -> BTreeMap<&'g str, (T, &'g Port)> {
-    let mut by_name = BTreeMap::new();
-    for (pos, port) in ports {
-        by_name.entry(port.name.as_str()).or_insert((pos, port));
-    }
-    by_name
+fn port_map<'g, T>(ports: impl Iterator<Item = (T, &'g Port)>) -> Vec<(T, &'g Port)> {
+    let mut ports: Vec<_> = ports.collect();
+    ports.sort_by_key(|&(_, p)| p.name.as_str());
+    ports
+}
+
+fn exact<'g, T: Copy>(ports: &[(T, &'g Port)], name: &str) -> Option<(T, &'g Port)> {
+    let i = ports.partition_point(|(_, p)| p.name.as_str() < name);
+    ports.get(i).copied().filter(|(_, p)| p.name == name)
 }
 
 fn resolve_port<'g>(name: &str, find: impl Fn(&str) -> Option<&'g Port>) -> Option<&'g Port> {

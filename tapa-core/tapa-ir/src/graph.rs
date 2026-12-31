@@ -702,6 +702,9 @@ impl TaskGraph {
         let originals = declarations
             .filter(|_| indexed.is_none())
             .and_then(|d| d.tasks);
+        // As in source validation, children enter the index before their
+        // callers. Every declaration in the checked subgraph is indexed once.
+        let mut ports = PortDeclarations::default();
         let tasks = self.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
             let check = |key: &str, body: &Task| {
                 body.ports
@@ -721,34 +724,8 @@ impl TaskGraph {
                 }
             }
             let result = summarize(name, task, children)?;
-            let mut ports = PortDeclarations::default();
-            if task.arguments().next().is_some() {
-                // Only the current caller and its callees can own a declaration.
-                let scope = || {
-                    std::iter::once(name)
-                        .chain(task.children().map(String::as_str))
-                        .filter_map(|n| definitions.get(n).map(|t| (n, t)))
-                };
-                // Physical scalar forwarding may resize. With no constants,
-                // channels or memories there is no constraint to check.
-                if task.fifos.is_empty()
-                    && task
-                        .arguments()
-                        .all(|(_, _, a)| a.cat.is_scalar() && a.name().is_some())
-                    && scope()
-                        .flat_map(|(_, t)| &t.ports)
-                        .all(|p| p.cat.is_scalar())
-                {
-                    if declarations.is_some() {
-                        forwarded.rows.insert(name, Box::default());
-                    }
-                    return Ok(result);
-                }
-                if indexed.is_none() {
-                    for (name, def) in scope() {
-                        ports.add(name, def);
-                    }
-                }
+            if indexed.is_none() {
+                ports.add(name, task);
             }
             indexed
                 .unwrap_or(&ports)
