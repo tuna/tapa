@@ -116,8 +116,7 @@ T peek(bool& is_success) const {
 /// Returns next token value or @c T() if empty (non-blocking, non-EoT).
 T peek(std::nullptr_t) const {
   TAPA_PRAGMA(HLS inline)
-  bool ignored;
-  return peek(ignored);
+  return read_value(Action::Peek);
 }
 
 /// Reads without blocking and reports success in @p is_success.
@@ -129,8 +128,7 @@ T read(bool& is_success) {
 /// Reads without blocking and returns @c T() if empty.
 T read(std::nullptr_t) {
   TAPA_PRAGMA(HLS inline)
-  bool ignored;
-  return read(ignored);
+  return read_value(Action::Read);
 }
 #else
 TAPA_FUNC bool try_read(T& value) {

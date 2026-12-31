@@ -399,11 +399,8 @@ struct accessor<mmaps<T, S>, Arg> {
   }
   template <typename Instance>
   static void access(Instance& instance, int& idx, const mmaps<T, S>& arg) {
-    for (uint64_t i = 0; i < S; ++i) {
-      instance.SetBufferArg(idx, arg[i].get(), byte_count<T>(arg[i].size()),
-                            buffer_access<Arg>);
-      ++idx;
-    }
+    for (uint64_t i = 0; i < S; ++i)
+      accessor<mmap<T>, Arg>::access(instance, idx, arg[i]);
   }
 };
 
