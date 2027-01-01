@@ -19,10 +19,10 @@ pub(super) const DONE_Q: &str = "__tapa_done_q";
 impl InstanceSignals<'_> {
     /// A detached child only consumes start and ready. A joined child also
     /// consumes the parent's release and holds its completion until then.
-    pub(super) fn controller(
+    pub(super) fn controller<S: Into<String>>(
         &self,
-        distributed: Option<(&str, &str)>,
-        join: Option<(&str, &str)>,
+        distributed: Option<(String, &str)>,
+        join: Option<(S, S)>,
     ) -> ModuleInstance {
         debug_assert_eq!(
             join.is_none(),
@@ -30,17 +30,17 @@ impl InstanceSignals<'_> {
             "only a detached child can omit the release and completion pins"
         );
         let mode = ParamArg::int("AUTORUN", join.is_none());
-        let (name, params) = if distributed.is_some() {
+        let (name, params, (start, reset_n)) = if let Some(inputs) = distributed {
             let name = local_controller_instance_name(self.instance_name());
-            (name, vec![mode])
+            (name, vec![mode], inputs)
         } else {
+            // Detached local tasks see only the launch accepted in IDLE.
+            // Joined children already gate the parent's return to IDLE.
+            let start = join.as_ref().map_or(START_Q, |_| HANDSHAKE_START);
+            let inputs = (start.to_owned(), HANDSHAKE_RST_N);
             let local = ParamArg::int("DISTRIBUTED", false);
-            (self.name("state"), vec![mode, local])
+            (self.name("state"), vec![mode, local], inputs)
         };
-        // Detached local tasks see only the launch accepted in IDLE.
-        // Joined children already gate the parent's return to IDLE.
-        let local_start = join.map_or(START_Q, |_| HANDSHAKE_START);
-        let (start, reset_n) = distributed.unwrap_or((local_start, HANDSHAKE_RST_N));
         let [release, done, idle, completion] = if let Some((release, completion)) = join {
             [
                 Expr::ident(release),
@@ -79,7 +79,7 @@ impl GlobalController<'_> {
     pub(super) fn instantiate(
         self,
         module: &mut Declarations<'_>,
-        completions: &[String],
+        mut completions: Vec<String>,
         rings: &[super::rings::RingPins],
     ) -> Result<(), crate::error::CodegenError> {
         let scope = match self {
@@ -96,13 +96,13 @@ impl GlobalController<'_> {
         for pin in [&start, &release] {
             add_wire(module, pin, 1)?;
         }
-        let joined = || completions.iter().map(Expr::ident);
-        let done = Expr::all(joined().chain(super::rings::drained_signals(rings).map(Expr::ident)));
         let clear = if matches!(self, Self::Local) {
             Expr::lit("1'b1")
         } else {
-            Expr::all(joined().map(Expr::logical_not))
+            Expr::all(completions.iter().map(Expr::ident).map(Expr::logical_not))
         };
+        completions.extend(super::rings::drained_signals(rings).map(str::to_owned));
+        let done = Expr::all(completions.into_iter().map(Expr::ident));
         let mut reset = Expr::lit("");
         let make = |name| ModuleInstance::new("tapa_global_controller", name);
         let controller = match self {

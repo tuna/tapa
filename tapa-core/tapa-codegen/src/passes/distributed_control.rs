@@ -286,8 +286,7 @@ impl<'a> DistributedControlPlan<'a> {
         if let Some(ports) = launch {
             child.connect(module, Launch, ports.map(super::packed));
         }
-        let join = release.as_deref().zip(done.as_deref());
-        module.add_instance(signals.controller(Some((&start, &reset_n)), join));
+        module.add_instance(signals.controller(Some((start, &reset_n)), release.zip(done)));
         Ok(reset_n)
     }
 
@@ -300,10 +299,11 @@ impl<'a> DistributedControlPlan<'a> {
             if let Some(done) = self.nodes[index].completions.take() {
                 self.instantiate(module, index, Reg)?;
                 let scope = &self.nodes[index];
-                GlobalController::Scope(&self, &scope.signals).instantiate(module, &done, &[])?;
+                GlobalController::Scope(&self, &scope.signals).instantiate(module, done, &[])?;
             }
         }
-        GlobalController::Root(&self).instantiate(module, &self.root_completion_signals, rings)
+        let done = std::mem::take(&mut self.root_completion_signals);
+        GlobalController::Root(&self).instantiate(module, done, rings)
     }
 }
 
