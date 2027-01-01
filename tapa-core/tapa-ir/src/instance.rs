@@ -8,6 +8,7 @@ use serde::de::{self, value};
 use serde::{Deserialize, Serialize};
 
 use crate::port::ArgCategory;
+use crate::task::PortDeclarations;
 use crate::ControlChannel;
 
 /// A constant's converted bits, sized to the child port's width.
@@ -158,6 +159,30 @@ impl TaskInstance {
     #[must_use]
     pub fn launch_header_width(&self) -> u32 {
         1 + u32::from(!self.is_autorun())
+    }
+
+    /// Payload in packing order as (child port, argument, bits per lane).
+    /// Only a local RTL header can supply a missing scalar width.
+    /// Memory addresses have the protocol width regardless of element
+    /// size. Leave hmaps grouped until emission validates their geometry.
+    pub fn launch_fields<'a>(
+        &'a self,
+        child: &'a str,
+        ports: &'a PortDeclarations<'_>,
+    ) -> impl Iterator<Item = (&'a str, &'a Arg, Option<u32>)> {
+        self.args.iter().filter_map(move |(name, arg)| {
+            let width = if arg.cat.is_scalar() {
+                ports
+                    .exact(child, name)
+                    .filter(|p| p.cat.is_scalar() && p.width > 0)
+                    .map(|p| p.width)
+            } else if arg.cat.is_mmap_like() {
+                Some(tapa_protocol::AXI_ADDR_WIDTH)
+            } else {
+                return None;
+            };
+            Some((name.as_str(), arg, width))
+        })
     }
 
     /// Forward channels in placement order, followed by a joined child's return.

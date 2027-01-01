@@ -451,7 +451,7 @@ enum ControlSource<'a, 'rtl> {
 /// keep both the declaration and the HLS pin. A local stage can preserve
 /// an RTL range while a Launch field needs a verified number of bits.
 struct ControlWidth<'a> {
-    name: &'a str,
+    port: &'a str,
     declared: Option<u32>,
     pin: Option<(&'a Port, Option<u32>)>,
 }
@@ -466,8 +466,13 @@ impl ControlSource<'_, '_> {
         mut emit: impl FnMut(String, Expr, ControlWidth<'_>) -> Result<(), CodegenError>,
     ) -> Result<(), CodegenError> {
         let pins = interfaces.get(child);
-        for (port, arg) in &instance.invocation.args {
-            let declaration = interfaces.declarations.port(child, port);
+        let declarations = &interfaces.declarations;
+        for (port, arg, declared) in instance.invocation.launch_fields(child, declarations) {
+            let width = |pin| ControlWidth {
+                port,
+                declared,
+                pin,
+            };
             if arg.cat.is_scalar() {
                 let driver = match &arg.arg {
                     ArgSource::Literal(value) => Expr::lit(value.to_string()),
@@ -476,27 +481,20 @@ impl ControlSource<'_, '_> {
                         Self::Scope(owner, _) => owner.scalar_name(name),
                     }),
                 };
-                let width = ControlWidth {
-                    name: port,
-                    declared: declaration
-                        .filter(|p| p.cat.is_scalar() && p.width > 0)
-                        .map(|p| p.width),
-                    pin: pins.and_then(|p| p.scalar(port)),
-                };
-                emit(instance.scalar_name(port), driver, width)?;
+                let pin = pins.and_then(|p| p.scalar(port));
+                emit(instance.scalar_name(port), driver, width(pin))?;
                 continue;
             }
-            let Some(parent) = arg.name().filter(|_| arg.cat.is_mmap_like()) else {
-                continue;
-            };
+            let Some(parent) = arg.name() else { continue };
+            let declaration = declarations.port(child, port);
             let count = declaration.and_then(|port| port.chan_count);
             // Flattening retains control registers even when no leaf uses the
             // memory. Project addresses from the original declarations.
             let source = match self {
                 Self::Parent(ports, _) => ports.and_then(|p| p.declaration(parent)),
-                Self::Scope(_, task) => interfaces.declarations.port(task, parent),
+                Self::Scope(_, task) => declarations.port(task, parent),
             };
-            let width = match (self, declaration) {
+            let channel_bits = match (self, declaration) {
                 (Self::Parent(..), Some(port)) if count.is_some() => MMapConnection::axi_geometry(
                     format_args!("hmap `{parent}`"),
                     port.width,
@@ -508,7 +506,7 @@ impl ControlSource<'_, '_> {
             };
             let formal = ModulePorts::memory(pins, port);
             for (channel, lane) in memory_lanes(&formal, count) {
-                let base = match (self, channel, width) {
+                let base = match (self, channel, channel_bits) {
                     // A plain mmap indexes the entire hmap from zero.
                     (_, None, _) if source.is_some_and(|p| p.chan_count.is_some()) => {
                         Expr::lit("64'd0")
@@ -522,13 +520,7 @@ impl ControlSource<'_, '_> {
                         Expr::ident(wires.offset(ports, &ModulePorts::memory(ports, parent)))
                     }
                 };
-                let name = instance.offset(&lane);
-                let address = ControlWidth {
-                    name: port,
-                    declared: Some(tapa_protocol::AXI_ADDR_WIDTH),
-                    pin: None,
-                };
-                emit(name, base, address)?;
+                emit(instance.offset(&lane), base, width(None))?;
             }
         }
         Ok(())

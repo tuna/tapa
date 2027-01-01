@@ -317,22 +317,15 @@ impl FloorGraphBuilder<'_> {
         });
 
         for (child, (definition, _, instance)) in self.top.invocations().enumerate() {
-            let canonical = &self.vertices[child].name;
-            let launch_width = self.control_launch_width(definition, instance, canonical)?;
+            let launch = self.control_launch_width(definition, instance, child)?;
             // Launch and the one-bit reset use the same path in every build.
-            let overflow = |name: &str, channel| GraphError::ControlWidthOverflow {
-                instance: name.into(),
-                channel,
-            };
-            launch_width
+            launch
                 .checked_add(1)
                 .and_then(|width| self.add_net(global, child, width, NetKind::LaunchReset))
-                .ok_or_else(|| overflow(&self.vertices[child].name, ControlChannel::Reset))?;
+                .ok_or_else(|| self.control_overflow(child, ControlChannel::Reset))?;
             if !instance.is_autorun() {
                 self.add_net(child, global, 1, NetKind::Completion)
-                    .ok_or_else(|| {
-                        overflow(&self.vertices[child].name, ControlChannel::Completion)
-                    })?;
+                    .ok_or_else(|| self.control_overflow(child, ControlChannel::Completion))?;
             }
         }
         Ok(())
@@ -361,22 +354,26 @@ impl FloorGraphBuilder<'_> {
         Some(())
     }
 
+    fn control_overflow(&self, child: usize, channel: ControlChannel) -> GraphError {
+        GraphError::ControlWidthOverflow {
+            instance: self.vertices[child].name.clone(),
+            channel,
+        }
+    }
+
     fn control_launch_width(
         &self,
         definition: &str,
         instance: &tapa_ir::TaskInstance,
-        instance_name: &str,
+        child: usize,
     ) -> Result<u32, GraphError> {
         let mut width = instance.launch_header_width();
         let metadata = |port: &str, detail| GraphError::ScalarMetadata {
-            instance: instance_name.to_owned(),
+            instance: self.vertices[child].name.clone(),
             port: port.to_owned(),
             detail,
         };
-        let overflow = || GraphError::ControlWidthOverflow {
-            instance: instance_name.to_owned(),
-            channel: ControlChannel::Launch,
-        };
+        let overflow = || self.control_overflow(child, ControlChannel::Launch);
         let formals = &self.flat.tasks[definition].ports;
         for port in formals.iter().filter(|p| p.cat.is_scalar()) {
             let detail = match instance.args.get(&port.name).map(|arg| arg.cat) {
@@ -393,20 +390,17 @@ impl FloorGraphBuilder<'_> {
             };
             return Err(metadata(&port.name, detail));
         }
-        // Declarations supply scalar widths. Each validated direct memory
-        // contributes one address, including an async bridge.
-        for (name, arg) in &instance.args {
+        // Charge scalar declarations above in diagnostic order. Each
+        // validated direct memory here has exactly one address lane.
+        for (name, arg, bits) in instance.launch_fields(definition, &self.ports) {
+            let Some(bits) = bits else {
+                return Err(metadata(
+                    name,
+                    "instance argument is scalar but child scalar port metadata is missing".into(),
+                ));
+            };
             if arg.cat.is_mmap_like() {
-                width = width.checked_add(64).ok_or_else(overflow)?;
-            } else if arg.cat.is_scalar() {
-                let formal = self.ports.port(definition, name);
-                if formal.is_none_or(|p| !p.cat.is_scalar()) {
-                    return Err(metadata(
-                        name,
-                        "instance argument is scalar but child scalar port metadata is missing"
-                            .into(),
-                    ));
-                }
+                width = width.checked_add(bits).ok_or_else(overflow)?;
             }
         }
         Ok(width)

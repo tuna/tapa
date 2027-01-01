@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tapa_ir::floorplan::{FloorplanResult, RoutedFloorplan};
 use tapa_ir::port::sanitize_identifier_name;
-use tapa_ir::transforms::{FlatProjection, OccurrenceId};
+use tapa_ir::transforms::{FlatProjection, OccurrenceId, TaskOccurrence};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name,
     local_controller_instance_name, ControlChannel, PipelineRoute, TaskInstance,
@@ -121,49 +121,42 @@ impl<'a> DistributedControlPlan<'a> {
             root_completion_signals: Vec::new(),
             flush_cycles: 0,
         };
-        let graph = interfaces.graph;
-        let root = ControlSource::Parent(interfaces.get(&graph.top), wires);
+        let design = interfaces.design;
+        let root = ControlSource::Parent(interfaces.get(&interfaces.graph.top), wires);
         for ordinal in 0..count {
-            let (owner, definition, instance, invocation, scope) =
-                if let Some(projection) = interfaces.projection {
-                    let id = OccurrenceId(ordinal);
-                    let occurrence = &projection.occurrences[id.0];
-                    let invocation = projected_invocation(interfaces.design, projection, id)?;
-                    let owner = occurrence.owner;
-                    let definition = occurrence.definition.as_ref();
-                    let instance = occurrence.global_name.as_str();
-                    let scope = occurrence.flat_index.is_none();
-                    (owner, definition, instance, invocation, scope)
-                } else {
-                    let ((task, _, call), name) = &wires.children[ordinal];
-                    (None, *task, name.as_ref(), *call, false)
-                };
+            let (child, instance, invocation, owner, scope) = if let Some(p) = plan.projection {
+                let (occ, call) = projected_invocation(design, p, OccurrenceId(ordinal))?;
+                let child = occ.definition.as_ref();
+                let name = occ.global_name.as_str();
+                (child, name, call, occ.owner, occ.flat_index.is_none())
+            } else {
+                let ((task, _, call), name) = &wires.children[ordinal];
+                (*task, name.as_ref(), *call, None, false)
+            };
             // Owners precede their children even when flat task groups reorder leaves.
-            let (source, completions) = match (interfaces.projection, owner) {
+            let (source, completions) = match (plan.projection, owner) {
                 (Some(p), Some(OccurrenceId(id))) => {
-                    let (signals, done) = plan
+                    let owner = plan
                         .nodes
                         .get_mut(id)
-                        .and_then(|n| Some((&n.signals, n.completions.as_mut()?)))
-                        .ok_or_else(|| {
-                            invalid_floorplan(format!(
-                                "generated child `{instance}` has no control owner"
-                            ))
-                        })?;
-                    (
-                        ControlSource::Scope(signals, &p.occurrences[id].definition),
-                        done,
-                    )
+                        .and_then(|n| Some((&n.signals, n.completions.as_mut()?)));
+                    let Some((signals, done)) = owner else {
+                        return Err(invalid_floorplan(format!(
+                            "generated child `{instance}` has no control owner"
+                        )));
+                    };
+                    let task = &p.occurrences[id].definition;
+                    (ControlSource::Scope(signals, task), done)
                 }
                 _ => (root, &mut plan.root_completion_signals),
             };
-            validate_scalar_arguments(interfaces.design, definition, instance, invocation)?;
+            validate_scalar_arguments(design, child, instance, invocation)?;
             let signals =
                 InstanceSignals::for_invocation(instance, invocation, (&wires.prefix, ordinal));
             let mut launch_width = invocation.launch_header_width();
             let mut payload = Vec::new();
-            source.drive(interfaces, definition, &signals, |output, source, width| {
-                let width = width.launch(definition)?;
+            source.drive(interfaces, child, &signals, |output, source, width| {
+                let width = width.launch(child)?;
                 payload.push((output, source, width));
                 launch_width = launch_width.checked_add(width).ok_or_else(|| {
                     invalid_floorplan(format!(
@@ -399,30 +392,32 @@ fn validate_scope_inventory(
     Ok(())
 }
 
+/// Check the physical leaf, but drive its launch from the original call.
+/// Upper scopes retain their own calls even when they have no flat leaves.
 fn projected_invocation<'a>(
-    graph: &'a tapa_ir::Design,
-    projection: &FlatProjection,
+    design: &'a tapa_ir::Design,
+    projection: &'a FlatProjection,
     id: OccurrenceId,
-) -> Result<&'a TaskInstance, CodegenError> {
-    let invocation = projection.source_invocation(graph, id).ok_or_else(|| {
+) -> Result<(&'a TaskOccurrence, &'a TaskInstance), CodegenError> {
+    let call = projection.source_invocation(design, id).ok_or_else(|| {
         invalid_floorplan("flat projection has an unresolved original invocation")
     })?;
     let occurrence = &projection.occurrences[id.0];
     if let Some(index) = occurrence.flat_index {
         let top = &projection.flat.tasks[&projection.flat.top];
-        let instance = occurrence.global_name.as_str();
-        let (name, _, flat) = top
-            .invocation_at(&occurrence.definition, index)
-            .filter(|&(task, index, call)| {
-                call.canonical_name(task, index) == instance
-                    && call.is_autorun() == invocation.is_autorun()
-            })
-            .ok_or_else(|| {
-                invalid_floorplan(format!("projected leaf `{instance}` has no control plan"))
-            })?;
-        validate_scalar_arguments(graph, name, instance, flat)?;
+        let child = occurrence.definition.as_ref();
+        let name = occurrence.global_name.as_str();
+        let leaf = top.invocation_at(child, index).filter(|&(_, i, leaf)| {
+            leaf.canonical_name(child, i) == name && leaf.is_autorun() == call.is_autorun()
+        });
+        let Some((_, _, flat)) = leaf else {
+            return Err(invalid_floorplan(format!(
+                "projected leaf `{name}` has no control plan"
+            )));
+        };
+        validate_scalar_arguments(design, child, name, flat)?;
     }
-    Ok(invocation)
+    Ok((occurrence, call))
 }
 
 fn validate_scalar_arguments(
@@ -441,7 +436,7 @@ fn validate_scalar_arguments(
 
 impl super::ControlWidth<'_> {
     fn launch(self, child_name: &str) -> Result<u32, CodegenError> {
-        let port = self.name;
+        let port = self.port;
         match (self.declared, self.pin) {
             (None, _) => Err(invalid_floorplan(format!(
                 "cannot resolve topology scalar width for `{child_name}.{port}`",

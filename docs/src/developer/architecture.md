@@ -908,8 +908,12 @@ register initializers from the original body.
 
 ### Coordinate launch and completion
 
-Local FSMs and distributed controllers take their scalars and base
-addresses from the original invocation, even after datapath flattening.
+`TaskInstance::launch_fields` lists each scalar or memory argument
+in child argument name order, with its width per lane. Local FSMs and
+distributed controllers use the original invocation after flattening.
+Placement checks scalar declarations in source order and counts one
+address per direct memory, including an async bridge.
+
 For an indexed scalar such as `p[0]` in a task graph, use the reported or
 exact input pin first, then the shell spelling `p_0` or its HLS alias.
 Distinct scalar inputs must keep distinct physical pins. Private argument
