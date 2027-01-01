@@ -2424,6 +2424,7 @@ impl tapa_ir::instance::TaskInstance
 pub fn tapa_ir::instance::TaskInstance::canonical_name(&self, &str, usize) -> alloc::borrow::Cow<'_, str>
 pub fn tapa_ir::instance::TaskInstance::control_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::ControlChannel>
 pub const fn tapa_ir::instance::TaskInstance::is_autorun(&self) -> bool
+pub fn tapa_ir::instance::TaskInstance::launch_fields<'a>(&'a self, &'a str, &'a tapa_ir::task::PortDeclarations<'_>) -> impl core::iter::traits::iterator::Iterator<Item = (&'a str, &'a tapa_ir::instance::Arg, core::option::Option<u32>)>
 pub fn tapa_ir::instance::TaskInstance::launch_header_width(&self) -> u32
 impl core::clone::Clone for tapa_ir::instance::TaskInstance
 pub fn tapa_ir::instance::TaskInstance::clone(&self) -> tapa_ir::instance::TaskInstance
@@ -6675,6 +6676,7 @@ impl tapa_ir::instance::TaskInstance
 pub fn tapa_ir::instance::TaskInstance::canonical_name(&self, &str, usize) -> alloc::borrow::Cow<'_, str>
 pub fn tapa_ir::instance::TaskInstance::control_channels(&self) -> impl core::iter::traits::iterator::Iterator<Item = tapa_ir::floorplan::ControlChannel>
 pub const fn tapa_ir::instance::TaskInstance::is_autorun(&self) -> bool
+pub fn tapa_ir::instance::TaskInstance::launch_fields<'a>(&'a self, &'a str, &'a tapa_ir::task::PortDeclarations<'_>) -> impl core::iter::traits::iterator::Iterator<Item = (&'a str, &'a tapa_ir::instance::Arg, core::option::Option<u32>)>
 pub fn tapa_ir::instance::TaskInstance::launch_header_width(&self) -> u32
 impl core::clone::Clone for tapa_ir::instance::TaskInstance
 pub fn tapa_ir::instance::TaskInstance::clone(&self) -> tapa_ir::instance::TaskInstance
