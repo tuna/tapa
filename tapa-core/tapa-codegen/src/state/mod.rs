@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::{Design, TaskInstance};
+use tapa_ir::{Design, Task, TaskInstance};
 use tapa_protocol::{stream_ports, HlsPins, PortDir};
 use tapa_rtl::module::identifier;
 use tapa_rtl::port::{Direction, Port};
@@ -36,7 +36,7 @@ pub fn memory_channel(bus: &str, channel: Option<u32>) -> Cow<'_, str> {
 /// Scalar and address inputs of an upper task in C++ signature order.
 /// The AXI-Lite slave has the same inputs followed by ring counters.
 pub fn control_inputs(
-    task: &tapa_ir::Task,
+    task: &Task,
     controls: &tapa_ir::port::ControlNames<'_>,
 ) -> Vec<(String, u32)> {
     let mut inputs = Vec::new();
@@ -64,7 +64,7 @@ pub struct Interfaces<'a> {
     pub(crate) control_s_axi: bool,
     pub(crate) floorplan: Option<&'a tapa_ir::FloorplanResult>,
     pub(crate) declarations: Arc<PortDeclarations<'a>>,
-    modules: BTreeMap<&'a str, ModulePorts<'a>>,
+    modules: Vec<(&'a str, ModulePorts<'a>)>,
 }
 
 impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
@@ -79,34 +79,35 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
         shells: impl IntoIterator<Item = (&'a str, &'a VerilogModule)>,
     ) -> Interfaces<'a> {
         let design = self.design.borrow();
+        let graph = self.data_design();
+        let rtl = self
+            .module_map
+            .iter()
+            .map(|(name, rtl)| (name.as_str(), rtl.as_ref()));
+        // Sort references before building the larger pin indexes. With a
+        // stable sort, a generated shell wins over its source header.
+        let mut headers: Vec<_> = shells.into_iter().chain(rtl).collect();
+        headers.sort_by_key(|entry| entry.0);
+        headers.dedup_by_key(|entry| entry.0);
         let mut interfaces = Interfaces {
             design,
-            graph: self.data_design(),
+            graph,
             projection: self.flat_projection.as_ref(),
             distributed_control: self.supports_distributed_control(),
             control_s_axi: self.top_instantiates_control_s_axi(),
             floorplan: None,
             declarations: Arc::new(PortDeclarations::of_tasks(&design.tasks)),
-            modules: BTreeMap::new(),
+            modules: Vec::with_capacity(headers.len()),
         };
-        let headers = self
-            .module_map
-            .iter()
-            .map(|(name, rtl)| (name.as_str(), rtl.as_ref()));
-        for (name, rtl) in headers.chain(shells) {
+        for (name, rtl) in headers {
             let header = ModulePorts::new(rtl, Some((name, &interfaces)));
-            interfaces.modules.insert(name, header);
+            interfaces.modules.push((name, header));
         }
         // All calls share one physical interface. A partial header can
         // collapse lane zero even when some callers omit that argument.
-        for (child, calls) in interfaces
-            .graph
-            .tasks
-            .values()
-            .flat_map(tapa_ir::Task::call_groups)
-        {
-            if let Some(ports) = interfaces.modules.get_mut(child.as_str()) {
-                ports.calls.push(calls);
+        for (child, calls) in graph.tasks.values().flat_map(Task::call_groups) {
+            if let Some(i) = interfaces.index(child) {
+                interfaces.modules[i].1.calls.push(calls);
             }
         }
         interfaces
@@ -114,8 +115,12 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
 }
 
 impl<'a> Interfaces<'a> {
+    fn index(&self, name: &str) -> Option<usize> {
+        self.modules.binary_search_by_key(&name, |p| p.0).ok()
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
-        self.modules.get(name)
+        Some(&self.modules[self.index(name)?].1)
     }
 }
 
@@ -131,7 +136,7 @@ pub struct ModulePorts<'a> {
     pub pins: HlsPins<'a>,
     pub controls: tapa_ir::port::ControlNames<'a>,
     pub async_fifos: OnceCell<crate::passes::async_mmap::FifoMembers<'a>>,
-    pub task: Option<&'a tapa_ir::Task>,
+    pub task: Option<&'a Task>,
     declarations: Option<(&'a str, Arc<PortDeclarations<'a>>)>,
     calls: Vec<&'a [TaskInstance]>,
     streams: [OnceCell<RefCell<Streams<'a>>>; 2],
