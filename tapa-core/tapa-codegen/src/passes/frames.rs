@@ -227,18 +227,14 @@ pub(super) fn thread_views<'a>(
                 .push((name, channel.frame));
         }
         let output = arg.cat.is_output_stream();
-        let data = stream_ports(output)
-            .iter()
-            .filter_map(|pin| source.stream(name, pin.suffix, false));
-        let peek = ISTREAM_PORTS
-            .iter()
-            .filter(|p| !output && (fifo.frame.is_some() || p.direction == PortDir::Input))
-            .map(|pin| pin.suffix)
-            .chain(output.then_some(""))
-            .filter_map(|suffix| source.stream(name, suffix, true));
+        let data = source.stream(name, output, false);
+        let mut peek = source.stream(name, output, true);
+        if fifo.frame.is_none() {
+            peek[2] = None; // Peek read strobes are used only for removing frame groups.
+        }
         // A replaced peek can be another lane's active primary. Keep a
         // shared pin for its remaining owner, including its own peek.
-        for pin in data.chain(peek) {
+        for pin in data.into_iter().chain(peek).flatten() {
             let pin = identifier(&pin.name);
             let owner = owners.entry(pin).or_default();
             if fifo.frame.is_none() && owner.replace(name).is_some_and(|other| other != name) {

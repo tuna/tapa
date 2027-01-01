@@ -563,12 +563,16 @@ fn passthrough(name: impl Into<String>) -> PortArg {
 }
 
 impl<'a> ModulePorts<'a> {
-    fn required_stream_pin(&self, name: &str, suffix: &str) -> Result<&'a Port, BuilderError> {
-        self.stream(name, suffix, false)
-            .ok_or_else(|| BuilderError::MissingPort {
-                module: self.module.name.clone(),
-                name: format!("{name}{suffix}"),
-            })
+    fn required_stream_pin(
+        &self,
+        name: &str,
+        writes: bool,
+        i: usize,
+    ) -> Result<&'a Port, BuilderError> {
+        self.stream(name, writes, false)[i].ok_or_else(|| BuilderError::MissingPort {
+            module: self.module.name.clone(),
+            name: format!("{name}{}", tapa_protocol::stream_ports(writes)[i].suffix),
+        })
     }
 
     /// Async FIFO data pins and memory offsets may carry extra high bits.

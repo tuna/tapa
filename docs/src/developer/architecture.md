@@ -369,13 +369,19 @@ name. For an array lane the primary signal starts with `q_2_s` and its
 peek starts with `q_peek_2`.
 
 Bridge wiring and floorplanning index `async_mmap` FIFO pins by memory and
-AXI channel on the first bridge lookup per module. Reserve the resolved
-address input of each direct memory first. For instance, in a custom
-shell with `mem_read_addr_aux` and an asynchronous `mem`, the direct input
-`mem_read_addr_aux_offset` stays separate from `mem_read_addr_offset`
-in either declaration order. Only unconditional constant zeros on every
-activity output prove a channel idle. A preprocessor guard,
-an explicit drive strength or a `supply1` net prevents a zero assignment
+AXI channel on the first bridge lookup per module. Leave each selected
+stream pin to its lane, including unused lanes present in the header.
+An array named `mem_read_data` can coexist with the unindexed read
+channel of `mem`. Only a singleton or a bound lane zero can take its
+unindexed pins, and only when that lane actually selects them.
+
+Reserve the resolved address input of each direct memory first. For
+instance, in a custom shell with `mem_read_addr_aux` and an asynchronous
+`mem`, the direct input `mem_read_addr_aux_offset` stays separate from
+`mem_read_addr_offset` in either declaration order. Only unconditional
+constant zeros on every activity output prove a channel idle. A
+preprocessor guard, an explicit drive strength or a `supply1` net
+prevents a zero assignment
 from proving a tie-off. Missing activity pins keep the channel live.
 
 Both paths check the direction and known width of each selected FIFO
@@ -522,8 +528,10 @@ the FIFO base can number the entire interface.
 
 Codegen uses the task's declaration index to resolve each FIFO and
 break ties between overlapping names. All lanes of an array share
-their declaration position. Synthesis, codegen and HLS cosimulation
-use the same `fifo_signals` iterator for reported pins.
+their declaration position. Each header records the selected data,
+status and transfer pins independently for each requested primary or
+peek. Synthesis, codegen and HLS cosimulation use the same
+`fifo_signals` iterator for reported pins.
 
 Native HLS names the FIFO data and peek groups independently. The
 aggregate `hls/TASK/report/csynth.xml` lists a stream argument's data
@@ -597,7 +605,10 @@ When a module header is present, each primary FIFO connection must have
 a matching pin in the expected direction. The HLS report takes precedence.
 For a single stream, try its conventional `_s` spelling before other HLS
 infixes. A bare primary such as `q_peek` belongs to its own stream when
-needed there. No instance can connect the same named pin twice.
+needed there. Resolve longer declared names first. For example,
+`q_peek_s` can force `q_peek` to retain its bare pins, leaving none
+for the optional peek of `q`. No instance can connect the same named
+pin twice.
 The writer sets the word width of an internal FIFO. All resolved data
 and peek pins must match the width of the connecting wire. Status and
 transfer pins each carry one bit. A forwarded native stream with a FIFO

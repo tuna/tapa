@@ -75,11 +75,8 @@ pub fn render_rtl(
             shells.push((name.as_str(), shell.inner));
         }
     }
-    let mut interfaces = state.interfaces();
+    let mut interfaces = state.with_shells(shells.iter().map(|(name, rtl)| (*name, rtl)));
     interfaces.floorplan = candidate;
-    for (name, rtl) in &shells {
-        interfaces.insert(name, rtl);
-    }
     let (tasks, views) = interfaces.plan_mmaps(graph.tasks.keys().map(String::as_str))?;
     for (name, connections) in tasks {
         let task = &graph.tasks[name];

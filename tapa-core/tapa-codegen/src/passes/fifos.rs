@@ -299,7 +299,7 @@ impl Interfaces<'_> {
         }
         let binding = writer?;
         let header = self.get(binding.invocation.0)?;
-        let data = header.stream(binding.port_name, OSTREAM_PORTS[0].suffix, false)?;
+        let data = header.stream(binding.port_name, true, false)[0]?;
         header.pin_width(&data.name)
     }
 
@@ -380,8 +380,8 @@ fn connect_external(
         return Ok(None);
     }
     let mut physical = [""; ISTREAM_PORTS.len()];
-    for (pin, slot) in stream_ports(!input).iter().zip(&mut physical) {
-        *slot = &source.required_stream_pin(name, pin.suffix)?.name;
+    for (i, (pin, slot)) in stream_ports(!input).iter().zip(&mut physical).enumerate() {
+        *slot = &source.required_stream_pin(name, !input, i)?.name;
         bind_pin(mm, slot, *pin, Some(width))?;
     }
     if let Some(frame) = private {

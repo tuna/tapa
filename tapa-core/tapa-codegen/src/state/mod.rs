@@ -1,14 +1,15 @@
 //! Enriched topology, attached RTL and memory connection plans.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::FlatProjection;
-use tapa_ir::Design;
-use tapa_protocol::{HlsPins, PortDir};
+use tapa_ir::{Design, TaskInstance};
+use tapa_protocol::{stream_ports, HlsPins, PortDir};
 use tapa_rtl::module::identifier;
 use tapa_rtl::port::{Direction, Port};
 use tapa_rtl::VerilogModule;
@@ -70,6 +71,13 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
     /// Index the physical task pins for memory and stream queries.
     #[must_use]
     pub fn interfaces(&self) -> Interfaces<'_> {
+        self.with_shells([])
+    }
+
+    pub(super) fn with_shells<'a>(
+        &'a self,
+        shells: impl IntoIterator<Item = (&'a str, &'a VerilogModule)>,
+    ) -> Interfaces<'a> {
         let design = self.design.borrow();
         let mut interfaces = Interfaces {
             design,
@@ -81,23 +89,40 @@ impl<D: std::borrow::Borrow<Design>> rtl_state::TopologyWithRtl<D> {
             declarations: Arc::new(PortDeclarations::of_tasks(&design.tasks)),
             modules: BTreeMap::new(),
         };
-        for (name, rtl) in &self.module_map {
-            interfaces.insert(name, rtl);
+        let headers = self
+            .module_map
+            .iter()
+            .map(|(name, rtl)| (name.as_str(), rtl.as_ref()));
+        for (name, rtl) in headers.chain(shells) {
+            let header = ModulePorts::new(rtl, Some((name, &interfaces)));
+            interfaces.modules.insert(name, header);
+        }
+        // All calls share one physical interface. A partial header can
+        // collapse lane zero even when some callers omit that argument.
+        for (child, calls) in interfaces
+            .graph
+            .tasks
+            .values()
+            .flat_map(tapa_ir::Task::call_groups)
+        {
+            if let Some(ports) = interfaces.modules.get_mut(child.as_str()) {
+                ports.calls.push(calls);
+            }
         }
         interfaces
     }
 }
 
 impl<'a> Interfaces<'a> {
-    pub(super) fn insert(&mut self, name: &'a str, rtl: &'a VerilogModule) {
-        let header = ModulePorts::new(rtl, Some((name, self)));
-        self.modules.insert(name, header);
-    }
-
     pub(crate) fn get(&self, name: &str) -> Option<&ModulePorts<'a>> {
         self.modules.get(name)
     }
 }
+
+// Actual pins in protocol order. Data and handshake can use different stems.
+// Each logical lane resolves its primary and optional peek independently.
+type Group<'a> = [Option<&'a Port>; tapa_protocol::ISTREAM_PORTS.len()];
+type Streams<'a> = BTreeMap<String, [Option<Group<'a>>; 2]>;
 
 /// A module's scalar pins belong to their arguments even when they match
 /// the spelling of an AXI offset, channel or async FIFO pin.
@@ -108,6 +133,8 @@ pub struct ModulePorts<'a> {
     pub async_fifos: OnceCell<crate::passes::async_mmap::FifoMembers<'a>>,
     pub task: Option<&'a tapa_ir::Task>,
     declarations: Option<(&'a str, Arc<PortDeclarations<'a>>)>,
+    calls: Vec<&'a [TaskInstance]>,
+    streams: [OnceCell<RefCell<Streams<'a>>>; 2],
     widths: tapa_rtl::port::Widths<'a>,
     by_name: HashMap<&'a str, (&'a Port, OnceCell<Option<u32>>)>,
 }
@@ -132,6 +159,8 @@ impl<'a> ModulePorts<'a> {
                 })
                 .unwrap_or_default(),
             async_fifos: OnceCell::new(),
+            calls: Vec::new(),
+            streams: Default::default(),
             task,
             declarations: source.map(|(name, interfaces)| (name, interfaces.declarations.clone())),
             widths: tapa_rtl::port::Widths::new(&module.parameters),
@@ -322,55 +351,101 @@ impl<'a> ModulePorts<'a> {
 
     /// Native HLS and custom shells both collapse a one-channel array.
     /// A separate `q_0` can own the indexed spelling of `q[0]`.
-    pub fn singleton(&self, name: &str) -> Option<&'a str> {
+    fn singleton(&self, name: &str) -> Option<&'a str> {
         let base = name.strip_suffix("[0]")?;
         let port = self.declaration(name)?;
         (port.name == base && port.kernel_arg_count() == 1).then_some(port.name.as_str())
     }
 
-    pub fn stream(&self, name: &str, suffix: &str, peek: bool) -> Option<&'a Port> {
-        // Match the conventional host port before trying other HLS infixes.
-        fn resolve<'p>(
-            name: &str,
-            peek: bool,
-            find: impl Fn(&str) -> Option<&'p Port>,
-        ) -> Option<&'p Port> {
-            if !peek && tapa_ir::port::array_parts(name).is_none() {
-                if let Some(pin) = find(&tapa_protocol::stream_port_name(name, "")) {
-                    return Some(pin);
+    // Bind longer names first, so q_peek_s can force q_peek to keep
+    // its bare pins before q looks for a peek. Array lanes are sparse.
+    fn primary_pins(&self, writes: bool) -> RefCell<Streams<'a>> {
+        let mut ports: Vec<_> = self
+            .task
+            .into_iter()
+            .flat_map(|t| &t.ports)
+            .filter(|p| p.cat.is_stream() && p.cat.is_output_stream() == writes)
+            .collect();
+        ports.sort_unstable_by_key(|p| Reverse(p.name.len()));
+        let mut primary = Streams::new();
+        for port in ports {
+            let Some(lane) = self.first_lane(port) else {
+                continue;
+            };
+            let pins = self.resolve_group(&lane, writes, false, &primary);
+            if lane != port.name {
+                primary.insert(port.name.clone(), [Some(pins), None]);
+            }
+            primary.insert(lane.into_owned(), [Some(pins), None]);
+        }
+        RefCell::new(primary)
+    }
+
+    fn resolve_group(
+        &self,
+        name: &str,
+        writes: bool,
+        peek: bool,
+        primary: &Streams<'a>,
+    ) -> Group<'a> {
+        let signals = stream_ports(writes).map(|p| p.suffix);
+        let suffixes = if writes && peek { &[""][..] } else { &signals };
+        let mut pins = Group::default();
+        if let Some(names) = self.module.fifos.get(name) {
+            if let Some(base) = names.pin_group(peek) {
+                for (&suffix, slot) in suffixes.iter().zip(&mut pins) {
+                    *slot = self.pin(&[base, suffix].concat());
                 }
             }
-            tapa_rtl::module::resolve_stream_port(name, peek, find)
+            return pins;
         }
-
-        if let Some(names) = self.module.fifos.get(name) {
-            return self.pin(&[names.pin_group(peek)?, suffix].concat());
-        }
-        let candidate = |base: &str, peek| self.pin(&self.pins.fifo_candidate(base, suffix, peek)?);
-        self.singleton(name)
-            .into_iter()
-            .chain([name])
-            .find_map(|lane| {
-                let stem = tapa_ir::port::rtl_array_name(lane);
-                resolve(lane, peek, |base| {
-                    let pin = candidate(base, peek)?;
-                    // A bare primary can look like another lane's infix or peek.
-                    if base != stem
-                        && !self.module.fifos.contains_key(base)
-                        && self.declaration(base).is_some_and(|p| {
-                            p.cat.is_stream()
-                                && tapa_protocol::stream_ports(p.cat.is_output_stream())
-                                    .iter()
-                                    .any(|pin| pin.suffix == suffix)
-                        })
-                        && resolve(base, false, |other| candidate(other, false))
-                            .is_some_and(|other| other.name == pin.name)
-                    {
-                        return None;
+        for lane in self.singleton(name).into_iter().chain([name]) {
+            let stem = tapa_ir::port::rtl_array_name(lane);
+            let array = tapa_ir::port::array_parts(lane);
+            // A single stream prefers the host spelling before native HLS infixes.
+            let host =
+                (!peek && array.is_none()).then(|| tapa_protocol::stream_port_name(lane, ""));
+            let native = tapa_protocol::fifo_names(&stem, array, peek);
+            for base in host.into_iter().chain(native) {
+                let owner = primary.get(&base).and_then(|p| p[0]);
+                for (i, (&suffix, slot)) in suffixes.iter().zip(&mut pins).enumerate() {
+                    if slot.is_some() {
+                        continue;
                     }
-                    Some(pin)
-                })
-            })
+                    let candidate = self.pins.fifo_candidate(&base, suffix, peek);
+                    let other = owner.and_then(|p| p[i]).filter(|_| base != stem);
+                    *slot = candidate
+                        .and_then(|id| self.pin(&id))
+                        .filter(|p| other.is_none_or(|q| p.name != q.name));
+                }
+                if pins[..suffixes.len()].iter().all(Option::is_some) {
+                    return pins;
+                }
+            }
+        }
+        pins
+    }
+
+    pub fn stream(&self, name: &str, writes: bool, peek: bool) -> Group<'a> {
+        let index = usize::from(peek);
+        let mut lanes = self.streams[usize::from(writes)]
+            .get_or_init(|| self.primary_pins(writes))
+            .borrow_mut();
+        if let Some(group) = lanes.get(name).and_then(|pins| pins[index]) {
+            return group;
+        }
+        let pins = self.resolve_group(name, writes, peek, &lanes);
+        lanes.entry(name.to_owned()).or_default()[index] = Some(pins);
+        pins
+    }
+
+    // An unindexed stem can be a collapsed lane zero. A sparse
+    // multi-lane declaration alone never claims a bridge member.
+    fn first_lane(&self, port: &'a tapa_ir::Port) -> Option<Cow<'a, str>> {
+        let lane = port.stream_names().next()?;
+        let mut calls = self.calls.iter().flat_map(|&group| group);
+        (port.kernel_arg_count() == 1 || calls.any(|call| call.args.contains_key(lane.as_ref())))
+            .then_some(lane)
     }
 
     /// A prefix alone cannot distinguish an async mmap member from an
@@ -386,13 +461,19 @@ impl<'a> ModulePorts<'a> {
         // An output's extra input is a bare peek, never a group of signals.
         let primary_only = writes && !suffix.is_empty();
         tapa_protocol::fifo_is_peek(self.pins.logical_fifo(stem), primary_only, |base, index| {
-            let Some((name, _)) = self.stream_declaration(base, index, writes) else {
+            let Some((name, port)) = self.stream_declaration(base, index, writes) else {
                 return false;
             };
-            [false, true].into_iter().any(|peek| {
-                self.stream(&name, suffix, peek)
-                    .is_some_and(|p| identifier(&p.name) == pin)
-            })
+            let Some(name) = index.map_or_else(|| self.first_lane(port), |_| Some(name)) else {
+                return false;
+            };
+            let owns = |peek| {
+                self.stream(&name, writes, peek)
+                    .into_iter()
+                    .flatten()
+                    .any(|p| identifier(&p.name) == pin)
+            };
+            !suffix.is_empty() && owns(false) || !primary_only && owns(true)
         })
         .is_some()
     }
