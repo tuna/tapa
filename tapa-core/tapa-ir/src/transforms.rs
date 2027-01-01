@@ -380,8 +380,7 @@ impl Task {
         let rings = self
             .ports
             .iter()
-            .filter(|p| p.ring.is_some())
-            .map(|p| p.name.as_str());
+            .filter_map(|p| p.ring.as_ref().map(|_| p.name.as_str()));
         let banks = rings
             .chain(self.storage_keys())
             .filter(|n| target(n))
@@ -393,8 +392,7 @@ impl Task {
         let mut cell = String::new();
         self.frame_views()
             .filter_map(|(name, role)| {
-                crate::port::write_array_name(&mut cell, name);
-                cell.push_str(role.select(send, recv));
+                crate::floorplan::write_stream_instance(&mut cell, name, Some(role));
                 fixed.contains(cell.as_str()).then_some(name)
             })
             .collect()

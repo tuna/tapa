@@ -14,7 +14,8 @@ pub enum EndpointRole {
 }
 
 impl EndpointRole {
-    pub(crate) fn select<T>(self, producer: T, consumer: T) -> T {
+    /// Select the binding or physical resource on this end of the stream.
+    pub fn select<T>(self, producer: T, consumer: T) -> T {
         match self {
             Self::Producer => producer,
             Self::Consumer => consumer,
