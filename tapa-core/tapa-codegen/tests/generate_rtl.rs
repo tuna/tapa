@@ -276,20 +276,28 @@ fn test_generate_rtl_child_scalar_constant_becomes_a_verilog_literal() {
         .assert_excludes(&["pe_id_arg_in(7)"]);
 }
 
-/// A top and one leaf share a port list. Keep bindings and external FIFO
-/// metadata explicit so a test can connect a subset of the channels.
-fn forwarding_tasks(
-    child: &str,
-    ports: Vec<Value>,
-    args: &Value,
-    fifos: Value,
-) -> [(String, Value); 2] {
-    let top = task("top", "upper", |t| {
-        t["ports"] = ports.clone().into();
+/// The two tasks have identical signatures. These pin probes connect
+/// each scalar and stream by name and only lane zero of an input array.
+/// Keep the presence of depthless FIFO records independent of bindings.
+fn forward_to(name: &str, child: &str, ports: &[Value], fifos: Value) -> (String, Value) {
+    task(name, "upper", |t| {
+        let mut args = json!({});
+        for port in ports {
+            let name = port["name"].as_str().unwrap();
+            let (lane, category) = match port["cat"].as_str().unwrap() {
+                "istreams" => (format!("{name}[0]"), "istream"),
+                cat => (name.to_owned(), cat),
+            };
+            args[&lane] = json!({"arg": lane, "cat": category});
+        }
+        t["ports"] = json!(ports);
         t["tasks"][child] = json!([{"args": args}]);
         t["fifos"] = fifos;
-    });
-    [top, leaf(child, ports)]
+    })
+}
+
+fn forwarding_tasks(child: &str, ports: Vec<Value>, fifos: Value) -> [(String, Value); 2] {
+    [forward_to("top", child, &ports, fifos), leaf(child, ports)]
 }
 
 #[test]
@@ -297,7 +305,6 @@ fn test_generate_rtl_upper_output_regs_become_nets() {
     let tasks = forwarding_tasks(
         "child",
         vec![port("ostream", "out_q", "int", 32)],
-        &json!({"out_q": {"arg": "out_q", "cat": "ostream"}}),
         json!({}),
     );
     let top = module_src("top", &[&stream_output("out_q", 31, WritePin::Reg)])
@@ -348,21 +355,34 @@ fn template_skips_empty_arrays_before_claiming_physical_pins() {
     assert!(!files.contains_key("rtl/shell_fsm.v"));
 }
 
+/// Two custom tasks share a stream array. The reader's other ports come first.
+fn stream_array_pair(reader: &str, input: &str, mut ports: Vec<Value>) -> [(String, Value); 3] {
+    const LANES: u32 = 2;
+    let top = task("top", "upper", |t| {
+        for i in 0..LANES {
+            connect_stream(
+                t,
+                &format!("q[{i}]"),
+                2,
+                ("prod", &format!("o[{i}]")),
+                (reader, &format!("{input}[{i}]")),
+            );
+        }
+    });
+    ports.push(lanes(port("istreams", input, "int", 32), LANES));
+    [
+        top,
+        ignored("prod", [lanes(port("ostreams", "o", "int", 32), LANES)]),
+        ignored(reader, ports),
+    ]
+}
+
 /// A custom-RTL task's template declares the peek ports of each channel of
 /// a stream array where its parent binds them, as Vitis HLS spells them:
 /// a peeking implementation would otherwise read unconnected inputs.
 #[test]
 fn test_generate_rtl_template_stream_array_peek_ports_are_bound() {
-    let top = task("top", "upper", |t| {
-        connect_stream(t, "q[0]", 2, ("prod", "o[0]"), ("cons", "i[0]"));
-        connect_stream(t, "q[1]", 2, ("prod", "o[1]"), ("cons", "i[1]"));
-    });
-    let prog = hls([
-        top,
-        ignored("prod", [lanes(port("ostreams", "o", "int", 32), 2)]),
-        ignored("cons", [lanes(port("istreams", "i", "int", 32), 2)]),
-    ]);
-
+    let prog = hls(stream_array_pair("cons", "i", vec![]));
     let mut state = prepare(prog, &[&module_src("top", &[HANDSHAKE])]);
     let manifest = generate_manifest(&state);
 
@@ -660,14 +680,8 @@ fn mixed_hls_stream_pins_cannot_short_a_scalar_to_the_read_strobe() {
             port("scalar", scalar, ty, width),
         ];
         let upper = |name, child| {
-            task(name, "upper", |t| {
-                t["ports"] = ports.clone().into();
-                t["tasks"][child] = json!([{"args": {
-                    "in": {"arg":"in", "cat":"istream"},
-                    (scalar): {"arg":scalar, "cat":"scalar"}
-                }}]);
-                t["fifos"]["in"] = json!({"consumed_by": [child, 0]});
-            })
+            let fifos = json!({"in": {"consumed_by": [child, 0]}});
+            forward_to(name, child, &ports, fifos)
         };
         let msb = width - 1;
         let pins = format!(
@@ -693,15 +707,7 @@ fn mixed_hls_stream_pins_cannot_short_a_scalar_to_the_read_strobe() {
 #[test]
 fn primary_streams_keep_their_pins_before_peeks() {
     let ports = ["q", "q_peek"].map(|name| port("istream", name, "int", 32));
-    let tasks = forwarding_tasks(
-        "reader",
-        ports.into(),
-        &json!({
-            "q":{"arg":"q","cat":"istream"},
-            "q_peek":{"arg":"q_peek","cat":"istream"}
-        }),
-        json!({"q":{},"q_peek":{}}),
-    );
+    let tasks = forwarding_tasks("reader", ports.into(), json!({"q": {}, "q_peek": {}}));
     let q = stream_input("q_s", 32);
     let other = stream_input("q_peek", 32);
     let top = module_src("top", &[&q, &other]);
@@ -902,11 +908,6 @@ fn test_generate_rtl_vitis_top_streams_use_axis_adapters() {
             port("ostream", "c", "uint64_t", 64),
             port("scalar", "c_write", "bool", 1),
         ],
-        &json!({
-            "a": {"arg": "a", "cat": "istream"},
-            "c": {"arg": "c", "cat": "ostream"},
-            "c_write": {"arg": "c_write", "cat": "scalar"}
-        }),
         json!({
             "a": {"consumed_by": ["worker", 0]},
             "c": {"produced_by": ["worker", 0]}
@@ -1052,22 +1053,17 @@ fn test_generate_rtl_plio_ports_mark_the_last_beat_of_each_element() {
         ]);
         t["tasks"] = json!({
             "load": [{"name": "tapa_axis_c_0_q", "args": {
-                "out": {"arg": "a_fifo", "cat": "ostream"},
-                "link": {"arg": "tapa_axis_a", "cat": "ostream"},
-                "side": {"arg": "c_0_q", "cat": "ostream"}
+                "out": {"arg": "a_fifo", "cat": "ostream"}
             }}],
             "store": [{"name": "a_fifo_din", "args": {
-                "in": {"arg": "c[0]_q", "cat": "istream"},
-                "link": {"arg": "tapa_axis_a", "cat": "istream"},
-                "side": {"arg": "c_0_q", "cat": "istream"}
+                "in": {"arg": "c[0]_q", "cat": "istream"}
             }}]
         });
-        t["fifos"] = json!({
-            "a_fifo": {"produced_by": ["load", 0]},
-            "c[0]_q": {"consumed_by": ["store", 0]},
-            "tapa_axis_a": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2},
-            "c_0_q": {"produced_by": ["load", 0], "consumed_by": ["store", 0], "depth": 2}
-        });
+        t["fifos"]["a_fifo"] = json!({"produced_by": ["load", 0]});
+        t["fifos"]["c[0]_q"] = json!({"consumed_by": ["store", 0]});
+        for (fifo, pin) in [("tapa_axis_a", "link"), ("c_0_q", "side")] {
+            connect_stream(t, fifo, 2, ("load", pin), ("store", pin));
+        }
     });
     let word = token("float", 32);
     let ports = |first| [first, ("link", word), ("side", word)];
@@ -2824,13 +2820,8 @@ fn indexed_async_child_uses_the_rtl_name_for_both_sides_of_the_bridge() {
 }
 
 /// The reader and its parent expose the same HLS pin groups.
-fn reader_manifest(
-    ports: Vec<Value>,
-    args: &Value,
-    fifos: Value,
-    pins: &str,
-) -> tapa_codegen::ArtifactManifest {
-    let tasks = forwarding_tasks("reader", ports, args, fifos);
+fn reader_manifest(ports: Vec<Value>, fifos: Value, pins: &str) -> tapa_codegen::ArtifactManifest {
+    let tasks = forwarding_tasks("reader", ports, fifos);
     let source = |name: &str| format!("module {name}({pins}); endmodule");
     run_manifest(hls(tasks), &[&source("top"), &source("reader")])
 }
@@ -2838,20 +2829,16 @@ fn reader_manifest(
 #[test]
 fn overlapping_infixes_cannot_displace_a_primary() {
     let pins = ["q_s", "q_peek", "q_peek_s"].map(|s| stream_input(s, 32));
-    for (middle, name) in [
-        (port("istream", "q_peek", "int", 32), "q_peek"),
-        (lanes(port("istreams", "q_peek", "int", 32), 1), "q_peek[0]"),
+    for middle in [
+        port("istream", "q_peek", "int", 32),
+        lanes(port("istreams", "q_peek", "int", 32), 1),
     ] {
         let ports = vec![
             port("istream", "q", "int", 32),
             middle,
             port("istream", "q_peek_s", "int", 32),
         ];
-        let mut args = json!({});
-        for lane in ["q", name, "q_peek_s"] {
-            args[lane] = json!({"arg":lane,"cat":"istream"});
-        }
-        let manifest = reader_manifest(ports, &args, json!({}), &pins.join(", "));
+        let manifest = reader_manifest(ports, json!({}), &pins.join(", "));
         rtl_file(&manifest, "top.v")
             .assert_contains(&[".q_peek_dout(q_peek_dout)", ".q_peek_s_dout(q_peek_s_dout)"]);
     }
@@ -2867,13 +2854,8 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
             lanes(port("istreams", "q", "int", 32), count),
             port("istream", "q_0_s", "int", 32),
         ];
-        let mut args = json!({});
-        let mut fifos = json!({});
-        for name in ["q[0]", "q_0", "q_0_s"] {
-            args[name] = json!({"arg":name,"cat":"istream"});
-            // A depthless input can omit the consumer reference.
-            fifos[name] = json!({});
-        }
+        // A depthless input can omit the consumer reference.
+        let fifos = json!({"q[0]": {}, "q_0": {}, "q_0_s": {}});
         let groups = [
             [array, peek],
             ["q_0_s", "q_0_peek"],
@@ -2885,7 +2867,7 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
             .map(|pin| format!("input [32:0] {pin}_dout, input {pin}_empty_n, output {pin}_read"))
             .collect::<Vec<_>>()
             .join(", ");
-        let files = reader_manifest(ports, &args, fifos, &pins);
+        let files = reader_manifest(ports, fifos, &pins);
         let rtl = rtl_file(&files, "top.v");
         for [primary, peek] in groups {
             rtl.assert_contains(&[
@@ -2901,10 +2883,6 @@ fn indexed_and_single_streams_with_the_same_stem_bind_separately() {
 /// The top keeps the primary group and feeds the child's peek from q[0].
 #[test]
 fn overlapping_stream_arrays_use_declaration_order_for_peek() {
-    let args = json!({
-        "q[0]":{"arg":"q[0]","cat":"istream"},
-        "q_peek[0]":{"arg":"q_peek[0]","cat":"istream"}
-    });
     for (order, primary, peek, alias) in [
         (["q", "q_peek"], "q_peek_0_r", "q_peek_0", "q_peek_0_r"),
         (["q_peek", "q"], "q_peek_0", "q_peek_0_r", "q_peek_0_r"),
@@ -2918,7 +2896,7 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
     "
         );
         let ports = order.map(|name| lanes(port("istreams", name, "int", 32), 2));
-        let files = reader_manifest(ports.into(), &args, json!({}), &pins);
+        let files = reader_manifest(ports.into(), json!({}), &pins);
         rtl_file(&files, "top.v")
             .assert_contains(&[
                 &format!("input wire [32:0] {primary}_dout"),
@@ -2934,7 +2912,6 @@ fn overlapping_stream_arrays_use_declaration_order_for_peek() {
 #[test]
 fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
     let mut ports = vec![port("istream", "items", "int", 32)];
-    let mut args = json!({"items":{"cat":"istream","arg":"items"}});
     for name in [
         "ap_start",
         "ap_start_",
@@ -2952,7 +2929,6 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         "items_peek",
     ] {
         ports.push(int_scalar(name));
-        args[name] = json!({"cat":"scalar","arg":name});
     }
     // Vitis HLS 2025.2 reserves logic first, then gives ap_done the pin
     // vacated by ap_done_r. Escaped scalar and peek names still bind.
@@ -2965,7 +2941,7 @@ fn stream_and_scalar_aliases_bind_once_to_their_own_pins() {
         output items_s_read, items_peek7_read,
         input [31:0] items_V_dout, items_s_empty_n_r_r, items_s_empty_n_r, items_peek_r
     ";
-    let manifest = reader_manifest(ports, &args, json!({}), pins);
+    let manifest = reader_manifest(ports, json!({}), pins);
     rtl_file(&manifest, "top.v")
         .assert_contains(&[
             ".ap_start(__tapa_i0_ap_start)",
@@ -3115,32 +3091,11 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
 /// bridge FIFO, including the bridge's unindexed peek.
 #[test]
 fn stream_array_leaves_the_async_memory_its_unindexed_fifo() {
-    let top = task("top", "upper", |t| {
-        t["ports"] = json!([mmap_port("data")]);
-        t["tasks"]["worker"] = json!([{"args": {
-            "mem": {"cat": "async_mmap", "arg": "data"}
-        }}]);
-        for i in 0..2 {
-            connect_stream(
-                t,
-                &format!("q[{i}]"),
-                2,
-                ("prod", &format!("o[{i}]")),
-                ("worker", &format!("mem_read_data[{i}]")),
-            );
-        }
-    });
-    let graph = hls([
-        top,
-        ignored("prod", [lanes(port("ostreams", "o", "int", 32), 2)]),
-        ignored(
-            "worker",
-            [
-                port("async_mmap", "mem", "float*", 32),
-                lanes(port("istreams", "mem_read_data", "int", 32), 2),
-            ],
-        ),
-    ]);
+    let memory = port("async_mmap", "mem", "float*", 32);
+    let [mut top, prod, worker] = stream_array_pair("worker", "mem_read_data", vec![memory]);
+    top.1["ports"] = json!([mmap_port("data")]);
+    top.1["tasks"]["worker"][0]["args"]["mem"] = json!({"cat": "async_mmap", "arg": "data"});
+    let graph = hls([top, prod, worker]);
     let files = run_manifest(graph, &[&module_src("top", &[HANDSHAKE])]);
     rtl_file(&files, "top.v").assert_contains(&[
         ".mem_read_data_0_s_dout(__tapa_q0_dout)",
