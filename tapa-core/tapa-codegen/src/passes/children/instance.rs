@@ -119,7 +119,7 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
         let data_width = fifo
             .map(|f| f.width)
             .or_else(|| tapa_protocol::stream_data_wire_width(declared?.port?.width));
-        for pin in stream_ports(output) {
+        for (i, pin) in stream_ports(output).iter().enumerate() {
             let suffix = pin.suffix;
             let mut width = if pin.is_data { data_width } else { Some(1) };
             let mut bind = |module: Option<&ModulePorts<'rtl>>, name: &str, peek: bool| {
@@ -127,12 +127,12 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
                     return Ok(None);
                 };
                 let p = if peek {
-                    let Some(p) = module.stream(name, suffix, true) else {
+                    let Some(p) = module.stream(name, output, true)[i] else {
                         return Ok(None);
                     };
                     p
                 } else {
-                    module.required_stream_pin(name, suffix)?
+                    module.required_stream_pin(name, output, i)?
                 };
                 width = module.check_pin(p, pin.direction, width, false)?.or(width);
                 Ok(Some(p.name.as_str()))
@@ -158,7 +158,7 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
             }
         }
         if let (true, Some(module)) = (output, self.ports) {
-            if let Some(pin) = module.stream(child, "", true) {
+            if let Some(pin) = module.stream(child, output, true)[0] {
                 module.unused_peek(pin, Some(port_args))?;
             }
         }

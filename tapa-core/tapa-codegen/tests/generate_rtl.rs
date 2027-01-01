@@ -2835,6 +2835,28 @@ fn reader_manifest(
     run_manifest(hls(tasks), &[&source("top"), &source("reader")])
 }
 
+#[test]
+fn overlapping_infixes_cannot_displace_a_primary() {
+    let pins = ["q_s", "q_peek", "q_peek_s"].map(|s| stream_input(s, 32));
+    for (middle, name) in [
+        (port("istream", "q_peek", "int", 32), "q_peek"),
+        (lanes(port("istreams", "q_peek", "int", 32), 1), "q_peek[0]"),
+    ] {
+        let ports = vec![
+            port("istream", "q", "int", 32),
+            middle,
+            port("istream", "q_peek_s", "int", 32),
+        ];
+        let mut args = json!({});
+        for lane in ["q", name, "q_peek_s"] {
+            args[lane] = json!({"arg":lane,"cat":"istream"});
+        }
+        let manifest = reader_manifest(ports, &args, json!({}), &pins.join(", "));
+        rtl_file(&manifest, "top.v")
+            .assert_contains(&[".q_peek_dout(q_peek_dout)", ".q_peek_s_dout(q_peek_s_dout)"]);
+    }
+}
+
 /// HLS collapses one-element arrays. All three streams still own
 /// distinct data, handshake and peek groups at both levels.
 #[test]
@@ -3087,6 +3109,46 @@ fn direct_async_mmap_has_one_bus_driver_even_with_a_residual_fifo_pin() {
     let flat = &mut edited.flat_projection.as_mut().unwrap().flat;
     flat.tasks.remove("copy");
     reject(&edited, None, &error);
+}
+
+/// A stream array owns its lanes. Its base can name a separate async
+/// bridge FIFO, including the bridge's unindexed peek.
+#[test]
+fn stream_array_leaves_the_async_memory_its_unindexed_fifo() {
+    let top = task("top", "upper", |t| {
+        t["ports"] = json!([mmap_port("data")]);
+        t["tasks"]["worker"] = json!([{"args": {
+            "mem": {"cat": "async_mmap", "arg": "data"}
+        }}]);
+        for i in 0..2 {
+            connect_stream(
+                t,
+                &format!("q[{i}]"),
+                2,
+                ("prod", &format!("o[{i}]")),
+                ("worker", &format!("mem_read_data[{i}]")),
+            );
+        }
+    });
+    let graph = hls([
+        top,
+        ignored("prod", [lanes(port("ostreams", "o", "int", 32), 2)]),
+        ignored(
+            "worker",
+            [
+                port("async_mmap", "mem", "float*", 32),
+                lanes(port("istreams", "mem_read_data", "int", 32), 2),
+            ],
+        ),
+    ]);
+    let files = run_manifest(graph, &[&module_src("top", &[HANDSHAKE])]);
+    rtl_file(&files, "top.v").assert_contains(&[
+        ".mem_read_data_0_s_dout(__tapa_q0_dout)",
+        ".mem_read_data_1_s_dout(__tapa_q1_dout)",
+        ".mem_read_data_s_dout({1'b0, __tapa_bus_async_data_read_data__dout})",
+        ".mem_read_data_peek_dout({1'b0, __tapa_bus_async_data_read_data__dout})",
+        ".mem_read_data_s_read(__tapa_bus_async_data_read_data__read)",
+    ]);
 }
 
 #[test]
