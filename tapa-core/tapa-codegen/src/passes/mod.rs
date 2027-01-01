@@ -16,6 +16,8 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
 
+use tapa_ir::floorplan::{stream_instance_name, FIFO_SUFFIX};
+use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::task::Invocation;
 use tapa_ir::{ArgSource, FifoBindings, Task, TaskInstance};
@@ -83,15 +85,6 @@ fn plan_children<'a>(
         ..WireNames::default()
     };
     assign_wires(&mut wires, interfaces, task, source, &instances, views)?;
-    // A placed top already has distinct physical keys from flattening.
-    // Moving a named instance here would invalidate supplied constraints.
-    if wires.floorplan.is_none() {
-        for (_, name) in task.fifo_conflicts() {
-            if let Some(bundle) = wires.streams.get_mut(name) {
-                bundle.rename_storage = true;
-            }
-        }
-    }
     wires.children = children;
     Ok(wires)
 }
@@ -107,11 +100,39 @@ struct WireNames<'a> {
     axis: bool,
     prefix: String,
     bindings: StreamBindings<'a>,
-    streams: BTreeMap<&'a str, PrivateStream>,
+    streams: BTreeMap<&'a str, PrivateStream<'a>>,
     rings: Vec<rings::RingPins>,
 }
 
 impl WireNames<'_> {
+    fn assign_storage(&mut self, task: &Task) -> Result<(), CodegenError> {
+        if let Some(plan) = &self.floorplan {
+            // A placed queue keeps its route key. Sparse plans only fix
+            // external frame banks whose physical key is present.
+            for (name, base) in task.frame_storage_aliases(&self.bindings) {
+                let key = stream_instance_name(&base, None);
+                if !plan.regions.contains_key(&key) {
+                    continue;
+                }
+                if plan.regions.contains_key(&name) {
+                    return Err(invalid_floorplan(format!(
+                        "frame bank `{name}` has both logical and physical placement keys"
+                    )));
+                }
+                if let Some(bundle) = self.streams.get_mut(name.as_str()) {
+                    bundle.owner = Some(base.into());
+                }
+            }
+        } else {
+            for (_, name) in task.fifo_conflicts() {
+                if let Some(bundle) = self.streams.get_mut(name) {
+                    bundle.owner = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn register(&self, name: &str) -> String {
         format!("{}reg_{name}", self.prefix)
     }
@@ -132,14 +153,19 @@ impl WireNames<'_> {
     }
 }
 
-struct PrivateStream {
+struct PrivateStream<'a> {
     stream: String,
     /// Width of the payload and end-of-transmission bit.
     width: u32,
-    rename_storage: bool,
+    /// Logical or placed base. Displaced storage reuses the private wire base.
+    owner: Option<Cow<'a, str>>,
 }
 
-impl PrivateStream {
+impl PrivateStream<'_> {
+    fn storage(&self, bank: Option<EndpointRole>) -> String {
+        stream_instance_name(self.owner.as_deref().unwrap_or(&self.stream), bank)
+    }
+
     fn payload_width(&self) -> u32 {
         self.width - 1
     }
@@ -182,7 +208,7 @@ fn assign_wires<'a>(
     // name ahead of unplaced frame storage, regardless of key order.
     let mut storage = LazyCell::new(|| {
         let mut owners: HashMap<_, _> = fixed()
-            .filter_map(|n| Some((Cow::Borrowed(n.strip_suffix("_fifo")?), None)))
+            .filter_map(|n| Some((Cow::Borrowed(n.strip_suffix(FIFO_SUFFIX)?), None)))
             .collect();
         for (&name, fifo) in bindings {
             if fixed_storage(name, fifo) {
@@ -196,16 +222,15 @@ fn assign_wires<'a>(
     let mut add = |name: &'a str, movable: bool, width| {
         let stream = [wires.prefix.as_str(), "q", &wires.streams.len().to_string()].concat();
         // Reserve each unplaced frame bank in FIFO order too.
-        let rename_storage =
-            movable && *storage.entry(rtl_array_name(name)).or_insert(Some(name)) != Some(name);
-        wires.streams.insert(
-            name,
-            PrivateStream {
-                stream,
-                width,
-                rename_storage,
-            },
-        );
+        let keep =
+            !movable || *storage.entry(rtl_array_name(name)).or_insert(Some(name)) == Some(name);
+        let owner = keep.then_some(Cow::Borrowed(name));
+        let private = PrivateStream {
+            stream,
+            width,
+            owner,
+        };
+        wires.streams.insert(name, private);
     };
     for (&name, fifo) in bindings {
         if fifo.stream_depth().is_some() {
@@ -278,6 +303,9 @@ pub fn instrument_task<'g>(
         }
         None => Vec::new(),
     };
+    // Resolve bases before control borrows the wires. Report conflicts
+    // at FIFO emission, after the child port diagnostics.
+    let storage = wires.assign_storage(task);
     let mut distributed = DistributedControlPlan::from_floorplan(interfaces, &wires)?;
     let mut parent = None;
     let mut pins = if let Some(source) = source {
@@ -334,6 +362,7 @@ pub fn instrument_task<'g>(
         control,
         &pipelines,
     )?;
+    storage?;
     fifos::instantiate_fifos(interfaces, pins.as_mut(), (name, &wires), views)?;
     rings::instantiate_rings(interfaces, pins.as_mut().zip(source), &wires)?;
     if let Some((mut pins, source)) = pins.zip(source) {

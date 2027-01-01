@@ -654,8 +654,11 @@ Escaping preserves identity. A conflicting fixed declaration is an error.
 Private FIFO bundles have their own ordinals in graph key order.
 For example, `__tapa_q0_read` reads the first private queue. Both
 endpoints and the storage share the bundle, including frame views and routed copy
-streams. A queue named `q_send` keeps its own handshake when `q` uses a
-routed copy. Direct RTL generation keeps the instance names `q_send`,
+streams. `FrameChannel::views` identifies the producer and consumer
+ends that own banks. Placement and RTL use those same ends to charge and
+instantiate each split bank. `FifoBindings::stream_depth` supplies the
+copy FIFO depth. A queue named `q_send` keeps its own handshake when
+`q` uses a routed copy. Direct RTL generation keeps the instance names `q_send`,
 `q_recv` and `q_send_fifo`. A frame port exposes only the element side
 of its channel. A scalar named `out_w_buf_we0` can coexist with the
 writer's private frame strobe and storage called `out_fifo`.
@@ -692,7 +695,9 @@ other bank by its full private instance name, such as
 original streams. A sparse plan fixes only the banks it names. Selecting
 one bank by both keys is an error. Without a placement, a fixed
 declaration or ring takes priority, then banks in FIFO key order.
-A displaced bank uses its private bundle.
+A displaced bank uses its private bundle. Code generation records one
+storage base per bundle. `stream_instance_name` derives the local cell,
+copy pipeline or split bank from that base.
 
 A task named `q_0_Top` and a stream named `q[0]_Top` can share the same
 identifier stem. The selected plan and implementation candidates use the

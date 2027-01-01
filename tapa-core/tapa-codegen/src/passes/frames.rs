@@ -14,8 +14,10 @@
 
 use std::collections::HashMap;
 
+use tapa_ir::floorplan::stream_instance_name;
+use tapa_ir::interconnect::EndpointRole;
 use tapa_ir::port::rtl_array_name;
-use tapa_ir::{frame_channel_half_instance_names, FifoBindings, FrameChannel};
+use tapa_ir::{FifoBindings, FrameChannel};
 use tapa_protocol::{
     frame_address_width, frame_signals, stream_ports, PortDir, StreamPort, FRAME_BANK_BITS,
     ISTREAM_PORTS, OSTREAM_PORTS,
@@ -27,18 +29,6 @@ use tapa_rtl::BuilderError;
 
 use crate::error::CodegenError;
 use crate::state::{Interfaces, ModulePorts};
-
-/// Only the writer owns the frame data input and only the reader
-/// owns the data output. The other spelling can belong to a scalar.
-pub(super) fn frame_views<'g>(
-    fifo: &FifoBindings<'g>,
-    shape: FrameChannel,
-) -> [Option<tapa_ir::PortBinding<'g>>; 2] {
-    [
-        fifo.producer.filter(|_| shape.producer_view),
-        fifo.consumer.filter(|_| shape.consumer_view),
-    ]
-}
 
 pub(super) fn frame_pin(module: &ModulePorts<'_>, formal: &str, suffix: &str) -> Option<u32> {
     module.pin_width(&[rtl_array_name(formal).as_ref(), suffix].concat())
@@ -70,24 +60,21 @@ pub(super) fn frame_layout(
     }
     let minimum = (u64::from(shape.banks) * u64::from(shape.frame) - 1).bit_width();
     let mut address = None;
-    for end in frame_views(fifo, shape).into_iter().flatten() {
-        let Some((task, port)) = views.frame_view(end.invocation.0, end.port_name) else {
-            continue;
-        };
-        let Some(module) = modules.get(task) else {
-            continue;
-        };
-        if let Some(bits) = frame_pin(module, &port.name, "_buf_address0") {
-            if bits < minimum {
-                return Err(invalid(format!(
-                    "`{}.{}_buf_address0` needs at least {minimum} address bits, found {bits}",
-                    task,
-                    rtl_array_name(&port.name)
-                )));
-            }
-            if task == end.invocation.0 {
-                address = address.max(Some(bits));
-            }
+    let measured = shape.views().into_iter().flatten().filter_map(|bank| {
+        let end = bank.select(fifo.producer, fifo.consumer)?;
+        let (task, port) = views.frame_view(end.invocation.0, end.port_name)?;
+        let bits = frame_pin(modules.get(task)?, &port.name, "_buf_address0")?;
+        Some((end, task, port, bits))
+    });
+    for (end, task, port, bits) in measured {
+        if bits < minimum {
+            return Err(invalid(format!(
+                "`{task}.{}_buf_address0` needs at least {minimum} address bits, found {bits}",
+                rtl_array_name(&port.name)
+            )));
+        }
+        if task == end.invocation.0 {
+            address = address.max(Some(bits));
         }
     }
     let width = address.unwrap_or_else(|| frame_address_width(shape.frame));
@@ -112,11 +99,13 @@ pub(super) fn frame_wire<'a>(base: &'a str, writes: bool, suffix: &'a str) -> [&
 fn frame_instance(
     private: &super::PrivateStream,
     (shape, addr_width): (FrameChannel, u32),
-    instance: &str,
-    views: [bool; 2],
+    bank: Option<EndpointRole>,
     elements: &str,
 ) -> ModuleInstance {
-    let mut storage = super::clocked("frame_channel", instance, "reset");
+    let views = shape
+        .views()
+        .map(|end| end.is_some() && (bank.is_none() || end == bank));
+    let mut storage = super::clocked("frame_channel", private.storage(bank), "reset");
     // The leaf drives a channel input. Tie it low on the inactive
     // interface and leave the channel outputs open.
     let mut connect = |pin: &str, wire: Option<String>, suffix: &str, dir, width| {
@@ -160,7 +149,7 @@ fn frame_instance(
 pub(super) fn instantiate_frame_channel(
     mm: &mut Declarations<'_>,
     wires: &mut Vec<(String, u32)>,
-    (name, private): (&str, &super::PrivateStream),
+    private: &super::PrivateStream,
     layout @ (shape, addr_width): (FrameChannel, u32),
     split: bool,
 ) {
@@ -168,38 +157,28 @@ pub(super) fn instantiate_frame_channel(
     let elements = |wires: &mut Vec<_>, base: &str, pins: &[StreamPort]| {
         wires.extend(super::fifos::stream_wires(base, private.width, pins));
     };
-    let views = [shape.producer_view, shape.consumer_view];
-    for (view, writes) in views.into_iter().zip([true, false]) {
-        if !view {
-            if !split {
-                elements(wires, base, stream_ports(writes));
+    for (view, writes) in shape.views().into_iter().zip([true, false]) {
+        if view.is_some() {
+            for &(suffix, _, signal) in frame_signals(writes) {
+                let width = signal.width(private.payload_width(), addr_width);
+                wires.push((frame_wire(base, writes, suffix).concat(), width));
             }
-            continue;
-        }
-        for &(suffix, _, signal) in frame_signals(writes) {
-            let width = signal.width(private.payload_width(), addr_width);
-            wires.push((frame_wire(base, writes, suffix).concat(), width));
+        } else if !split {
+            elements(wires, base, stream_ports(writes));
         }
     }
-    let instance = |instance, views, wires| frame_instance(private, layout, instance, views, wires);
     if !split {
-        let storage = format!("{}_fifo", rtl_array_name(name));
-        mm.add_instance(instance(&storage, views, base));
+        mm.add_instance(frame_instance(private, layout, None, base));
         return;
     }
     elements(wires, base, OSTREAM_PORTS);
     elements(wires, base, ISTREAM_PORTS);
-    let owners = frame_channel_half_instance_names(name);
-    let [send, recv] = &frame_channel_half_instance_names(base);
-    if views[0] {
-        mm.add_instance(instance(&owners[0], [true, false], send));
-        elements(wires, send, ISTREAM_PORTS);
-        join_streams(mm, send, base);
-    }
-    if views[1] {
-        mm.add_instance(instance(&owners[1], [false, true], recv));
-        elements(wires, recv, OSTREAM_PORTS);
-        join_streams(mm, base, recv);
+    for bank in shape.views().into_iter().flatten() {
+        let half = stream_instance_name(base, Some(bank));
+        mm.add_instance(frame_instance(private, layout, Some(bank), &half));
+        elements(wires, &half, bank.select(ISTREAM_PORTS, OSTREAM_PORTS));
+        let (from, to) = bank.select((half.as_str(), base), (base, half.as_str()));
+        join_streams(mm, from, to);
     }
 }
 

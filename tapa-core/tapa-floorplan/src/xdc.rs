@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use std::fmt::{self, Write};
 
-use tapa_ir::floorplan::slot_tag;
+use tapa_ir::floorplan::{slot_tag, FIFO_SUFFIX};
 use tapa_ir::port::{rtl_array_name, rtl_identifier};
 use tapa_ir::{
     control_pipeline_instance_name, global_controller_instance_name, FloorplanResult,
@@ -173,7 +173,7 @@ fn placement_cells<'a>(
         }
     }
     let conflicts = owners.iter().filter_map(|(stem, &[bare, _])| {
-        let base = stem.strip_suffix("_fifo")?;
+        let base = stem.strip_suffix(FIFO_SUFFIX)?;
         Some((base, owners.get(base)?[1]?, bare?))
     });
     if let Some((_, first, second)) = conflicts.min() {
@@ -511,7 +511,7 @@ impl CellName {
             self.path.push(c);
         }
         self.path.push_str(match fifo {
-            Some(true) => "_fifo",
+            Some(true) => FIFO_SUFFIX,
             Some(false) => "",
             None => "(_fifo)?",
         });

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use tapa_ir::floorplan::stream_instance_name;
 use tapa_ir::port::sanitize_array_name;
 use tapa_ir::task::PortDeclarations;
 use tapa_ir::transforms::TaskOccurrence;
@@ -192,19 +193,14 @@ impl FloorGraphBuilder<'_> {
                     .checked_mul(channel.frame)
                     .map(|depth| ram_area(data_width, depth))
                     .ok_or_else(|| GraphError::ResourceOverflow(fifo_name.to_owned()))?;
-                let ends = [
-                    (channel.producer_view, src, dst),
-                    (channel.consumer_view, dst, src),
-                ];
-                let halves = tapa_ir::frame_channel_half_instance_names(fifo_name);
-                for ((view, end, other), half) in ends.into_iter().zip(halves) {
-                    let Some(end) = end.filter(|_| view) else {
+                for bank in channel.views().into_iter().flatten() {
+                    let (Some(end), other) = bank.select((src, dst), (dst, src)) else {
                         continue;
                     };
                     self.charge(end, banks, fifo_name)?;
                     if let (Some(other), Some(_)) = (other, depth) {
                         self.co_located.push(CoLocatedInstance {
-                            name: half,
+                            name: stream_instance_name(fifo_name, Some(bank)),
                             host: end,
                             apart_from: Some(other),
                         });
@@ -218,9 +214,10 @@ impl FloorGraphBuilder<'_> {
             }
             let storage = self.co_located.len();
             self.co_located.push(CoLocatedInstance {
-                name: aliases
-                    .get(fifo_name)
-                    .map_or_else(|| fifo_name.to_owned(), |base| format!("{base}_fifo")),
+                name: aliases.get(fifo_name).map_or_else(
+                    || fifo_name.to_owned(),
+                    |base| stream_instance_name(base, None),
+                ),
                 host,
                 apart_from: None,
             });
@@ -414,21 +411,17 @@ fn fifo_widths(
     fifo_name: &str,
     rtl: &crate::StreamDataWidth<'_>,
 ) -> Result<(u32, u32), GraphError> {
-    let widths = [fifo.producer, fifo.consumer].map(|end| Some(end?.port?.width));
-    if let [Some(producer), Some(consumer)] = widths {
-        if producer != consumer {
-            return Err(GraphError::FifoWidthMismatch {
-                fifo: fifo_name.to_owned(),
-                producer,
-                consumer,
-            });
-        }
+    let [writer, reader] = [fifo.producer, fifo.consumer].map(|end| Some(end?.port?.width));
+    if let Some((producer, consumer)) = writer.zip(reader).filter(|(a, b)| a != b) {
+        return Err(GraphError::FifoWidthMismatch {
+            fifo: fifo_name.to_owned(),
+            producer,
+            consumer,
+        });
     }
     let unresolved = || GraphError::UnresolvedFifoWidth(fifo_name.to_owned());
-    let declared = widths
-        .into_iter()
-        .flatten()
-        .next()
+    let declared = writer
+        .or(reader)
         .and_then(|width| width.checked_add(3)) // EoT, write and full_n
         .ok_or_else(unresolved)?;
     let wires = match rtl(fifo) {

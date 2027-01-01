@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
 use crate::instance::{ArgSource, WireValue};
+use crate::interconnect::EndpointRole;
 use crate::port::{ArgCategory, Port};
 use crate::target::Target;
 use crate::task::{Invocation, PortDeclarations, Task, TaskLevel};
@@ -40,6 +41,16 @@ impl FrameChannel {
     /// halves of a channel whose ends the floorplan puts in different
     /// slots; the halves hold the frames.
     pub const COPY_DEPTH: u32 = 2;
+
+    /// Frame views in producer, consumer order. Only these endpoints
+    /// own banks when the channel splits across slots.
+    #[must_use]
+    pub fn views(self) -> [Option<EndpointRole>; 2] {
+        [
+            self.producer_view.then_some(EndpointRole::Producer),
+            self.consumer_view.then_some(EndpointRole::Consumer),
+        ]
+    }
 }
 
 /// A stream argument of a Vitis top carried by a ring of frame slots in

@@ -20,6 +20,7 @@ use strum::{EnumString, IntoStaticStr};
 
 use crate::connectivity::MemoryBank;
 use crate::error::WireText;
+use crate::interconnect::EndpointRole;
 use crate::port::rtl_identifier;
 use crate::transforms::{FlatProjection, TaskOccurrence};
 
@@ -423,18 +424,30 @@ pub fn async_mmap_bridge_instance_name(top_port: &str) -> String {
     [rtl_identifier(top_port).as_ref(), "__m_axi"].concat()
 }
 
+/// Local storage and the crossing copy pipeline share this suffix.
+pub const FIFO_SUFFIX: &str = "_fifo";
 pub(crate) const FRAME_BANK_SUFFIXES: [&str; 2] = ["_send", "_recv"];
 
-/// Deterministic generated instance names of the two halves of a frame
-/// channel split across floorplan slots.
-///
-/// The half with the producer comes first, then the half with the
-/// consumer. The element stream between them is the stream's own
-/// `{fifo}_fifo` pipeline, routed like any crossing stream.
+/// Physical cell of a queue, shared channel, or one of its split banks.
+#[must_use]
+pub fn stream_instance_name(base: &str, bank: Option<EndpointRole>) -> String {
+    let mut name = String::with_capacity(base.len() + FIFO_SUFFIX.len());
+    write_stream_instance(&mut name, base, bank);
+    name
+}
+
+pub(crate) fn write_stream_instance(dst: &mut String, base: &str, bank: Option<EndpointRole>) {
+    crate::port::write_array_name(dst, base);
+    let [send, recv] = FRAME_BANK_SUFFIXES;
+    dst.push_str(bank.map_or(FIFO_SUFFIX, |role| role.select(send, recv)));
+}
+
+/// Deterministic generated instance names of both halves of a frame
+/// channel split across floorplan slots, producer first.
 #[must_use]
 pub fn frame_channel_half_instance_names(fifo: &str) -> [String; 2] {
-    let base = crate::port::rtl_array_name(fifo);
-    FRAME_BANK_SUFFIXES.map(|suffix| [base.as_ref(), suffix].concat())
+    [EndpointRole::Producer, EndpointRole::Consumer]
+        .map(|end| stream_instance_name(fifo, Some(end)))
 }
 
 /// Deterministic generated instance name for the global task controller.

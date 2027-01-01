@@ -5,7 +5,8 @@
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap};
 
-use tapa_ir::port::{rtl_array_name, rtl_identifier, ControlNames};
+use tapa_ir::floorplan::stream_instance_name;
+use tapa_ir::port::{rtl_identifier, ControlNames};
 use tapa_ir::transforms::TaskOccurrence;
 use tapa_ir::{
     async_mmap_bridge_instance_name, control_pipeline_instance_name,
@@ -145,7 +146,7 @@ impl<'a> OccupiedNames<'a> {
         for (fifo, placed) in streams {
             // Codegen rewrites only an array index. XDC needs the exact
             // resulting spelling to be a legal Verilog identifier.
-            let rtl = [rtl_array_name(fifo).as_ref(), "_fifo"].concat();
+            let rtl = stream_instance_name(fifo, None);
             if rtl_identifier(&rtl) != rtl {
                 return Err(GraphError::UnrepresentableStreamName {
                     fifo: fifo.to_owned(),
