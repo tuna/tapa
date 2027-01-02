@@ -27,6 +27,12 @@ enum class TaskLevel { kUpper, kLower };
 // within that flow. Use the same vocabulary as [[tapa::target(...)]] for
 // annotations, command-line overrides and the emitted task graph.
 enum class FlowTarget { kXilinxHls, kXilinxVitis, kXilinxSlash };
+// The CLI accepts exactly the flow names carried by the task graph.
+constexpr const char* FlowName(FlowTarget target) {
+  constexpr std::array names{"xilinx-hls", "xilinx-vitis", "xilinx-slash"};
+  return names.at(static_cast<unsigned>(target));
+}
+
 using SynthTarget = clang::TapaTargetAttr::TargetType;
 
 struct TaskModel;

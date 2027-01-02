@@ -16,7 +16,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include "nlohmann/json.hpp"
 
@@ -56,19 +55,6 @@ llvm::StringRef MainFile(const clang::ASTContext& ctx) {
 
 const char* LevelStr(TaskLevel level) {
   return level == TaskLevel::kUpper ? "upper" : "lower";
-}
-
-// Wire string for the root-level vendor flow.
-const char* FlowStr(FlowTarget flow) {
-  switch (flow) {
-    case FlowTarget::kXilinxHls:
-      return "xilinx-hls";
-    case FlowTarget::kXilinxVitis:
-      return "xilinx-vitis";
-    case FlowTarget::kXilinxSlash:
-      return "xilinx-slash";
-  }
-  llvm_unreachable("unknown vendor flow");
 }
 
 // The task serving one direction of an AI Engine task's async_mmap port.
@@ -1140,7 +1126,7 @@ std::string ProgramBuilder::EmitJson() const {
 
   json out = {{"schema_version", kSchemaVersion},
               {"top", top_},
-              {"target", FlowStr(flow_)}};
+              {"target", FlowName(flow_)}};
   auto& tasks = out["tasks"] = json::object();
   for (const auto& [name, entry] : by_name_) {
     const auto& model = entry.model;

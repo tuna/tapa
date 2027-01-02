@@ -10,6 +10,7 @@
 
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/Tooling.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
@@ -38,14 +39,16 @@ llvm::cl::opt<std::string> g_emit_dir(
     llvm::cl::desc("Directory to write rewritten sources to"),
     llvm::cl::value_desc("dir"), llvm::cl::cat(g_category));
 
+llvm::cl::OptionEnumValue FlowOption(FlowTarget flow, const char* description) {
+  return clEnumValN(flow, FlowName(flow), description);
+}
+
 llvm::cl::opt<FlowTarget> g_target(
     "target", llvm::cl::desc("Target flow (default xilinx-hls)"),
     llvm::cl::init(FlowTarget::kXilinxHls), llvm::cl::cat(g_category),
-    llvm::cl::values(
-        clEnumValN(FlowTarget::kXilinxHls, "xilinx-hls",
-                   "Xilinx HLS (default)"),
-        clEnumValN(FlowTarget::kXilinxVitis, "xilinx-vitis", "Xilinx Vitis"),
-        clEnumValN(FlowTarget::kXilinxSlash, "xilinx-slash", "Xilinx SLASH")));
+    llvm::cl::values(FlowOption(FlowTarget::kXilinxHls, "Xilinx HLS (default)"),
+                     FlowOption(FlowTarget::kXilinxVitis, "Xilinx Vitis"),
+                     FlowOption(FlowTarget::kXilinxSlash, "Xilinx SLASH")));
 
 // Per-task target mappings from `tapa analyze --target TASK:T`; they win
 // over the source attribute so one source builds both PL-only and PL+AIE.
@@ -73,11 +76,8 @@ int main(int argc, const char** argv) {
   const std::vector<std::string>& sources = parser->getSourcePathList();
 
   TaskTargets task_targets;
-  for (const std::string& mapping : g_task_targets) {
-    const size_t colon = mapping.rfind(':');
-    const std::string task = mapping.substr(0, colon);
-    const std::string target =
-        colon == std::string::npos ? "" : mapping.substr(colon + 1);
+  for (llvm::StringRef mapping : g_task_targets) {
+    const auto [task, target] = mapping.rsplit(':');
     SynthTarget policy;
     if (task.empty() ||
         !clang::TapaTargetAttr::ConvertStrToTargetType(target, policy)) {
@@ -86,7 +86,7 @@ int main(int argc, const char** argv) {
                       "ignore\n";
       return 1;
     }
-    task_targets[task] = policy;
+    task_targets[task.str()] = policy;
   }
   ProgramBuilder builder(g_top.getValue(), g_target.getValue(),
                          {g_emit_dir.getValue(), sources});
