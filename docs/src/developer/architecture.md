@@ -2260,8 +2260,11 @@ list until all its children have been visited.
 The compiler checks tile pins and PLIO annotations across the complete
 source graph. PLIO width requests follow the original stream bindings.
 The partition and PL projection share the port index built while checking
-the reachable hierarchy. A ring shell replaces the top entry with its
-expanded lane declarations.
+the reachable hierarchy. For a ring shell, the compiler looks up the
+expanded top lanes separately. For each selected AI Engine net or PLIO,
+it keeps the FIFO depth and the first binding in each direction. PL
+storage planning also adds implicit external bindings and computes
+the number of frame banks.
 If no crossing enters a subtree, the compiler visits it only to lift
 internal FIFOs. A retained AI Engine scope emits no net for a FIFO with
 neither endpoint. Inlining a mixed PL scope lifts even unused local

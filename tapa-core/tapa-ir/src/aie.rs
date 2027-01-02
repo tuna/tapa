@@ -32,7 +32,7 @@ use crate::transforms::{
     append_scope, argument, backfill_endpoints, expansion_counts, instance_list, lift_fifos,
     scoped_args, scoped_name, with_tasks,
 };
-use crate::{ring_count_plio, ring_plio, PortBinding, TaskGraph};
+use crate::{ring_count_plio, ring_plio, TaskGraph};
 
 /// Why a task graph has no valid AI Engine partition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -759,7 +759,7 @@ impl AiePartition {
                 }
             }
         }
-        let aliases = self.add_plios(&source.top, top, rings, ports)?;
+        let aliases = self.add_plios(top, ports)?;
         // Borrow the original PL arguments until the first conflict is known.
         // Diagnose it in kernel order, after validating any preceding movers.
         let mut memories = self.memories().peekable();
@@ -816,30 +816,21 @@ impl AiePartition {
 
     /// Resolve each PLIO while both sides of every FIFO are still visible.
     /// The PL kernel exposes one AXIS port per crossing.
-    fn add_plios(
-        &self,
-        owner: &str,
-        top: &mut Task,
-        rings: bool,
-        ports: PortDeclarations<'_>,
-    ) -> Result<PinNames, AieError> {
+    fn add_plios(&self, top: &mut Task, ports: PortDeclarations<'_>) -> Result<PinNames, AieError> {
         // PL calls supply crossing endpoints. Only a ring takes its
         // element type from the expanded top lane.
-        let mut ports = ports;
-        if rings {
-            ports.add(owner, top);
-        }
+        let lanes = std::cell::LazyCell::new(|| top.indexed_ports());
         let crossings = self
             .data_plios()
             .filter_map(|(name, _)| top.fifos.get_key_value(name));
-        let fifos = ports.logical_fifos(owner, top, crossings, false);
+        let fifos = ports.stream_ends(top, crossings);
         let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
                 continue;
             };
             let (name, ctype, bits) = if let Some(role) = stream.ring {
-                let arg = ports.exact(owner, &stream.fifo).ok_or_else(|| {
+                let arg = lanes(&stream.fifo).ok_or_else(|| {
                     AieError(format!("the top has no argument `{}`", stream.fifo))
                 })?;
                 match role {
@@ -847,17 +838,17 @@ impl AiePartition {
                     RingPlio::Count => (&stream.name, "uint32_t".to_string(), 32),
                 }
             } else {
-                let Some(fifo) = fifos.get(stream.fifo.as_str()) else {
+                let Some(&(producer, consumer, _)) = fifos.get(stream.fifo.as_str()) else {
                     continue;
                 };
-                let end = if input { fifo.producer } else { fifo.consumer };
+                let end = if input { producer } else { consumer };
                 let end = end.ok_or_else(|| {
                     AieError(format!(
                         "the PL side of stream `{}` is not connected",
                         stream.fifo
                     ))
                 })?;
-                let port = end.stream_port(&stream.fifo)?;
+                let port = stream_port(end, &stream.fifo)?;
                 (&stream.fifo, port.ctype.clone(), port.width)
             };
             let aie_bits = stream.element_bits();
@@ -871,7 +862,7 @@ impl AiePartition {
             let make_port = move || plio_port(name.clone(), input, ctype, bits, width);
             plios.push((stream, make_port));
         }
-        drop((fifos, ports));
+        drop((fifos, ports, lanes));
         let mut aliases = BTreeMap::new();
         top.ports.reserve(plios.len());
         for (stream, make_port) in plios {
@@ -2047,16 +2038,13 @@ impl<'g> Builder<'g> {
             .fifos
             .iter()
             .filter(|(name, fifo)| fifo.depth.is_some() || scope.get(name).is_none());
-        let nets = self
-            .expanded
-            .ports
-            .logical_fifos(scope.task, def, local, false);
-        for (fifo_name, fifo) in nets {
-            let Some(end) = fifo.producer.or(fifo.consumer) else {
+        let ends = self.expanded.ports.stream_ends(def, local);
+        for (fifo_name, (producer, consumer, depth)) in ends {
+            let Some(end @ (task, _)) = producer.or(consumer) else {
                 continue;
             };
-            let aie_port = end.stream_port(fifo_name)?;
-            let words = aie_port.aie_transfer_words(end.invocation.0)?;
+            let aie_port = stream_port(end, fifo_name)?;
+            let words = aie_port.aie_transfer_words(task)?;
             let frame = aie_port.frame;
             scope.prefix.append(&mut self.path, fifo_name);
             let stream = self.push_stream(
@@ -2064,7 +2052,7 @@ impl<'g> Builder<'g> {
                 fifo_name,
                 words,
                 frame,
-                AieStreamKind::net(fifo_name, fifo.stream_depth(), words)?,
+                AieStreamKind::net(fifo_name, depth, words)?,
                 StreamLabel::Nested([self.source.as_str(), "/", fifo_name].concat()),
             );
             scope.local.insert(fifo_name, Binding::Stream(stream, None));
@@ -2175,15 +2163,38 @@ fn plio_port(name: String, input: bool, ctype: String, width: u32, plio: u32) ->
     }
 }
 
-impl<'g> PortBinding<'g> {
-    fn stream_port(&self, name: &str) -> Result<&'g Port, AieError> {
-        self.port.ok_or_else(|| {
-            AieError(format!(
-                "the task `{}` has no port bound to stream `{name}`",
-                self.invocation.0
-            ))
-        })
+type StreamPort<'g> = (&'g str, Option<&'g Port>);
+type FifoEnds<'g> = (Option<StreamPort<'g>>, Option<StreamPort<'g>>, Option<u32>);
+
+impl<'g> PortDeclarations<'g> {
+    /// Producer, consumer and depth of the selected streams. Only the first
+    /// call of each role contributes a declaration. No PL frame views apply.
+    fn stream_ends(
+        &self,
+        parent: &'g Task,
+        selected: impl Iterator<Item = (&'g String, &'g InterconnectDefinition)>,
+    ) -> BTreeMap<&'g str, FifoEnds<'g>> {
+        let mut ends: BTreeMap<_, _> = selected
+            .map(|(name, fifo)| (name.as_str(), (None, None, fifo.depth)))
+            .collect();
+        if !ends.is_empty() {
+            for (((task, ..), port, _), (name, role)) in parent.stream_arguments() {
+                if let Some((producer, consumer, _)) = ends.get_mut(name) {
+                    role.select(producer, consumer)
+                        .get_or_insert_with(|| (task, self.port(task, port)));
+                }
+            }
+        }
+        ends
     }
+}
+
+fn stream_port<'g>((task, port): StreamPort<'g>, name: &str) -> Result<&'g Port, AieError> {
+    port.ok_or_else(|| {
+        AieError(format!(
+            "the task `{task}` has no port bound to stream `{name}`"
+        ))
+    })
 }
 
 #[cfg(test)]
