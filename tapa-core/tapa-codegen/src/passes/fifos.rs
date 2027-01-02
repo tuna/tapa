@@ -379,9 +379,12 @@ fn connect_external(
     if private.is_none() && (fifo.producer.is_some() || fifo.consumer.is_some()) {
         return Ok(None);
     }
+    let pins = source.stream(name, !input, false);
     let mut physical = [""; ISTREAM_PORTS.len()];
     for (i, (pin, slot)) in stream_ports(!input).iter().zip(&mut physical).enumerate() {
-        *slot = &source.required_stream_pin(name, !input, i)?.name;
+        *slot = &pins[i]
+            .ok_or_else(|| source.missing_stream_pin(name, pin.suffix))?
+            .name;
         bind_pin(mm, slot, *pin, Some(width))?;
     }
     if let Some(frame) = private {

@@ -127,7 +127,7 @@ impl<'a> Interfaces<'a> {
 // Actual pins in protocol order. Data and handshake can use different stems.
 // Each logical lane resolves its primary and optional peek independently.
 type Group<'a> = [Option<&'a Port>; tapa_protocol::ISTREAM_PORTS.len()];
-type Streams<'a> = BTreeMap<String, [Option<Group<'a>>; 2]>;
+type Streams<'a> = BTreeMap<Cow<'a, str>, [Option<Group<'a>>; 2]>;
 
 /// A module's scalar pins belong to their arguments even when they match
 /// the spelling of an AXI offset, channel or async FIFO pin.
@@ -379,9 +379,9 @@ impl<'a> ModulePorts<'a> {
             };
             let pins = self.resolve_group(&lane, writes, false, &primary);
             if lane != port.name {
-                primary.insert(port.name.clone(), [Some(pins), None]);
+                primary.insert(Cow::Borrowed(&port.name), [Some(pins), None]);
             }
-            primary.insert(lane.into_owned(), [Some(pins), None]);
+            primary.insert(lane, [Some(pins), None]);
         }
         RefCell::new(primary)
     }
@@ -412,7 +412,7 @@ impl<'a> ModulePorts<'a> {
                 (!peek && array.is_none()).then(|| tapa_protocol::stream_port_name(lane, ""));
             let native = tapa_protocol::fifo_names(&stem, array, peek);
             for base in host.into_iter().chain(native) {
-                let owner = primary.get(&base).and_then(|p| p[0]);
+                let owner = primary.get(base.as_str()).and_then(|p| p[0]);
                 for (i, (&suffix, slot)) in suffixes.iter().zip(&mut pins).enumerate() {
                     if slot.is_some() {
                         continue;
@@ -440,7 +440,7 @@ impl<'a> ModulePorts<'a> {
             return group;
         }
         let pins = self.resolve_group(name, writes, peek, &lanes);
-        lanes.entry(name.to_owned()).or_default()[index] = Some(pins);
+        lanes.entry(Cow::Owned(name.to_owned())).or_default()[index] = Some(pins);
         pins
     }
 

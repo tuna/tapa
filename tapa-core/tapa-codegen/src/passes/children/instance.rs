@@ -1,7 +1,6 @@
 //! Child `ModuleInstance` assembly: handshake, scalar, stream, and mmap
 //! port-arg wiring for one child task instance.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use tapa_ir::port::{rtl_array_name, sanitize_array_name, ArgCategory};
@@ -12,6 +11,7 @@ use tapa_protocol::{
 };
 use tapa_rtl::builder::{Expr, ModuleInstance, PortArg};
 use tapa_rtl::mutation::Declarations;
+use tapa_rtl::port::Port;
 
 use crate::instance_signals::InstanceSignals;
 
@@ -119,48 +119,54 @@ impl<'rtl> ChildInstance<'_, 'rtl> {
         let data_width = fifo
             .map(|f| f.width)
             .or_else(|| tapa_protocol::stream_data_wire_width(declared?.port?.width));
+        // Select each physical group once, retaining the first resolved
+        // width across the two endpoints and their optional peek inputs.
+        let group = |module: Option<&ModulePorts<'rtl>>, name: &str, peek| {
+            module
+                .map(|m| m.stream(name, output, peek))
+                .unwrap_or_default()
+        };
+        let parent_pins = group(source, parent, false);
+        let child_pins = group(self.ports, child, false);
+        let peek = group(self.ports, child, true);
+        let forwarded =
+            std::cell::LazyCell::new(|| group(source.filter(|_| !self.wires.top), parent, true));
         for (i, pin) in stream_ports(output).iter().enumerate() {
             let suffix = pin.suffix;
             let mut width = if pin.is_data { data_width } else { Some(1) };
-            let mut bind = |module: Option<&ModulePorts<'rtl>>, name: &str, peek: bool| {
-                let Some(module) = module else {
-                    return Ok(None);
-                };
-                let p = if peek {
-                    let Some(p) = module.stream(name, output, true)[i] else {
-                        return Ok(None);
-                    };
-                    p
-                } else {
-                    module.required_stream_pin(name, output, i)?
+            let mut bind = |module: Option<&ModulePorts<'rtl>>, p: Option<&'rtl Port>, required| {
+                let (module, p) = match (module, p, required) {
+                    (Some(m), Some(p), _) => (m, p),
+                    (Some(m), None, Some(name)) => return Err(m.missing_stream_pin(name, suffix)),
+                    _ => return Ok(None),
                 };
                 width = module.check_pin(p, pin.direction, width, false)?.or(width);
                 Ok(Some(p.name.as_str()))
             };
-            let primary = bind(source, parent, false)?;
-            let port = bind(self.ports, child, false)?.map_or_else(
+            let primary = bind(source, parent_pins[i], Some(parent))?;
+            let port = bind(self.ports, child_pins[i], Some(child))?.map_or_else(
                 || stream_port_name(&rtl_array_name(child), suffix),
                 str::to_owned,
             );
             let signal = if let Some(wire) = primary {
                 crate::passes::fifos::bind_pin(module, wire, *pin, data_width)?;
-                Cow::Borrowed(wire)
+                wire.to_owned()
             } else {
-                Cow::Owned(format!("{}{suffix}", rtl_array_name(parent)))
+                [&rtl_array_name(parent), suffix].concat()
             };
-            port_args.push(PortArg::signal(port, signal.as_ref()));
-            if !output && pin.direction == PortDir::Input {
-                if let Some(port) = bind(self.ports, child, true)? {
-                    let peek =
-                        bind(source.filter(|_| !self.wires.top), parent, true)?.unwrap_or(&signal);
-                    port_args.push(PortArg::signal(port, peek));
+            let extra = match (output, pin.direction, peek[i]) {
+                (false, PortDir::Input, Some(p)) => {
+                    bind(self.ports, Some(p), None)?;
+                    let wire = bind(source, forwarded[i], None)?.unwrap_or(&signal);
+                    Some(PortArg::signal(&p.name, wire))
                 }
-            }
+                _ => None,
+            };
+            port_args.push(PortArg::signal(port, signal));
+            port_args.extend(extra);
         }
-        if let (true, Some(module)) = (output, self.ports) {
-            if let Some(pin) = module.stream(child, output, true)[0] {
-                module.unused_peek(pin, Some(port_args))?;
-            }
+        if let (true, Some(module), Some(pin)) = (output, self.ports, peek[0]) {
+            module.unused_peek(pin, Some(port_args))?;
         }
         Ok(())
     }
