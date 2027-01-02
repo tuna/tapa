@@ -9,7 +9,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
-use tapa_ir::port::ControlNames;
+use tapa_ir::port::{ControlNames, HlsFifos};
 use tapa_protocol::verilog::{self, modules};
 use tapa_protocol::{axis_ports, AxiPort, AxiWidth, HlsPins, PortDir};
 
@@ -18,6 +18,12 @@ use crate::error::{CosimError, Result};
 use crate::metadata::{
     normalized_scalar_bytes, scalar_words, ArgKind, ArgSpec, KernelSpec, Mode, Register, StreamDir,
 };
+
+/// Declared FIFO stems in argument order. Inputs and outputs can share a stem.
+type FifoOrder<'a> = HashMap<(&'a str, bool), usize>;
+
+/// The data and status pins are mandatory. Only a primary has a transfer.
+type FifoPins<'a> = (&'a str, &'a str, Option<&'a str>);
 
 /// Fold only on an exact miss. A differing value makes that spelling
 /// ambiguous. Keep a missing spelling distinct for XML port fallback.
@@ -174,9 +180,9 @@ impl<'src> Dut<'src> {
     fn fifo_groups<'a>(
         &'a self,
         pins: &'a HlsPins<'a>,
-        fifos: &'a tapa_ir::port::HlsFifos,
+        fifos: &'a HlsFifos,
         reserved: &'a HashSet<(&str, bool)>,
-    ) -> impl Fn(&ArgSpec, bool, Option<&str>) -> Option<[&'src str; 3]> + Copy + 'a {
+    ) -> impl Fn(&ArgSpec, bool, Option<&str>) -> Option<FifoPins<'src>> + Copy + 'a {
         move |arg, writes, primary| {
             let peek = primary.is_some();
             let [data, status, transfer] = tapa_protocol::stream_ports(writes);
@@ -191,24 +197,25 @@ impl<'src> Dut<'src> {
                     let (&name, port) = self.ports.get_key_value(name.as_str())?;
                     (port.direction == Some(pin.direction)).then_some(name)
                 };
-                Some([
+                Some((
                     find(data)?,
                     find(status)?,
-                    if peek { "" } else { find(transfer)? },
-                ])
+                    if peek { None } else { Some(find(transfer)?) },
+                ))
             };
             if let Some(names) = binding {
-                if names.writes != writes {
-                    return None;
-                }
-                return group(names.pin_group(peek)?);
+                return names
+                    .pin_group(peek)
+                    .filter(|_| names.writes == writes)
+                    .and_then(group);
             }
             if !peek {
                 let base = arg.stream_port();
                 // A partial primary cannot silently redirect a host queue.
-                let exact = [pins.fifo(base), data.suffix].concat();
-                if self.ports.contains_key(exact.as_str()) {
-                    return group(base);
+                let exact = group(base);
+                let declared = || [pins.fifo(base), data.suffix].concat();
+                if exact.is_some() || self.ports.contains_key(declared().as_str()) {
+                    return exact;
                 }
             }
             // For a collapsed q[0], q_0_peek can belong to q_0.
@@ -219,8 +226,10 @@ impl<'src> Dut<'src> {
                 .into_iter()
                 .chain([arg.name.as_str()])
                 .flat_map(|name| names::fifo_names(name, peek))
+                // The primary's exact spelling was already probed above.
+                .filter(|stem| peek || stem != arg.stream_port())
                 .filter_map(|stem| group(&stem))
-                .filter(|[pin, ..]| {
+                .filter(|(pin, ..)| {
                     !reserved.contains(&(pin.strip_suffix(data.suffix).unwrap(), writes))
                 });
             let first = matches.next()?;
@@ -250,22 +259,13 @@ impl<'src> Dut<'src> {
 
     fn pins<'a>(
         &'a self,
-        fifos: &tapa_ir::port::HlsFifos,
+        fifos: &HlsFifos,
+        streams: FifoOrder<'a>,
         controls: &'a [(&ArgSpec, Cow<'_, str>)],
     ) -> (HlsPins<'a>, HashSet<(&'a str, bool)>) {
         if controls.is_empty() {
             return Default::default();
         }
-        let streams: HashMap<_, _> = controls
-            .iter()
-            .enumerate()
-            .filter_map(|(order, (arg, _))| {
-                let ArgKind::Stream { dir, .. } = &arg.kind else {
-                    return None;
-                };
-                Some(((arg.stream_port(), *dir == StreamDir::Out), order))
-            })
-            .collect();
         let pins = HlsPins::with_fifos(
             controls.iter().filter_map(|(arg, control)| match arg.kind {
                 ArgKind::Stream { .. } => None,
@@ -382,25 +382,28 @@ fn claim<'a>(bindings: &mut HashSet<&'a str>, kind: &str, key: &'a str) -> Resul
 /// Every stream binds one host queue. Check physical AXIS signals both
 /// when loading the package and against the pins selected for simulation.
 /// XML owns the payload, and RTL may pad it to a whole byte.
-fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
+fn check_streams<'a>(spec: &'a KernelSpec, dut: &Dut) -> Result<FifoOrder<'a>> {
+    let mut order = FifoOrder::new();
     let mut rings = 0;
     let mut hosts = HashSet::new();
     let mut ports = HashSet::new();
     let mut name = String::new();
-    for arg in &spec.args {
+    for (index, arg) in spec.args.iter().enumerate() {
         rings += usize::from(arg.is_ring());
         let ArgKind::Stream { width, dir, .. } = arg.kind else {
             continue;
         };
         claim(&mut hosts, "host stream", &arg.name)?;
+        let base = arg.stream_port();
+        let writes = dir == StreamDir::Out;
         if spec.mode == Mode::Hls {
+            order.insert((base, writes), index);
             continue;
         }
-        let base = arg.stream_port();
         claim(&mut ports, "AXIS port", base)?;
         let capacity = data_bytes(&arg.name, width)? * 8;
         base.clone_into(&mut name);
-        for pin in axis_ports(dir == StreamDir::Out) {
+        for pin in axis_ports(writes) {
             name.truncate(base.len());
             name.push_str(pin.suffix);
             let max = if pin.is_data { capacity } else { 1 };
@@ -412,7 +415,7 @@ fn check_streams(spec: &KernelSpec, dut: &Dut) -> Result<()> {
             "kernel and graph disagree on frame rings".into(),
         ));
     }
-    Ok(())
+    Ok(order)
 }
 
 /// Vitis HLS can describe `M_AXI_GMEM` in XML and emit `m_axi_gmem` in
@@ -454,7 +457,7 @@ pub(crate) fn resolve_interfaces(
             }
         }
     }
-    check_streams(spec, &dut)
+    check_streams(spec, &dut).map(drop)
 }
 
 #[derive(Default)]
@@ -515,7 +518,7 @@ fn classify_args<'a>(
     dut: &Dut,
     native: bool,
 ) -> Result<Arguments<'a>> {
-    check_streams(spec, dut)?;
+    let order = check_streams(spec, dut)?;
     if !spec.rings.is_empty() {
         let (_, registers) = crate::metadata::ring_args(&spec.args)?;
         if ctx.control.is_none() {
@@ -539,21 +542,20 @@ fn classify_args<'a>(
         .flat_map(|names| spec.control_args(names))
         .collect();
     let fifos = crate::metadata::zip_pkg::fifo_bindings(spec)?;
-    let (pins, mut primaries) = dut.pins(&fifos, &controls);
+    let (pins, mut primaries) = dut.pins(&fifos, order, &controls);
     let primary = dut.fifo_groups(&pins, &fifos, &primaries);
     // A connection owns its physical name, including a conditional direct
     // input with no declaration in the source index.
     let mut claimed = HashSet::new();
-    let claim_fifo = |claimed: &mut HashSet<_>, [pin, status, transfer]: [_; 3]| {
-        // Check the selected group, so a malformed primary cannot redirect
-        // the queue to a different alias. Peeks have no transfer pin.
-        for (name, dir) in [(status, PortDir::Input), (transfer, PortDir::Output)] {
-            PinWidth::Signal(AxiWidth::Fixed(1), 0).check(dut.pin(name), dir)?;
-            if !name.is_empty() {
+    let claim_fifo = |claimed: &mut HashSet<_>, (data, status, transfer)| {
+        // Check widths after selection, so a malformed primary cannot redirect the queue.
+        for (name, dir) in [(Some(status), PortDir::Input), (transfer, PortDir::Output)] {
+            if let Some(name) = name {
+                PinWidth::Signal(AxiWidth::Fixed(1), 0).check(dut.pin(name), dir)?;
                 claimed.insert(name);
             }
         }
-        claim(claimed, "HLS FIFO pin", pin)
+        claim(claimed, "HLS FIFO pin", data)
     };
     let mut args = Arguments::default();
     // A missing register would overwrite Vitis control state. Direct HLS
@@ -656,8 +658,8 @@ fn classify_args<'a>(
                         ))
                     })?;
                     claim_fifo(&mut claimed, group)?;
-                    let stem = group[0].strip_suffix(suffix).unwrap();
-                    let bits = dut.fifo_payload_bits(&spec.top_name, group[0], width_bytes * 8)?;
+                    let stem = group.0.strip_suffix(suffix).unwrap();
+                    let bits = dut.fifo_payload_bits(&spec.top_name, group.0, width_bytes * 8)?;
                     (Cow::Owned(stem.to_owned()), bits)
                 } else {
                     (Cow::Borrowed(base), width_bytes * 8)
@@ -683,7 +685,7 @@ fn classify_args<'a>(
         primaries.extend(inputs.map(|base| (base, false)));
         let peek = dut.fifo_groups(&pins, &fifos, &primaries);
         for stream in &mut args.inputs {
-            let Some(group @ [pin, _, _]) = peek(stream.host, false, Some(&stream.base)) else {
+            let Some(group @ (pin, ..)) = peek(stream.host, false, Some(&stream.base)) else {
                 continue;
             };
             claim_fifo(&mut claimed, group)?;
