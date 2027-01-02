@@ -231,8 +231,14 @@ impl Task {
     /// win over indexed stream channels, including an expanded memory port
     /// whose name already has an index.
     pub fn indexed_ports<'a>(&'a self) -> impl Fn(&str) -> Option<&'a Port> {
-        let ports = port_map(self.ports.iter().enumerate());
-        move |name| resolve_binding(name, |key| exact(&ports, key)).map(|(_, p, _)| p)
+        let ports = self.sorted_ports();
+        move |name| resolve_binding(name, |key| exact(&ports, key)).map(|((), p, _)| p)
+    }
+
+    // Source positions are implicit in references into this task's ports.
+    // Only kernel bindings need a separate argument number.
+    fn sorted_ports(&self) -> PortMap<'_> {
+        port_map(self.ports.iter().map(|port| ((), port)))
     }
 
     /// Resolve an instance's port name to its declaration. Exact declarations
@@ -247,7 +253,7 @@ impl Task {
 /// One entry per declaration, without expanding individual array channels.
 #[derive(Default)]
 pub struct PortDeclarations<'g> {
-    by_name: BTreeMap<&'g str, Vec<(usize, &'g Port)>>,
+    by_name: BTreeMap<&'g str, PortMap<'g>>,
     pub(crate) tasks: Option<&'g BTreeMap<String, Task>>,
 }
 
@@ -267,10 +273,11 @@ impl<'g> PortDeclarations<'g> {
         if task.ports.is_empty() {
             return None;
         }
-        let ports = port_map(task.ports.iter().enumerate());
+        let ports = task.sorted_ports();
         let duplicate = ports
             .array_windows()
-            .filter_map(|[(_, first), next]| (first.name == next.1.name).then_some(*next))
+            .filter(|[a, b]| a.1.name == b.1.name)
+            .map(|[_, ((), p)]| (task.ports.element_offset(p).expect("indexed port"), *p))
             .min_by_key(|p| p.0);
         self.by_name.insert(name, ports);
         duplicate
@@ -278,7 +285,7 @@ impl<'g> PortDeclarations<'g> {
 
     /// Lookup by declaration name, including expanded memory ports.
     pub fn exact(&self, task: &str, name: &str) -> Option<&'g Port> {
-        exact(self.by_name.get(task)?, name).map(|(_, p)| p)
+        exact(self.by_name.get(task)?, name).map(|((), p)| p)
     }
 
     /// As with [`Task::port`], an indexed stream can refer to its base port.
@@ -300,8 +307,10 @@ pub fn kernel_arg_index<'p>(
     }
 }
 
+type PortMap<'g, T = ()> = Vec<(T, &'g Port)>;
+
 // Keep the first declaration, including in unchecked graphs.
-fn port_map<'g, T>(ports: impl Iterator<Item = (T, &'g Port)>) -> Vec<(T, &'g Port)> {
+fn port_map<'g, T>(ports: impl Iterator<Item = (T, &'g Port)>) -> PortMap<'g, T> {
     let mut ports: Vec<_> = ports.collect();
     ports.sort_by_key(|&(_, p)| p.name.as_str());
     ports

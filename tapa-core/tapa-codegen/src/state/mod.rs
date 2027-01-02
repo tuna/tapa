@@ -217,8 +217,7 @@ impl<'a> ModulePorts<'a> {
         // Every channel of a stream array shares its declaration order.
         let order = |name: &str, index: Option<&str>, writes| {
             let (_, port) = self.stream_declaration(name, index, writes)?;
-            let source = &self.task?.ports;
-            Some(source.subslice_range(std::slice::from_ref(port))?.start)
+            self.task?.ports.element_offset(port)
         };
         if let Some(inputs) = controls {
             return HlsPins::with_controls(
