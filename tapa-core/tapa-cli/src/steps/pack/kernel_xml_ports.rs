@@ -75,21 +75,20 @@ pub(super) fn ring_register_ports<'a>(
     top: &tapa_rtl::VerilogModule,
     files: impl Iterator<Item = Result<(&'a std::path::Path, String), String>>,
 ) -> Result<Vec<KernelXmlPort>, String> {
-    let registers: Vec<_> = rings
-        .iter()
-        .flat_map(|r| controls.ring_registers(&r.port))
-        .collect();
     // HLS folds case in its register constants. Recover the counter aliases
     // in the same order as the slave, including every live memory lane.
-    let names = args
+    let mut names = args
         .iter()
         .filter_map(|arg| match arg.category {
             PortCategory::MAxi => Some(controls.offset(&arg.name)),
             PortCategory::Scalar | PortCategory::Register { .. } => Some(arg.name.clone()),
             PortCategory::IStream | PortCategory::OStream => None,
         })
-        .chain(registers.iter().map(|r| r.name.clone()))
         .collect::<Vec<_>>();
+    let first_ring = names.len();
+    for ring in rings {
+        names.extend(controls.ring_registers(&ring.port).map(|r| r.name));
+    }
     let kernel = tapa_rtl::module::identifier(&top.name);
     let slave = format!("{kernel}_control_s_axi");
     let offsets = tapa_protocol::select_control_registers(
@@ -106,20 +105,21 @@ pub(super) fn ring_register_ports<'a>(
     let exposed = rings
         .iter()
         .flat_map(|r| published.ring_registers(&controls.memory(&r.port)));
-    let mut out = Vec::with_capacity(registers.len());
-    for (register, public) in registers.into_iter().zip(exposed) {
+    let ring_names = &names[first_ring..];
+    let mut out = Vec::with_capacity(ring_names.len());
+    for (name, public) in ring_names.iter().zip(exposed) {
         let offset = offsets
-            .get(&register.name)
-            .or_else(|| offsets.get(&register.name.to_lowercase()))
-            .ok_or_else(|| format!("the control slave has no register `{}`", register.name))?;
+            .get(name)
+            .or_else(|| offsets.get(&name.to_lowercase()))
+            .ok_or_else(|| format!("the control slave has no register `{name}`"))?;
         out.push(KernelXmlPort {
             name: public.name,
             category: PortCategory::Register {
                 offset: u64::from(*offset),
             },
-            width: register.bits,
+            width: public.bits,
             port: String::new(),
-            ctype: format!("uint{}_t", register.bits),
+            ctype: format!("uint{}_t", public.bits),
         });
     }
     Ok(out)
