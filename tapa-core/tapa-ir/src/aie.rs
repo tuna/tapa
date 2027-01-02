@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::Saturating;
 
 use self::package::AieTile;
+use crate::graph::ForwardedPorts;
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{
@@ -438,7 +439,6 @@ impl AiePartition {
         let mut builder = Builder {
             graph: source,
             top,
-            declarations: PortDeclarations::default(),
             expanded: &expanded,
             top_frames,
             path: String::new(),
@@ -446,20 +446,6 @@ impl AiePartition {
             kernels,
             streams: Vec::new(),
         };
-        // After inlining, only AI Engine calls remain under array scopes.
-        // A PL task below the top can still request a width. Even an
-        // inactive annotation enables checks on the source hierarchy.
-        let mut check_widths = false;
-        let mut live = expanded.live.keys().copied().peekable();
-        for (name, def) in &source.tasks {
-            let active = live.next_if_eq(name).is_some();
-            let annotated =
-                (active || !check_widths) && def.ports.iter().any(|p| p.aie_plio.is_some());
-            check_widths |= annotated;
-            if active && (annotated || def.synth == SynthTarget::Aie || *name == source.top) {
-                builder.declarations.add(name, def);
-            }
-        }
         builder.visit()?;
         drop((builder.path, builder.source));
         let (kernels, mut streams) = (builder.kernels, builder.streams);
@@ -479,7 +465,7 @@ impl AiePartition {
             let name = &s.name;
             let claimed = matches!(label, StreamLabel::Mover)
                 && (top.fifos.contains_key(name)
-                    || builder.declarations.exact(&source.top, name).is_some()
+                    || expanded.ports.exact(&source.top, name).is_some()
                     || used.insert(name, name).is_some());
             if s.ring.is_none()
                 && matches!(s.kind, AieStreamKind::Plio { .. })
@@ -515,11 +501,12 @@ impl AiePartition {
             pl_less: top.synth == SynthTarget::Aie,
         };
         partition.assign_locations(source)?;
-        if check_widths {
-            partition.assign_plio_widths(source, &expanded, &builder.declarations)?;
+        // An annotation anywhere in the source enables width checks.
+        let annotated = |task: &Task| task.ports.iter().any(|p| p.aie_plio.is_some());
+        if source.tasks.values().any(annotated) {
+            partition.assign_plio_widths(source, &expanded)?;
         }
         partition.check_top_frames(&source.top)?;
-        drop(builder.declarations);
         partition.mark_cycles(source, top)?;
         let pl = (project_pl && !partition.graph_only())
             .then(|| partition.project(source, expanded))
@@ -534,8 +521,8 @@ impl AiePartition {
     /// AI Engine simulators. The first entry describes the top body.
     pub fn host_tasks(&self, graph: &TaskGraph) -> Result<Vec<HostTask>, AieError> {
         let mut memories = self.host_memories()?;
-        let expanded = expansion(graph)?;
-        let mut tasks = instance_list(expanded.live[graph.top.as_str()].host_entries.0)
+        let live = expansion(graph)?.live;
+        let mut tasks = instance_list(live[graph.top.as_str()].host_entries.0)
             .map_err(|_| AieError("too many calls in the AI Engine host plan".into()))?;
         // A memory-only host plan never looks up a stream binding.
         let plios = std::cell::LazyCell::new(|| self.data_plios().collect());
@@ -555,7 +542,7 @@ impl AiePartition {
                 let def = task(graph, name)?;
                 let local = || call.canonical_name(name, index);
                 let crossing = |arg: &Arg| bound(arg, *owner, &scope, bindings.as_ref());
-                let body = &expanded.live[name];
+                let body = &live[name];
                 if body.host_entries.0 > 1 {
                     let next = call
                         .args
@@ -701,7 +688,7 @@ impl AiePartition {
             }
             top
         };
-        self.project_top(source, &mut top, rings)?;
+        self.project_top(source, &mut top, rings, expanded.ports)?;
 
         tasks.retain(|_, task| pl(task));
         for (name, scope) in expanded.live {
@@ -720,7 +707,13 @@ impl AiePartition {
     }
 
     /// Rewrite the retained PL top into the kernel used at the array boundary.
-    fn project_top(&self, source: &TaskGraph, top: &mut Task, rings: bool) -> Result<(), AieError> {
+    fn project_top(
+        &self,
+        source: &TaskGraph,
+        top: &mut Task,
+        rings: bool,
+        ports: PortDeclarations<'_>,
+    ) -> Result<(), AieError> {
         if rings {
             top.synth = SynthTarget::Hls;
             top.defines = std::mem::take(&mut top.pl_kernel_defines);
@@ -766,7 +759,7 @@ impl AiePartition {
                 }
             }
         }
-        let aliases = self.add_plios(source, top, rings)?;
+        let aliases = self.add_plios(&source.top, top, rings, ports)?;
         // Borrow the original PL arguments until the first conflict is known.
         // Diagnose it in kernel order, after validating any preceding movers.
         let mut memories = self.memories().peekable();
@@ -825,35 +818,28 @@ impl AiePartition {
     /// The PL kernel exposes one AXIS port per crossing.
     fn add_plios(
         &self,
-        source: &TaskGraph,
+        owner: &str,
         top: &mut Task,
         rings: bool,
+        ports: PortDeclarations<'_>,
     ) -> Result<PinNames, AieError> {
-        let mut crossings = self
-            .data_plios()
-            .filter_map(|(name, _)| top.fifos.get_key_value(name))
-            .peekable();
-        if crossings.peek().is_none() && !rings {
-            return Ok(PinNames::new());
-        }
-
         // PL calls supply crossing endpoints. Only a ring takes its
         // element type from the expanded top lane.
-        let mut ports = PortDeclarations::default();
-        for child in top.children() {
-            ports.add(child, &source.tasks[child]);
-        }
+        let mut ports = ports;
         if rings {
-            ports.add(&source.top, top);
+            ports.add(owner, top);
         }
-        let fifos = ports.logical_fifos(&source.top, top, crossings, false);
+        let crossings = self
+            .data_plios()
+            .filter_map(|(name, _)| top.fifos.get_key_value(name));
+        let fifos = ports.logical_fifos(owner, top, crossings, false);
         let mut plios = Vec::with_capacity(fifos.len());
         for stream in &self.streams {
             let AieStreamKind::Plio { input, width } = stream.kind else {
                 continue;
             };
             let (name, ctype, bits) = if let Some(role) = stream.ring {
-                let arg = ports.exact(&source.top, &stream.fifo).ok_or_else(|| {
+                let arg = ports.exact(owner, &stream.fifo).ok_or_else(|| {
                     AieError(format!("the top has no argument `{}`", stream.fifo))
                 })?;
                 match role {
@@ -1115,14 +1101,14 @@ impl AiePartition {
         &mut self,
         graph: &'g TaskGraph,
         expanded: &Expansion<'_>,
-        declarations: &PortDeclarations<'_>,
     ) -> Result<(), AieError> {
         let mut requests = BTreeMap::new();
         let mut request = |index: usize, source: Option<(&'g str, &'g str)>| {
             let fifo = self.streams[index].fifo.as_str();
             let top = (graph.top.as_str(), fifo);
             let (task, port) = source.unwrap_or(top);
-            let Some(bits) = declarations
+            let Some(bits) = expanded
+                .ports
                 .port(task, port)
                 .map_or(Ok(None), |p| p.requested_plio(task, port))?
             else {
@@ -1443,6 +1429,7 @@ struct Leaves {
 
 #[derive(Default)]
 struct Expansion<'g> {
+    ports: PortDeclarations<'g>,
     live: BTreeMap<&'g str, Leaves>,
     // Only owners with calls to inline differ from their source task.
     owners: BTreeMap<String, Task>,
@@ -1481,11 +1468,10 @@ fn expansion(graph: &TaskGraph) -> Result<Expansion<'_>, AieError> {
     let mut wide = Vec::new();
     let mut movers = BTreeSet::new();
     let mut expanded = Expansion::default();
-    (expanded.live, _) = graph
+    (expanded.live, expanded.ports) = ForwardedPorts::new(graph, None)
         .summarize_over(
             [graph.top.as_str()],
             Task::children,
-            None,
             |name, task, descendants: &BTreeMap<_, Leaves>| {
                 movers.extend(graph.movers(task).map(|(name, _)| name));
                 let aie = task.synth == SynthTarget::Aie;
@@ -1811,7 +1797,6 @@ impl<'g> Scope<'g> {
 struct Builder<'g> {
     graph: &'g TaskGraph,
     top: &'g Task,
-    declarations: PortDeclarations<'g>,
     expanded: &'g Expansion<'g>,
     top_frames: TopFrames,
     // Retain only the active paths. Nested scopes remember where each
@@ -1861,7 +1846,8 @@ impl<'g> Builder<'g> {
         // `async_mmap`, as on the PL.
         if arg.cat.is_mmap_like()
             && self
-                .declarations
+                .expanded
+                .ports
                 .port(parent, name)
                 .is_some_and(|p| p.cat.is_mmap_like())
         {
@@ -1879,9 +1865,9 @@ impl<'g> Builder<'g> {
     fn top_stream(&mut self, child: &str, port: &str, name: &str) -> Result<Binding<'g>, AieError> {
         let graph = self.graph;
         let top = self.top;
+        let ports = &self.expanded.ports;
         let fifo = top.fifos.get(name).filter(|fifo| fifo.depth.is_some());
-        let external = self
-            .declarations
+        let external = ports
             .port(&graph.top, name)
             .filter(|p| p.cat.is_stream() && top.synth == SynthTarget::Aie);
         if fifo.is_none() && external.is_none() {
@@ -1891,8 +1877,7 @@ impl<'g> Builder<'g> {
                  stream the top declares"
             )));
         }
-        let aie_port = self
-            .declarations
+        let aie_port = ports
             .port(child, port)
             .ok_or_else(|| AieError(format!("the task `{child}` has no port `{port}`")))?;
         let words = aie_port.aie_transfer_words(child)?;
@@ -2063,7 +2048,8 @@ impl<'g> Builder<'g> {
             .iter()
             .filter(|(name, fifo)| fifo.depth.is_some() || scope.get(name).is_none());
         let nets = self
-            .declarations
+            .expanded
+            .ports
             .logical_fifos(scope.task, def, local, false);
         for (fifo_name, fifo) in nets {
             let Some(end) = fifo.producer.or(fifo.consumer) else {

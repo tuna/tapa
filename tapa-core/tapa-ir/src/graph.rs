@@ -239,12 +239,61 @@ pub struct ForwardedPorts<'g, 'd> {
 }
 
 impl<'g, 'd> ForwardedPorts<'g, 'd> {
-    fn new(graph: &'g TaskGraph, source: Option<&'d PortDeclarations<'g>>) -> Self {
+    pub(crate) fn new(graph: &'g TaskGraph, source: Option<&'d PortDeclarations<'g>>) -> Self {
         Self {
             source,
             graph,
             rows: HashMap::new(),
         }
+    }
+
+    /// Validation follows every declared group. Physical passes only
+    /// follow children with instances, including zero-argument calls.
+    /// Return declarations built during this walk for physical passes.
+    /// A caller supplying the graph's index already has those declarations.
+    pub(crate) fn summarize_over<T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
+        &mut self,
+        roots: impl IntoIterator<Item = &'g str>,
+        edges: impl Fn(&'g Task) -> I,
+        mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
+    ) -> Result<(BTreeMap<&'g str, T>, PortDeclarations<'g>), E> {
+        let graph = self.graph;
+        let indexed = self.index();
+        let originals = self
+            .source
+            .filter(|_| indexed.is_none())
+            .and_then(|d| d.tasks);
+        // As in source validation, children enter the index before their
+        // callers. Every declaration in the checked subgraph is indexed once.
+        let mut ports = PortDeclarations::default();
+        let tasks = graph.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
+            let check = |key: &str, body: &Task| {
+                body.ports
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(i, port)| port.validate_channels(key, i))
+            };
+            check(name, task)?;
+            if let Some(source) = originals {
+                // Wiring also uses source ports, even for a child whose body
+                // is absent from a partial projection and gets no callback.
+                let missing = task.children().filter(|n| !graph.tasks.contains_key(*n));
+                for key in std::iter::once(name).chain(missing.map(String::as_str)) {
+                    if let Some(body) = source.get(key) {
+                        check(key, body)?;
+                    }
+                }
+            }
+            let result = summarize(name, task, children)?;
+            if indexed.is_none() {
+                ports.add(name, task);
+            }
+            indexed
+                .unwrap_or(&ports)
+                .check_wiring(name, task, None, self)?;
+            Ok(result)
+        })?;
+        Ok((tasks, ports))
     }
 
     fn index(&self) -> Option<&'d PortDeclarations<'g>> {
@@ -690,54 +739,8 @@ impl TaskGraph {
         declarations: Option<&'d PortDeclarations<'g>>,
         summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
     ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g, 'd>), E> {
-        self.summarize_over(roots, |task| task.tasks.keys(), declarations, summarize)
-    }
-
-    /// Validation follows every declared group. Physical passes only
-    /// follow children with instances, including zero-argument calls.
-    pub(crate) fn summarize_over<'g, 'd, T, E: From<ParseError>, I: Iterator<Item = &'g String>>(
-        &'g self,
-        roots: impl IntoIterator<Item = &'g str>,
-        edges: impl Fn(&'g Task) -> I,
-        declarations: Option<&'d PortDeclarations<'g>>,
-        mut summarize: impl FnMut(&'g str, &'g Task, &BTreeMap<&'g str, T>) -> Result<T, E>,
-    ) -> Result<(BTreeMap<&'g str, T>, ForwardedPorts<'g, 'd>), E> {
-        let definitions = &self.tasks;
         let mut forwarded = ForwardedPorts::new(self, declarations);
-        let indexed = forwarded.index();
-        let originals = declarations
-            .filter(|_| indexed.is_none())
-            .and_then(|d| d.tasks);
-        // As in source validation, children enter the index before their
-        // callers. Every declaration in the checked subgraph is indexed once.
-        let mut ports = PortDeclarations::default();
-        let tasks = self.walk_hierarchy(roots, edges, |name, task, children| -> Result<T, E> {
-            let check = |key: &str, body: &Task| {
-                body.ports
-                    .iter()
-                    .enumerate()
-                    .try_for_each(|(i, port)| port.validate_channels(key, i))
-            };
-            check(name, task)?;
-            if let Some(source) = originals {
-                // Wiring also uses source ports, even for a child whose body
-                // is absent from a partial projection and gets no callback.
-                let missing = task.children().filter(|n| !definitions.contains_key(*n));
-                for key in std::iter::once(name).chain(missing.map(String::as_str)) {
-                    if let Some(body) = source.get(key) {
-                        check(key, body)?;
-                    }
-                }
-            }
-            let result = summarize(name, task, children)?;
-            if indexed.is_none() {
-                ports.add(name, task);
-            }
-            indexed
-                .unwrap_or(&ports)
-                .check_wiring(name, task, None, &mut forwarded)?;
-            Ok(result)
-        })?;
+        let (tasks, _) = forwarded.summarize_over(roots, |task| task.tasks.keys(), summarize)?;
         Ok((tasks, forwarded))
     }
 

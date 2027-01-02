@@ -12,7 +12,7 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 
-use crate::graph::TaskGraph;
+use crate::graph::{ForwardedPorts, TaskGraph};
 use crate::instance::{Arg, ArgSource, TaskInstance};
 use crate::interconnect::{EndpointRef, EndpointRole, InterconnectDefinition};
 use crate::port::{private_prefix, rtl_array_name, rtl_identifier, sanitize_identifier_name};
@@ -119,8 +119,8 @@ pub(crate) fn expansion_counts<'g>(
     expand: impl Fn(&str, &Task) -> bool,
 ) -> Result<ExpansionCounts<'g>, TransformError> {
     let mut order = Vec::new();
-    let (mut counts, _) = graph
-        .summarize_over([owner], Task::children, None, |name, task, _| {
+    let (mut counts, _) = ForwardedPorts::new(graph, None)
+        .summarize_over([owner], Task::children, |name, task, _| {
             order.push(name);
             Ok::<_, crate::ParseError>((task, u64::from(name == owner)))
         })
