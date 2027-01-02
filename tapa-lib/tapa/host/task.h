@@ -406,26 +406,24 @@ struct invoker {
   template <size_t... Is, typename... Args>
   static void schedule(F&& f, const std::string& path,
                        std::index_sequence<Is...> indices, Args&&... args) {
+    kernel_launch kernel(path);
+    if (kernel.instance.HostTasks().empty()) {
+      auto run = std::make_shared<kernel_launch>(std::move(kernel));
+      return plain(*run, {run, &run->instance}, indices,
+                   std::forward<Args>(args)...);
+    }
+
+    // A hybrid launch owns the callable and its captures alongside the
+    // device. Select current array lanes and seq values once, in call order.
     using Values = std::tuple<top<Is, Args, true>...>;
-    struct Body {
+    struct launch : kernel_launch {
       Values values;
       FuncType func;
     };
-    struct launch : kernel_launch {
-      using kernel_launch::kernel_launch;
-      std::unique_ptr<Body> body;
-    };
-    auto run = std::make_shared<launch>(path);
-    std::shared_ptr<frt::Instance> device(run, &run->instance);
-    if (device->HostTasks().empty())
-      return plain(*run, std::move(device), indices,
-                   std::forward<Args>(args)...);
-
-    // Capture current array lanes and seq values once, in call order.
-    run->body = std::make_unique<Body>(
-        Body{Values{top<Is, Args, true>::capture(args)...}, FuncType(f)});
-    hybrid(*run, std::move(device), indices, run->body->func,
-           run->body->values);
+    auto run = std::make_shared<launch>(
+        launch{std::move(kernel), Values{top<Is, Args, true>::capture(args)...},
+               FuncType(f)});
+    hybrid(*run, {run, &run->instance}, indices, run->func, run->values);
   }
 
  private:
@@ -446,7 +444,7 @@ struct invoker {
     const std::array<int, sizeof...(Is) + 1> offsets{
         0, (std::get<Is>(values).bind(run.instance, idx), idx)...};
     run.execute(
-        idx,
+        offsets.back(),
         [&] {
           f(std::get<Is>(values).recorded(offsets[Is], run.data_ports)...);
         },
