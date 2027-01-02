@@ -351,6 +351,7 @@ struct stream_direction : std::true_type {
   static constexpr bool reads = Reads;
   static constexpr uint64_t lanes = Lanes;
   static constexpr bool array = Array;
+  static constexpr bool frame = false;
 };
 
 template <typename T>
@@ -365,11 +366,11 @@ struct stream_port<ostreams<T, S>> : stream_direction<T, false, true, S> {};
 // A frame binds through the corresponding element port.
 template <typename T, uint64_t N>
 struct stream_port<iframes<T, N>> : stream_direction<T, true> {
-  using type = frame_port<T, N, false>;
+  static constexpr bool frame = true;
 };
 template <typename T, uint64_t N>
 struct stream_port<oframes<T, N>> : stream_direction<T, false> {
-  using type = frame_port<T, N, true>;
+  static constexpr bool frame = true;
 };
 
 template <typename Param, typename Arg,
@@ -553,9 +554,12 @@ struct accessor<View&, Arg, std::true_type> {
 
   static View access(Arg&& arg) {
     using A = std::decay_t<Arg>;
-    // Const parameters take their exact view without selecting a slice.
-    if constexpr (!std::is_const_v<View> &&
-                  std::is_base_of_v<basic_streams<T>, A>) {
+    if constexpr (std::is_const_v<View>) {
+      return arg;  // An exact const view never advances a cursor.
+    } else if constexpr (Port::frame && !std::is_same_v<A, View>) {
+      using Element = std::conditional_t<Port::reads, istream<T>, ostream<T>>;
+      return View(accessor<Element&, Arg>::access(std::forward<Arg>(arg)));
+    } else if constexpr (std::is_base_of_v<basic_streams<T>, A>) {
       using Direction = stream_array<T, A::length, Port::reads>;
       static_assert(std::is_base_of_v<Direction, A>,
                     "array and stream port directions must agree");
@@ -567,27 +571,14 @@ struct accessor<View&, Arg, std::true_type> {
     }
   }
 
-  // Any simulation depth: HLS streams reach frt_path, which rejects them.
-  template <typename Instance>
+  // A frame binds to its element queue in software only. An HLS stream
+  // reaches frt_path, which rejects infinite simulation depth.
+  template <typename Instance,
+            std::enable_if_t<!Port::frame, Instance>* = nullptr>
   static void access(Instance& instance, int& idx, Arg&& arg) {
     stream_access::queues<View>(
         access(std::forward<Arg>(arg)),
         [&](auto queue) { instance.SetStreamArg(idx++, std::move(queue)); });
-  }
-};
-
-// A frame view takes the same lane as its element port.
-template <typename View, typename Arg, typename T, uint64_t N, bool Writes>
-struct accessor<View&, Arg, frame_port<T, N, Writes>> {
-  using Element = std::conditional_t<Writes, ostream<T>, istream<T>>;
-
-  static View access(Arg&& arg) {
-    if constexpr (std::is_const_v<View> ||
-                  std::is_same_v<std::decay_t<Arg>, View>) {
-      return arg;
-    } else {
-      return View(accessor<Element&, Arg>::access(std::forward<Arg>(arg)));
-    }
   }
 };
 
