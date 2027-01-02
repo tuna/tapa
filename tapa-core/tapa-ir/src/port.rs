@@ -7,6 +7,7 @@ use std::str::FromStr;
 use strum::{EnumString, IntoStaticStr};
 
 use crate::error::WireText;
+use crate::interconnect::EndpointRole;
 
 /// Physical FIFO groups for a stream lane in an HLS module.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -266,37 +267,39 @@ impl ArgCategory {
         self == port || port.stream_element() == Some(self)
     }
 
-    /// Category of a single lane of a stream array.
-    pub(crate) const fn stream_element(self) -> Option<Self> {
-        use ArgCategory::{
-            AsyncMmap, Iframes, Istream, Istreams, Mmap, Oframes, Ostream, Ostreams, Scalar,
-        };
-        match self {
-            Istreams => Some(Istream),
-            Ostreams => Some(Ostream),
-            Istream | Ostream | Iframes | Oframes | Scalar | Mmap | AsyncMmap => None,
-        }
+    /// A stream array contributes one element port per lane.
+    pub(crate) fn stream_element(self) -> Option<Self> {
+        matches!(self, Self::Istreams | Self::Ostreams)
+            .then_some(self.stream_role()?.select(Self::Ostream, Self::Istream))
     }
 
     /// Forwarded streams keep their direction across array and frame views.
     /// An upper memory port can supply a plain or asynchronous view.
     pub(crate) fn matches_parent_port(self, port: Self) -> bool {
-        self == port
-            || (self.is_input_stream() && port.is_input_stream())
-            || (self.is_output_stream() && port.is_output_stream())
-            || (self.is_mmap_like() && port.is_mmap_like())
+        match self.stream_role() {
+            Some(role) => port.stream_role() == Some(role),
+            None => self == port || (self.is_mmap_like() && port.is_mmap_like()),
+        }
+    }
+
+    pub(crate) const fn stream_role(self) -> Option<EndpointRole> {
+        match self {
+            Self::Istream | Self::Istreams | Self::Iframes => Some(EndpointRole::Consumer),
+            Self::Ostream | Self::Ostreams | Self::Oframes => Some(EndpointRole::Producer),
+            Self::Scalar | Self::Mmap | Self::AsyncMmap => None,
+        }
     }
 
     /// Whether this is an input (consumer) stream port.
     #[must_use]
     pub const fn is_input_stream(self) -> bool {
-        matches!(self, Self::Istream | Self::Istreams | Self::Iframes)
+        matches!(self.stream_role(), Some(EndpointRole::Consumer))
     }
 
     /// Whether this is an output (producer) stream port.
     #[must_use]
     pub const fn is_output_stream(self) -> bool {
-        matches!(self, Self::Ostream | Self::Ostreams | Self::Oframes)
+        matches!(self.stream_role(), Some(EndpointRole::Producer))
     }
 
     /// A single `istream` or `ostream` parameter.
@@ -314,7 +317,7 @@ impl ArgCategory {
     /// Whether this is any stream port (input or output).
     #[must_use]
     pub const fn is_stream(self) -> bool {
-        self.is_input_stream() || self.is_output_stream()
+        self.stream_role().is_some()
     }
 
     /// Whether this is a scalar port.
@@ -431,29 +434,27 @@ impl AieMovers {
 
 impl Port {
     pub(crate) fn check_channels(&self) -> Result<(), (&'static str, String)> {
-        use ArgCategory::{Istreams, Mmap, Ostreams};
-        let (field, message) = match (self.cat, self.chan_count, self.chan_size) {
-            (Mmap, count, size) => match crate::memory::channel_error(count, size) {
-                None => return Ok(()),
-                Some(error) => error,
-            },
-            (Istreams | Ostreams, None, _) => {
+        let name = &self.name;
+        let array = self.cat.stream_element().is_some();
+        let error = match (self.cat, self.chan_count, self.chan_size) {
+            (ArgCategory::Mmap, count, size) => crate::memory::channel_error(count, size),
+            (_, None, _) if array => {
                 return Err((
                     "chan_count",
-                    format!(
-                        "stream array `{}` requires an explicit `chan_count`",
-                        self.name
-                    ),
+                    format!("stream array `{name}` requires an explicit `chan_count`"),
                 ))
             }
-            (Istreams | Ostreams, _, None) | (_, None, None) => return Ok(()),
-            (_, _, Some(_)) => ("chan_size", "only an hmap has a channel size"),
-            _ => (
+            (_, _, Some(_)) => Some(("chan_size", "only an hmap has a channel size")),
+            (_, Some(_), None) if !array => Some((
                 "chan_count",
                 "only a stream array or hmap has a channel count",
-            ),
+            )),
+            _ => None,
         };
-        Err((field, format!("{message} for argument `{}`", self.name)))
+        match error {
+            Some((field, message)) => Err((field, format!("{message} for argument `{name}`"))),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn stream_channels(&self) -> Option<u32> {

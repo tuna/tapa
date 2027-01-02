@@ -1023,7 +1023,7 @@ impl<'g> PortBinding<'g> {
         streams: &mut HashMap<&'g String, (bool, bool, Option<&'g Port>)>,
         missing: &mut Option<ParseError>,
     ) -> Result<(), ParseError> {
-        let Some((_, role)) = self.argument.stream_endpoint() else {
+        let Some(role) = self.argument.cat.stream_role() else {
             return Ok(());
         };
         // A missing declaration still occupies its endpoint. Keep the

@@ -27,14 +27,7 @@ impl Arg {
     /// A feedback FIFO can bind both sides to the same instance. Include
     /// direction in its identity both when indexing and resolving bindings.
     pub(crate) fn stream_endpoint(&self) -> Option<(&str, EndpointRole)> {
-        let role = if self.cat.is_input_stream() {
-            EndpointRole::Consumer
-        } else if self.cat.is_output_stream() {
-            EndpointRole::Producer
-        } else {
-            return None;
-        };
-        Some((self.name()?, role))
+        Some((self.name()?, self.cat.stream_role()?))
     }
 }
 
