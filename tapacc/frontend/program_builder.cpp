@@ -9,6 +9,7 @@
 #include "clang/AST/QualTypeNames.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -406,26 +407,21 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
   const auto framed = [&](const Port& port) {
     return port.frame || IsFramesPort(port.kind) || forwarded.contains(&port);
   };
-  struct Cursor {
-    Function& task;
-    size_t next = 0;
-  };
-  llvm::SmallVector<Cursor, 8> stack;
-  llvm::SmallPtrSet<const Function*, 8> path;
+  // The open tasks form the current path. Re-entering one is a cycle.
+  llvm::SmallMapVector<Function*, llvm::ArrayRef<InvokeEdge>, 8> path;
   const auto enter = [&](Function& task) {
     if (task.level == TaskLevel::kLower || task.body) return true;
-    if (!path.insert(&task).second)
-      return Fail("task invocation cycle reaches '" + std::string(task.key) +
-                  "'");
-    stack.push_back({task});
-    return true;
+    return path.try_emplace(&task, task.invokes).second ||
+           Fail("task invocation cycle reaches '" + std::string(task.key) +
+                "'");
   };
   const auto visit = [&](Function& start, bool active) {
     if (!enter(start)) return false;
-    while (!stack.empty()) {
-      auto& [task, next] = stack.back();
-      if (next < task.invokes.size()) {
-        const auto& edge = task.invokes[next++];
+    while (!path.empty()) {
+      auto& [parent, remaining] = path.back();
+      auto& task = *parent;
+      if (!remaining.empty()) {
+        const auto& edge = remaining.consume_front();
         if (!edge.args.Count()) continue;
         task.issues_calls = active;
         if (!enter(edge.callee)) return false;
@@ -444,8 +440,7 @@ bool ProgramBuilder::ResolveHierarchy(Function& top) {
       }
       task.body = std::make_unique<TaskBody>();
       if (active) uppers_.push_back(task.body.get());
-      path.erase(&task);
-      stack.pop_back();
+      path.pop_back();
     }
     return true;
   };
