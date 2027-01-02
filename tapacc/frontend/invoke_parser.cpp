@@ -438,8 +438,8 @@ struct UpperTaskContext {
   }
 
   void MarkEndpoint(const InvokeArguments::Named& binding, uint32_t replica,
-                    const unsigned* port, const Endpoint& endpoint,
-                    clang::SourceLocation loc) {
+                    const Endpoint& endpoint, clang::SourceLocation loc) {
+    const auto* port = binding.parameter();
     const auto channel = endpoint.port.second.value_or(0);
     // A middle task hands a parameter to exactly one child. Only the top
     // represents it as a depth-less external FIFO.
@@ -572,31 +572,42 @@ void BindPort(UpperTaskContext& uc, uint32_t lane, Endpoint endpoint,
   const auto loc = arg->getBeginLoc();
   if (const auto* failure = std::get_if<const Error*>(&binding))
     return (*failure)->Report(uc.ctx, arg);
-  auto* named = std::get_if<InvokeArguments::Named>(&binding);
-  if (named) named->base = nullptr;
-  const auto* parent = named ? named->parameter() : nullptr;
   const auto kind = param.kind;
   const bool stream = IsStreamInterface(kind);
+  const bool memory = IsMmapInterface(kind);
   const bool whole = IsMmapArray(kind);
-  static const std::string unnamed;
-  const auto& base = parent  ? uc.task.ports.at(*parent).name
-                     : named ? *std::get<const std::string*>(named->declaration)
-                             : unnamed;
-  const bool indexed = named && named->indexed;
-  const auto spelling = [&] {
-    return indexed ? ArrayNameAt(base, named->first) : base;
+  const auto bad_memory = [&](const std::string& name) {
+    ErrorAt(uc.ctx, loc,
+            "memory argument '%0' for task port '%1' must "
+            "name a parent task parameter%2")
+        << name << port
+        << (whole ? " of type '" +
+                        type.getNonReferenceType().getAsString(
+                            uc.ctx.getPrintingPolicy()) +
+                        "'"
+                  : "");
   };
-  if (named && named->channels == 0u && param.channels != 0) {
+  if (auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
+    if (memory) return bad_memory({});
+    return BindConstant(uc.ctx, lane, param, type, arg, *value);
+  }
+  auto& named = std::get<InvokeArguments::Named>(binding);
+  named.base = nullptr;
+  const auto* parent = named.parameter();
+  const auto& base = parent ? uc.task.ports.at(*parent).name
+                            : *std::get<const std::string*>(named.declaration);
+  const auto spelling = [&] {
+    return named.indexed ? ArrayNameAt(base, named.first) : base;
+  };
+  if (named.channels == 0u && param.channels != 0) {
     ErrorAt(uc.ctx, loc,
             "empty channel array '%0' has no element for task port '%1'")
         << base << port;
     return;
   }
-  const bool direct = parent && !indexed;
-  if (!stream && !IsMmapInterface(kind)) {
-    if (auto* value = std::get_if<InvokeArguments::Constant>(&binding)) {
-      BindConstant(uc.ctx, lane, param, type, arg, *value);
-    } else if (arg->getType()->isFloatingType() && !direct) {
+  const bool direct = parent && !named.indexed;
+  if (!stream && !memory) {
+    if (arg->getType()->isFloatingType() && !direct) {
       ErrorAt(uc.ctx, loc,
               "floating-point argument '%0' for task port '%1' must name "
               "a parent task parameter; floating-point constants are "
@@ -614,23 +625,13 @@ void BindPort(UpperTaskContext& uc, uint32_t lane, Endpoint endpoint,
               "a parent task parameter")
           << spelling() << port;
     } else {
-      named->base = &base;
+      named.base = &base;
     }
     return;
   }
-  if (!stream && (!direct || (whole && !named->compatible))) {
-    ErrorAt(uc.ctx, loc,
-            "memory argument '%0' for task port '%1' must "
-            "name a parent task parameter%2")
-        << spelling() << port
-        << (whole ? " of type '" +
-                        type.getNonReferenceType().getAsString(
-                            uc.ctx.getPrintingPolicy()) +
-                        "'"
-                  : "");
-    return;
-  }
-  if (!named->compatible) {
+  if (memory && (!direct || (whole && !named.compatible)))
+    return bad_memory(spelling());
+  if (!named.compatible) {
     ErrorAt(uc.ctx, loc,
             "%0 argument '%1' of type %2 cannot bind to task port "
             "'%3' of type %4")
@@ -638,11 +639,11 @@ void BindPort(UpperTaskContext& uc, uint32_t lane, Endpoint endpoint,
         << port << type;
     return;
   }
-  named->base = &base;
-  if (!stream) return uc.MarkHandedOn(*parent, loc);
+  named.base = &base;
+  if (memory) return uc.MarkHandedOn(*parent, loc);
   for (uint32_t channel = 0; channel < param.channels; ++channel) {
     if (IsStreamArrayPort(kind)) endpoint.port.second = channel;
-    uc.MarkEndpoint(*named, lane, parent, endpoint, loc);
+    uc.MarkEndpoint(named, lane, endpoint, loc);
     if (uc.HasFatalError()) return;
   }
 }
@@ -652,20 +653,21 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
                     InvokeArguments& args, const TaskModel& child,
                     bool returning_pl_leaf) {
   const auto& [invoke, task_fn, scope] = call;
-  if (args.ports.size() != task_fn->getNumParams()) {
-    ErrorAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
+  const auto arity = task_fn->getNumParams();
+  const auto loc = invoke->getArg(0)->getBeginLoc();
+  if (args.ports.size() != arity) {
+    ErrorAt(uc.ctx, loc,
             "invoke binds %0 port arguments to task '%1', which "
             "has %2 parameters; bind every parameter once")
-        << args.ports.size() << task_fn->getNameAsString()
-        << task_fn->getNumParams();
+        << args.ports.size() << task_fn->getNameAsString() << arity;
     return;
   }
-  const int64_t count = args.Count();
+  const uint64_t count = args.Count();
   if (!count) return;
   // Hardware starts a detached task once per invocation of its parent, so
   // one that returns does not keep running.
   if (args.step < 0 && returning_pl_leaf) {
-    WarningAt(uc.ctx, invoke->getArg(0)->getBeginLoc(),
+    WarningAt(uc.ctx, loc,
               "detached task '%0' can return: in hardware it runs "
               "once per invocation of '%1', which does not wait for "
               "it to finish; a task meant to run continuously must "
@@ -677,19 +679,19 @@ void BindInvocation(UpperTaskContext& uc, const SourceFunction::Call& call,
   // A fatal diagnostic stops emission. Continuing to materialize the
   // remaining lanes could still allocate billions of invalid instances.
   if (uc.HasFatalError()) return;
-  const auto operands = llvm::ArrayRef(invoke->getArgs(), invoke->getNumArgs())
-                            .take_back(args.ports.size());
+  const auto operands =
+      llvm::ArrayRef(invoke->getArgs(), invoke->getNumArgs()).take_back(arity);
   auto& next = uc.next_index[&child];
-  auto& bound = uc.body.calls.emplace_back(TaskBody::Invocation{
-      child, args, 0, static_cast<unsigned>(args.ports.size()), uc.position});
+  auto& bound = uc.body.calls.emplace_back(
+      TaskBody::Invocation{child, args, 0, arity, uc.position});
   uc.position += static_cast<uint32_t>(count);
-  for (int64_t lane = 0; lane < count; ++lane) {
-    ++bound.count;
+  while (bound.count < count) {
+    const auto lane = static_cast<uint32_t>(bound.count++);
     const auto index = next++;
-    for (unsigned i = 0; i < args.ports.size(); ++i) {
-      BindPort(uc, static_cast<uint32_t>(lane),
-               {&child, index, {i, std::nullopt}},
-               task_fn->getParamDecl(i)->getType(), operands[i], args.ports[i]);
+    for (auto [i, param, arg, binding] :
+         llvm::enumerate(task_fn->parameters(), operands, args.ports)) {
+      BindPort(uc, lane, {&child, index, {i, std::nullopt}}, param->getType(),
+               arg, binding);
       if (uc.HasFatalError()) {
         bound.last_ports = i;
         return;
